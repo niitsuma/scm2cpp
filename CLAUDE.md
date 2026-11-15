@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=251 FAIL=0 (229 without a CUDA device, 194 without cblas.h either; 19 fewer without OpenMP)
+$ ./run-tests.sh                      # full regression suite; expect PASS=253 FAIL=0 (231 without a CUDA device, 196 without cblas.h either; 19 fewer without OpenMP)
 ```
 
 Translate and run one program (this is also how to run a single test case
@@ -99,7 +99,11 @@ the CUDA toolkit and taken by the wrappers only for large products
 `fastica.scm`, `gmm.scm` and `lbfgs-objectives.scm` translated with
 `--cuda`, compiled by nvcc into `libscm2cpp_gpu.so` and taken by
 `ParallelFastICA`, `EMGaussianMixture` and the `LBFGS*` classes for a
-million entries or more when a device answers; the classifiers are
+million entries or more when a device answers; `lagops.*` is
+`lag-gram.scm` with `--derive` and nothing else (the moments of a lag
+design from running sums, one thread), behind `lag_moments` and
+`LagRidge` (a forecaster: `fit(series)`, so no line in
+`check-sklearn.py`; `check-wheel.py` has its check); the classifiers are
 compiled
 with `-fstrict-overflow` (Python's `-fno-strict-overflow` costs the
 linear SVM 25%). The classifiers and gramops are translated with `-P
@@ -241,6 +245,11 @@ rows; the README keeps the one-line summary table):
   inside darts' `LinearRegressionModel(likelihood="quantile")`:
   coefficients, predicted quantiles and fit times; the same section.
   Needs `pip install darts scm2cpp-learn`.
+- `bench/lag-ridge-compare.py [--threads N] [--quick]` -- `LagRidge`
+  against `Ridge` and `GramRidge` on the window matrix of the same
+  series (the making of the matrix included): fit times and the largest
+  difference of the forecasts; the package README's lag table and
+  docs/benchmarks.md's.
 - `bench/cuda-compare.py` -- the `--cuda` build (`libscm2cpp_gpu.so`)
   against the CPU build and scikit-learn: FastICA, the mixture, the
   L-BFGS fits; the README's `--cuda` table.
@@ -323,8 +332,8 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=251 FAIL=0 (PASS=229 on a machine
-without a CUDA device and cuBLAS, 194 without `cblas.h` either, 19 fewer without OpenMP: the
+is not a reason to skip it. Expect PASS=253 FAIL=0 (PASS=231 on a machine
+without a CUDA device and cuBLAS, 196 without `cblas.h` either, 19 fewer without OpenMP: the
 `*-cublas` / `*-blas` rounds and their binding checks are skipped).
 A run that has not finished is not a passed run: wait for the
 `---- PASS=.. FAIL=..` line. Do not push without being told to.

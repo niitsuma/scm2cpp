@@ -145,12 +145,22 @@
                     (with-input-from-string scmcode s-read-div-define))))
     (if (null? (car sread-ret))
        scmcode
-       (begin 
-         (with-output-to-file "/tmp/code-expanded.scm" 
+       ;; The expander program goes to a file of this process's own: a
+       ;; fixed name would be shared by every translation running on
+       ;; the machine, and one of them would read back another's
+       ;; program (--derive then takes its liveness from the wrong
+       ;; source and drops the fills of live outputs).
+       ;;[ja] 展開用プログラムは、この実行だけの一時ファイルに書く。固定名
+       ;;[ja] だと同じ機械で同時に走る翻訳どうしが相手の展開結果を読む
+       ;;[ja] (--derive の生存解析が別のソースを見て、出力の充填を消した)。
+       (let ([tmp (make-temporary-file "scm2cpp-expand~a.scm")])
+         (with-output-to-file tmp
            (lambda () 
              (s-readed-div-define-to-expand-code-str sread-ret)
              ) #:exists 'replace )
-         (port->string (car (process    (format  "racket /tmp/code-expanded.scm")))) ))
+         (let ([expanded (port->string (car (process (format "racket \"~a\"" tmp))))])
+           (delete-file tmp)
+           expanded)))
     ))
 
 ;;;;;;;;;debug

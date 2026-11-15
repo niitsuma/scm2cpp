@@ -843,6 +843,47 @@ over the nonzeros. It wins at a few hundred columns and for
 TruncatedSVD against arpack, and loses at thousands of columns with few
 nonzeros per row.
 
+## Ridge on the lags of a series
+
+The package's `LagRidge` against `Ridge(alpha=1)` on the window matrix
+(numpy's `sliding_window_view`; the time to make the matrix included)
+and against the package's own `GramRidge` on the same matrix, from
+`bench/lag-ridge-compare.py` (one thread on both sides, the package as
+pip builds it, load average about 8, best of three, one run of the
+matrix routes where the windows hold more than 2e7 values). The series are
+synthetic -- a trend, periods of 24 and 168, autoregressive noise -- at
+the lengths of the hourly and the 15-minute ETT files; 720 lags and 720
+horizons is the long-horizon setting of the forecasting benchmarks.
+Row i of the design is `y[i:i+L]` and its target the next H values, so
+every entry of X'X and X'Y is a sum of products `y[t] * y[t+d]` over a
+run of t. `examples/kernel-only/lag-gram.scm` writes those sums as
+three loops, and `--derive` answers each from the running sum of its
+lag (`prefix prefix lower cost-guard` in the log): O(T (2L + H)) a
+channel where the matrix route pays O(T L (L + H)), and no window is
+formed.
+
+| series x channels | lags | horizons | windows | Ridge | GramRidge | LagRidge | ratio | difference |
+|---|---|---|---|---|---|---|---|---|
+| 17,420 x 1 | 96 | 96 | 17,229 | 0.0355 s | 0.0251 s | 0.0055 s | 6x | 5e-14 |
+| 17,420 x 1 | 336 | 96 | 16,989 | 0.116 s | 0.105 s | 0.0157 s | 7x | 1e-13 |
+| 17,420 x 1 | 720 | 720 | 15,981 | 0.525 s | 0.426 s | 0.0681 s | 8x | 2e-13 |
+| 17,420 x 7 | 336 | 96 | 118,923 | 0.931 s | 0.875 s | 0.0982 s | 9x | 1e-12 |
+| 69,680 x 1 | 96 | 96 | 69,489 | 0.133 s | 0.108 s | 0.0201 s | 7x | 4e-13 |
+| 69,680 x 1 | 336 | 96 | 69,249 | 0.46 s | 0.429 s | 0.0544 s | 8x | 8e-13 |
+| 69,680 x 1 | 720 | 96 | 68,865 | 1.18 s | 1.21 s | 0.117 s | 10x | 1e-12 |
+| 69,680 x 1 | 720 | 720 | 68,241 | 3.14 s | 1.99 s | 0.178 s | 18x | 1e-12 |
+
+The difference is the largest between the two models' forecasts over
+the last 200 windows, relative to the largest value forecast: the same
+ridge, the intercept not penalised, every horizon a target. `GramRidge`
+gains little over `Ridge` here because both spend their time forming
+X'X and X'Y from the T x L matrix; `LagRidge` never has the matrix.
+The ratio grows with the lags and the horizons (the matrix route's
+cost is their product, the kernel's their sum). With four threads, on
+the same loaded machine, `Ridge` took 0.05 to 3.0 s over these rows,
+no better than with one. The kernel has one thread; seven channels are
+seven calls of it.
+
 ## Inside darts: dynamic time warping and the quantile linear model
 
 Two kernels put inside the [darts](https://github.com/unit8co/darts)

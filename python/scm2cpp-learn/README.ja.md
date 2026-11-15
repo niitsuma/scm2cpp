@@ -182,6 +182,7 @@ X そのものを要るので約 55% です。`GramLogisticRegression` はアル
 | `GramRidge` | Ridge、切片付きの fit(X, y)、目的変数は 1 本でも複数でも、X は密でも疎でも | `gram.scm`(Cholesky、dposv) | loops / BLAS | Ridge |
 | `GramLinearRegression` | LinearRegression、X は密でも疎でも、sample_weight | `linreg.scm`(Cholesky、dposv、dpocon) | loops / BLAS | なし |
 | `FrischNewtonQuantileRegressor` | QuantileRegressor、L1 罰則と sample_weight も、X は密 | `quantile.scm`(Frisch-Newton 内点法、dsyrk、dposv) | loops / BLAS | なし |
+| `LagRidge` | 系列の窓の上の Ridge(n_lags 個からその先の horizon 個)、fit(series)、窓は作らない | `lag-gram.scm`(`--derive`: 累積和とラグ表)、`gram.scm` | CPU | なし |
 | `GramRidgeCV` | RidgeCV(cv=None)、固有分解 1 回から全 alpha の 1 個抜き誤差 | `ridge-gcv.scm` | loops / BLAS | なし |
 | `GramMultiTaskLasso` | MultiTaskLasso、切片付きの fit(X, Y) | `lasso-cov.scm` | CPU | なし |
 | `GramMultiTaskElasticNet` | MultiTaskElasticNet、切片付きの fit(X, Y) | `lasso-cov.scm` | CPU | なし |
@@ -801,6 +802,66 @@ scikit-learn の既定のソルバとの比較:
 scikit-learn の時間はコア数でほとんど変わりません(20,000 x 100、分位 0.5 で 225 秒と 28 秒)。
 20 コアの比はパッケージの dsyrk がスレッドで走る分です。どの行でも目的関数値は相対 4e-16、
 係数は 5e-14 まで一致します。
+
+## ラグからの予測: `LagRidge`、`lag_moments`
+
+系列をその過去から線形に予測するのは、窓の上のリッジ回帰です。設計行列の行 i は
+`y[i:i+L]`、目的はその先の H 個 `y[i+L:i+L+H]`。行列として作る
+(`sliding_window_view`)と、T 行について X'X と X'Y に O(T L (L + H))
+かかり、行列そのものが T x L になります。しかしどちらの要素も、t の区間に
+わたる積 `y[t] * y[t+d]` の和であり、同じラグ d の区間は始点が違うだけです。
+つまりそのラグの累積和の 2 点の差です。
+
+`examples/kernel-only/lag-gram.scm` は積率を定義どおり
+(`g[j][k] = sum_i a[j+i] * b[k+i]`、3 つのループ)に書き、`--derive` が
+それをこの形にします。2 つの列和は累積和の表、Gram はラグごとに 1 本の累積和、
+O((n + wj)(wj + wk)) で窓はどこにも作りません。窓が少なくて表のほうが高く
+つく場合は、実行時のコスト比較が元のループを選びます。
+`lag_moments(a, wj, wk, b=None, n=None)` がその関数、`LagRidge` が
+その上のリッジです。
+
+```python
+import numpy as np
+from scm2cpp_learn import LagRidge
+
+y = np.cumsum(np.random.default_rng(0).standard_normal(20000))
+model = LagRidge(n_lags=336, horizon=96, alpha=1.0).fit(y)
+model.forecast()             # y の終わりの先の 96 個
+model.predict(windows)       # (m, 336) -> (m, 96)
+model.coef_                  # (96, 336): ホライズン x ラグ
+```
+
+フィットは窓の上の scikit-learn の `Ridge(alpha)` と同じもの(同じ目的関数、
+切片には罰則なし、ホライズンごとに 1 つの目的)で、丸め誤差まで一致します。
+(T, C) の系列は C チャネルです。`channels="pooled"` は全チャネルの窓に 1 つの
+モデルを当て(あるチャネルを別のチャネルに回帰することはしません)、
+`"separate"` はチャネルごとに 1 つ。`center="last"` は窓の最新の値を窓と目的
+から引いて回帰し、予測に戻します。`center="mean"` は窓の平均で同じことを
+します。どちらも窓について線形なので積率の上で行い、`coef_` / `intercept_`
+は元のままの窓からの写像の係数です。
+
+窓の行列の上の `Ridge(alpha=1)`(行列を作る時間を含む)と、同じ行列の上の
+このパッケージの `GramRidge` との比較です(`bench/lag-ridge-compare.py`。
+ETT の 1 時間値と 15 分値の長さの合成系列。両側 1 スレッド、他の仕事で
+混んでいる機械)。
+
+| 系列 x チャネル | ラグ | ホライズン | 窓 | Ridge | GramRidge | LagRidge | 比 | 差 |
+|---|---|---|---|---|---|---|---|---|
+| 17,420 x 1 | 96 | 96 | 17,229 | 0.0355 秒 | 0.0251 秒 | 0.0055 秒 | 6 倍 | 5e-14 |
+| 17,420 x 1 | 336 | 96 | 16,989 | 0.116 秒 | 0.105 秒 | 0.0157 秒 | 7 倍 | 1e-13 |
+| 17,420 x 1 | 720 | 720 | 15,981 | 0.525 秒 | 0.426 秒 | 0.0681 秒 | 8 倍 | 2e-13 |
+| 17,420 x 7 | 336 | 96 | 118,923 | 0.931 秒 | 0.875 秒 | 0.0982 秒 | 9 倍 | 1e-12 |
+| 69,680 x 1 | 96 | 96 | 69,489 | 0.133 秒 | 0.108 秒 | 0.0201 秒 | 7 倍 | 4e-13 |
+| 69,680 x 1 | 336 | 96 | 69,249 | 0.46 秒 | 0.429 秒 | 0.0544 秒 | 8 倍 | 8e-13 |
+| 69,680 x 1 | 720 | 96 | 68,865 | 1.18 秒 | 1.21 秒 | 0.117 秒 | 10 倍 | 1e-12 |
+| 69,680 x 1 | 720 | 720 | 68,241 | 3.14 秒 | 1.99 秒 | 0.178 秒 | 18 倍 | 1e-12 |
+
+差は、系列の最後の 200 窓での 2 つのモデルの予測の差の最大を、予測値の最大で
+割ったものです。同じ機械で BLAS を 4 スレッドにしても `Ridge` は速くなりません
+でした(0.05〜3.0 秒)。カーネルはどちらでも 1 スレッドです。積率は系列全体の
+累積和の差なので、`LagRidge` は先に系列の平均を引きます(切片に戻します)。
+`fit_intercept=False` で中心化もしない場合は、窓の X'X と同じく与えられた
+系列そのままの和になります。
 
 ## 疎な X
 

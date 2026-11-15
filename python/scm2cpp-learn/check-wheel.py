@@ -8,7 +8,7 @@ import warnings
 
 import numpy as np
 from sklearn.decomposition import PCA
-from sklearn.linear_model import LassoCV, LogisticRegression, QuantileRegressor, lasso_path
+from sklearn.linear_model import LassoCV, LogisticRegression, QuantileRegressor, Ridge, lasso_path
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.svm import SVC
 
@@ -124,6 +124,15 @@ check("KernelSVM", m.KernelSVM().fit(X, yb).decision_function(X[:50]),
 qo = m.FrischNewtonQuantileRegressor(quantile=0.3, alpha=0.01).fit(X + 1.0, y + 3.0)
 qs = QuantileRegressor(quantile=0.3, alpha=0.01).fit(X + 1.0, y + 3.0)
 check("FrischNewtonQuantileRegressor", [qo.intercept_, *qo.coef_], [qs.intercept_, *qs.coef_], 1e-8)
+# the lag moments' ridge is Ridge on the windows of the series: three
+# channels pooled, the window's newest value taken off, 12 lags and 4
+# horizons (the derived branch of the kernel: 584 windows a channel)
+ys = np.cumsum(rl.standard_normal((600, 3)), axis=0) + 10.0
+zs = np.lib.stride_tricks.sliding_window_view(ys, 16, axis=0).transpose(1, 0, 2).reshape(-1, 16)
+zs = zs - zs[:, 11:12]
+lr = m.LagRidge(12, 4, alpha=2.0, center="last").fit(ys)
+check("LagRidge", lr.predict(ys[-12:][None])[0],
+      Ridge(alpha=2.0).fit(zs[:, :12], zs[:, 12:]).predict(ys[-12:].T - ys[-1][:, None]).T + ys[-1], 1e-8)
 if bad:
     print("FAILED:", ", ".join(bad))
     sys.exit(1)

@@ -224,7 +224,17 @@
     (let* ([a-name (car rebuild)]
            [others (filter (lambda (d) (not (eq? (car d) a-name))) ds)]
            [norm (inline-normalize elem others)])
-      (and norm (not (equal? norm elem))
+      ;; A rank-two fill is lowered whether or not inlining changed
+      ;; its element: one written as sums of slice products from the
+      ;; start (lag-gram.scm, no design array at all) is as much a lag
+      ;; table as one that reads a design.  The speculative site (a
+      ;; vector fill) keeps the old test, which is what stops it from
+      ;; lowering its own result again.
+      ;;[ja] 階数 2 の充填は、インライン展開で要素が変わらなくても下げる。
+      ;;[ja] 最初からスライス積の和で書かれた充填(lag-gram.scm、設計行列
+      ;;[ja] なし)も、設計行列を読む充填と同じくラグ表だからである。
+      ;;[ja] 投機的な箇所(ベクトルの充填)は従来の判定のまま。
+      (and norm (or (not speculative?) (not (equal? norm elem)))
            (let ([low (lag-lower norm base-exts coord-exts)])
              (and low
                   (let* ([fill ((cdr rebuild) (caddr low))]

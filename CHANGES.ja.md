@@ -4607,3 +4607,72 @@ R7RS の構文と手続きのうち、書き換えかランタイムの関数で
   `scm2cpp-lasso` も 0.23.1(`scm2cpp-learn>=0.23.1`)。
 - 検査:パッケージを入れ直して `check-wheel.py`(`SCM2CPP_EXPECT_BLAS=1`)と
   `check-sklearn.py`、gcc 16 でも同じビルドと `check-wheel.py`、`run-tests.sh` は PASS=251。
+
+### 178. ラグ窓の積率を累積和から:`lag-gram.scm`、`lag_moments`、`LagRidge`
+
+- 系列を自分の過去から線形に予測する回帰(行 i が `y[i:i+L]`、目的がその先の H 個)では、
+  X'X と X'Y の要素はどれも「t の区間にわたる積 `y[t] * y[t+d]` の和」で、同じラグ d の
+  区間は始点が違うだけである。窓の行列を作らずに、ラグごとの累積和 1 本から全部が出る。
+  これを定義どおりに書いたカーネルから `--derive` で導出し、パッケージに入れた。
+- `examples/kernel-only/lag-gram.scm`(新規、推定器ではない):
+  `(lag-gram a b g sa sb n wj wk)`。`g[j][k] = sum_{i<n} a[j+i] b[k+i]`、
+  `sa[j] = sum a[j+i]`、`sb[k] = sum b[k+i]` を `array-sum` と `slice` の 3 つの
+  ループで書いたもの。配列の長さは a が n+wj-1、b が n+wk-1。
+  - `--derive` のログは `prefix prefix lower cost-guard`:列和 2 本は累積和の表の差、
+    Gram はラグごとの累積和 1 本(`rewrite-lagsum.scm` のラグ表)。O(n wj wk) が
+    O((n + wj)(wj + wk)) になる。窓が少なくて表のほうが高い場合は、実行時のコスト比較が
+    元のループを選ぶ。
+  - b = a のとき表はビット単位で対称(g[j][k] と g[k][j] は同じ累積和の同じ 2 点の差)。
+- 翻訳器の変更 1(`rewrite-driver.scm` の `try-lower`):階数 2 の充填は、インライン展開で
+  要素が変わらなくてもラグ表に下げる。これまでは「設計行列を読む充填を展開したら
+  スライス積の和になった」場合だけを下げていたので、最初からスライス積の和で書いた
+  充填(設計行列がない)は下がらなかった。投機的な箇所(ベクトルの充填)は従来の判定の
+  まま(自分の結果をもう一度下げないための判定)。
+  - 既存の出力への影響:`probe/derive-*.scm`、`probe/range*.scm`、`probe/for-sum*.scm`、
+    `examples/kernel-only/*.scm` の 76 本を、変更前と変更後の翻訳器で `--derive` 翻訳して
+    比べた。ログの `derive:` 行は全部同じ、出力の違いは 4 本(glm、huber、lbfgs、
+    logistic-lbfgs)のテンプレート型変数の番号だけ(もともと実行ごとに変わる)。
+- 翻訳器の変更 2(`scheme-macro-parser.rkt`、不具合の修正):マクロ展開用の小さな
+  プログラムを固定名 `/tmp/code-expanded.scm` に書いて走らせていたので、同じ機械で
+  2 つの翻訳が同時に走ると相手のプログラムを読むことがあった。`--derive` では生存解析が
+  別のソースを見ることになり、出力の充填が消えた C++ が出た(エラーにはならない)。
+  `make-temporary-file` でその実行だけのファイルにし、読み終えたら消す。上の 76 本の
+  比較を 2 系統同時に回して見つけた。スイートは 1 本ずつ翻訳するので当たっていなかった。
+- `probe/derive-lag-gram.scm`(新規)と `run-tests.sh`:plain と `--derive` の 2 モード
+  (BLAS に下げる積はない)。`(run 30 4 6)` が導出側、`(run 2 2 1)` が元のループ側を通る。
+  ログの期待は `^derive: lag-gram: prefix prefix lower cost-guard$`。スイートは
+  251 → 253 件(CUDA なし 231、cblas.h もなし 196、OpenMP なしはさらに 19 少ない)。
+- パッケージ(`python/scm2cpp-learn`):
+  - `regenerate.sh` に `lag-gram.scm` を `--derive -M` で翻訳する段を足した。生成物は
+    `_generated/lagops.hpp`、`lagops.cpp`、`lagops_capi.cpp`、`_loader_lagops.py`。
+    `setup.py` に拡張 `_lagops`(分類器と同じフラグ、OpenMP なし)、`_libfind.py` に
+    `load_lagops_lib()`。
+  - `lag_moments(a, wj, wk, b=None, n=None)`:`(G, sa, sb)` を返す。
+  - `LagRidge(n_lags, horizon=1, *, alpha=1.0, fit_intercept=True, channels="pooled",
+    center=None)`:`fit(series)`、`predict(windows)`、`forecast(series=None)`。
+    窓の上の scikit-learn の `Ridge(alpha)` と同じ目的関数(切片に罰則なし、ホライズン
+    ごとに 1 つの目的)。(T, C) の系列は `"pooled"`(全チャネルの窓に 1 モデル)か
+    `"separate"`(チャネルごと)。`center="last"` / `"mean"` は窓の最新値 / 平均を窓と
+    目的から引く。どちらも窓について線形なので積率の上で階数 1 の更新 2 回で済ませ、
+    `coef_` / `intercept_` は元の窓からの写像の係数にして返す。累積和の差の桁落ちを
+    避けるため、先に系列の平均を引く(切片に戻す。`fit_intercept=False` で中心化なしの
+    ときは引かない)。
+  - 予測器であって `fit(X, y)` の推定器ではないので `check-sklearn.py` には入れない。
+    `check-wheel.py` に 1 件足した(3 チャネル、600 点、ラグ 12、ホライズン 4、
+    `center="last"`、`Ridge` と 1e-8 以内。実測 2.9e-13)。
+  - `regenerate.sh` 全体を回した。既存の生成物 10 本の差は一時変数と型変数の番号だけ
+    だったので元のまま、取り込んだのは `lagops` の 4 本だけ。
+  - 版番号は 0.23.1 のまま(次の版に入る)。
+- 検査と計測:
+  - scikit-learn の `Ridge` を明示的な窓の行列に当てたものと、pooled / separate、切片の
+    有無、中心化 3 種、alpha 0(最小ノルム解)を含む 96 通りで比べ、1e-13 以内
+    (切片なし・中心化なしで水準 1000 の系列は 1e-10、正規方程式の条件数の分)。
+  - `bench/lag-ridge-compare.py`(新規):ETT の 1 時間値(17,420 点)と 15 分値
+    (69,680 点)の長さの合成系列。両側 1 スレッド、負荷平均は約 8。窓の行列の上の
+    `Ridge`(行列を作る時間を含む)に対して 6〜18 倍(69,680 点、ラグ 720、ホライズン
+    720 で 3.14 秒 → 0.178 秒)、予測の差は 5e-14〜1e-12。同じ行列の上の `GramRidge` は
+    `Ridge` とほぼ同じ時間(どちらも T x L の行列から積率を作る)。4 スレッドにしても
+    混んだ機械では `Ridge` は速くならなかった(0.05〜3.0 秒)。
+- 文書:パッケージの `README.md`・`.ja.md`(節と一覧表の行)、`docs/benchmarks.md`・
+  `.ja.md`(「系列のラグの上の Ridge」)、`README.md`・`.ja.md`・`.zh.md`(表の行)、
+  `FILES.md`・`FILES.ja.md`、`CLAUDE.md`(件数、ライブラリ、ベンチ)。

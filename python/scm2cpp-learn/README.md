@@ -199,6 +199,7 @@ package picks the fastest one present.
 | `GramRidge` | Ridge, fit(X, y) with the intercept, one or many targets, dense or sparse X | `gram.scm` (Cholesky; dposv) | loops / BLAS | Ridge |
 | `GramLinearRegression` | LinearRegression, dense or sparse X, sample_weight | `linreg.scm` (Cholesky; dposv, dpocon) | loops / BLAS | no |
 | `FrischNewtonQuantileRegressor` | QuantileRegressor, the L1 penalty and sample_weight included, dense X | `quantile.scm` (Frisch-Newton interior point; dsyrk, dposv) | loops / BLAS | no |
+| `LagRidge` | Ridge on the windows of a series (n_lags values against the next horizon), fit(series), the windows never formed | `lag-gram.scm` (`--derive`: prefix and lag tables), `gram.scm` | CPU | no |
 | `GramRidgeCV` | RidgeCV (cv=None), leave-one-out over every alpha from one eigenproblem | `ridge-gcv.scm` | loops / BLAS | no |
 | `GramMultiTaskLasso` | MultiTaskLasso, fit(X, Y) with the intercept | `lasso-cov.scm` | CPU | no |
 | `GramMultiTaskElasticNet` | MultiTaskElasticNet, fit(X, Y) with the intercept | `lasso-cov.scm` | CPU | no |
@@ -907,6 +908,74 @@ scikit-learn's times barely change with the cores (225 s and 28 s for
 20,000 x 100, quantile 0.5); the 20-core ratios are the package's dsyrk
 on threads. In every row the objectives agree to 4e-16 of their value
 and the coefficients to 5e-14.
+
+## Forecasting from lags: `LagRidge`, `lag_moments`
+
+A linear forecaster of a series from its own past is a ridge
+regression on windows: row i of the design is `y[i:i+L]`, its target
+the next H values `y[i+L:i+L+H]`. Formed as a matrix
+(`sliding_window_view`), the T rows cost O(T L (L + H)) for X'X and
+X'Y, and the matrix itself is T x L. But every entry of both is a sum
+of products `y[t] * y[t+d]` over a run of t, and the runs of one lag d
+differ only in where they start: a difference of two entries of that
+lag's running sum.
+
+`examples/kernel-only/lag-gram.scm` writes the moments as they are
+defined -- `g[j][k] = sum_i a[j+i] * b[k+i]`, three loops -- and
+`--derive` turns them into that form: prefix tables for the two column
+sums, one running sum a lag for the Gram, O((n + wj)(wj + wk)) and no
+window anywhere, behind a run-time comparison of the two costs that
+keeps the loops when there are too few windows for the tables to pay.
+`lag_moments(a, wj, wk, b=None, n=None)` is that function;
+`LagRidge` is the ridge on top of it:
+
+```python
+import numpy as np
+from scm2cpp_learn import LagRidge
+
+y = np.cumsum(np.random.default_rng(0).standard_normal(20000))
+model = LagRidge(n_lags=336, horizon=96, alpha=1.0).fit(y)
+model.forecast()             # the 96 values after the end of y
+model.predict(windows)       # (m, 336) -> (m, 96)
+model.coef_                  # (96, 336): horizon by lag
+```
+
+The fit is scikit-learn's `Ridge(alpha)` on the windows -- the same
+objective, the intercept not penalised, every horizon a target -- and
+agrees with it to rounding. A (T, C) series has C channels:
+`channels="pooled"` fits one model to the windows of all of them (no
+channel is regressed on another), `"separate"` one model a channel.
+`center="last"` takes the window's newest value off the window and its
+targets before the regression and puts it back on the forecast, and
+`center="mean"` does so with the window's mean; both are linear in the
+window, so they act on the moments, and `coef_` / `intercept_` are
+still those of the map from the window as it is.
+
+Against `Ridge(alpha=1)` on the window matrix, the time to make the
+matrix included, and against this package's `GramRidge` on the same
+matrix (`bench/lag-ridge-compare.py`; synthetic series at the lengths
+of the hourly and the 15-minute ETT files; one thread on both sides,
+on a machine busy with other work):
+
+| series x channels | lags | horizons | windows | Ridge | GramRidge | LagRidge | ratio | difference |
+|---|---|---|---|---|---|---|---|---|
+| 17,420 x 1 | 96 | 96 | 17,229 | 0.0355 s | 0.0251 s | 0.0055 s | 6x | 5e-14 |
+| 17,420 x 1 | 336 | 96 | 16,989 | 0.116 s | 0.105 s | 0.0157 s | 7x | 1e-13 |
+| 17,420 x 1 | 720 | 720 | 15,981 | 0.525 s | 0.426 s | 0.0681 s | 8x | 2e-13 |
+| 17,420 x 7 | 336 | 96 | 118,923 | 0.931 s | 0.875 s | 0.0982 s | 9x | 1e-12 |
+| 69,680 x 1 | 96 | 96 | 69,489 | 0.133 s | 0.108 s | 0.0201 s | 7x | 4e-13 |
+| 69,680 x 1 | 336 | 96 | 69,249 | 0.46 s | 0.429 s | 0.0544 s | 8x | 8e-13 |
+| 69,680 x 1 | 720 | 96 | 68,865 | 1.18 s | 1.21 s | 0.117 s | 10x | 1e-12 |
+| 69,680 x 1 | 720 | 720 | 68,241 | 3.14 s | 1.99 s | 0.178 s | 18x | 1e-12 |
+
+The difference is the largest between the two models' forecasts over
+the last 200 windows, relative to the largest value forecast. With
+four BLAS threads on the same machine `Ridge` was no faster (0.05 to
+3.0 s); the kernel has one thread either way. The moments are
+differences of running sums over the whole series, so `LagRidge` takes
+the series' mean off first (it goes back into the intercept); with
+`fit_intercept=False` and no centring the sums are those of the series
+as given, as X'X of the windows would be.
 
 ## Sparse X
 

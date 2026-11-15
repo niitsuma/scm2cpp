@@ -49,6 +49,18 @@ def load_classifier_lib():
     return ctypes.CDLL(str(path))
 
 
+def load_lagops_lib():
+    """The translated lag moments (lag-gram.scm, derived).  Built with
+    the package."""
+    path = _find("_lagops")
+    if path is None:
+        raise ImportError(
+            "scm2cpp_learn: the compiled lag moments are missing from "
+            f"{_HERE}. Reinstall the package (pip install --force-reinstall "
+            "scm2cpp-learn); building it needs a C++17 compiler.")
+    return ctypes.CDLL(str(path))
+
+
 def gramops_backend():
     """The Gram-solver library variant that was built: blas or loops."""
     for v in ("blas", "loops"):

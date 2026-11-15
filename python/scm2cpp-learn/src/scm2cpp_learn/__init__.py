@@ -57,6 +57,7 @@ __all__ = ["GramLasso", "GramElasticNet", "GramRidge", "GramRidgeCV", "CovLasso"
            "CovMultiTaskLasso", "CovMultiTaskLassoCV", "DerivedLasso",
            "GramLogisticRegression", "GramGroupLasso", "GramMultiTaskLasso",
            "GramMultiTaskElasticNet", "DesignLasso",
+           "LagRidge", "lag_moments",
            "cuda_available", "derived_backend", "kernel"]
 __version__ = "0.23.1"
 
@@ -4962,3 +4963,211 @@ class CovMultiTaskLassoCV(Tagged, RegressorMixin, BaseEstimator):
 
     def predict(self, X):
         return pred_x(self, X) @ self.coef_
+
+
+_LAGOPS = []
+
+
+def _lagops_kernels():
+    if not _LAGOPS:
+        import importlib
+        _LAGOPS.append(importlib.import_module(f"{__name__}._generated._loader_lagops"))
+    return _LAGOPS[0]
+
+
+def lag_moments(a, wj, wk, b=None, n=None):
+    """The moments of two lag designs, without forming either.
+
+    With n windows a[j:j+n] (j < wj) and b[k:k+n] (k < wk):
+
+        G[j, k] = sum_i a[j+i] b[k+i]      sa[j] = sum_i a[j+i]
+                                           sb[k] = sum_i b[k+i]
+
+    Returns (G, sa, sb), shapes (wj, wk), (wj,), (wk,).  b defaults to
+    a; n defaults to the most that fits, min(len(a) - wj, len(b) - wk)
+    + 1.  With b = a, wj = L and wk = L + H, the windows are the rows
+    z_i = a[i:i+L+H] of a forecasting design, G[:, :L] is X'X of its L
+    lags and G[:, L:] is X'Y for all H horizons.
+
+    The kernel is ``examples/kernel-only/lag-gram.scm``, the three sums
+    written as they stand above; ``--derive`` turns them into prefix
+    tables and one running sum a lag, O((n + wj)(wj + wk)) for the
+    n wj wk of the definition and no window matrix.  The sums are
+    differences of running sums over the whole series, so their error
+    is relative to those: take a large common level off the series
+    first.  When the tables would cost more than the loops (few
+    windows), the loops run.
+    """
+    a = np.ascontiguousarray(a, dtype=np.float64)
+    b = a if b is None else np.ascontiguousarray(b, dtype=np.float64)
+    if a.ndim != 1 or b.ndim != 1:
+        raise ValueError("lag_moments: a and b are one-dimensional series")
+    wj, wk = int(wj), int(wk)
+    if wj < 1 or wk < 1:
+        raise ValueError("lag_moments: wj and wk are at least 1")
+    most = min(a.size - wj, b.size - wk) + 1
+    n = most if n is None else int(n)
+    if n < 1 or n > most:
+        raise ValueError(f"lag_moments: n = {n} windows do not fit "
+                         f"(series of {a.size} and {b.size}, wj = {wj}, wk = {wk})")
+    if not (np.isfinite(a).all() and (b is a or np.isfinite(b).all())):
+        raise ValueError("lag_moments: the series contain NaN or infinity")
+    G, sa, sb = np.zeros((wj, wk)), np.zeros(wj), np.zeros(wk)
+    _lagops_kernels().lag_gram(a[:n + wj - 1], b[:n + wk - 1], G, sa, sb, n, wj, wk)
+    return G, sa, sb
+
+
+class LagRidge(BaseEstimator):
+    """Ridge regression of the next ``horizon`` values of a series on its
+    last ``n_lags``, every horizon at once, from the lag moments
+    (``lag_moments``): the windows are never formed.
+
+    The windows of a series y of length T are z_i = y[i:i+L+H], i <
+    T - L - H + 1, with x_i the first L values and the target the last
+    H.  The fit minimises ||Y - X B - b0||^2 + alpha ||B||^2 as
+    scikit-learn's ``Ridge`` does on those rows, so it agrees with
+    ``Ridge(alpha).fit(X, Y)`` on ``sliding_window_view``; what differs
+    is the cost, O(T (2L + H)) a channel for the moments against the
+    O(T L (L + H)) of X'X and X'Y, and no T x L array.
+
+    series is (T,) or (T, C).  channels="pooled" fits one model to the
+    windows of all C channels (each channel a series of its own; no
+    channel is regressed on another), "separate" one model a channel.
+    center takes a level off each window before the regression and
+    puts it back on the forecast: "last" the window's newest value,
+    "mean" the mean of its L values, None nothing.  Both are linear in
+    the window, so they act on the moments and the fitted model is
+    still x -> x @ coef_.T + intercept_ on the window as it is.  With
+    center="last" the newest lag is a column of zeros, and of the
+    "mean" columns one depends on the rest: alpha = 0 then takes the
+    least-squares solution of least norm.
+
+    Attributes after fit: coef_ (H, L), or (C, H, L) for "separate" on a
+    (T, C) series, lag j of a window against horizon h; intercept_ (H,)
+    or (C, H); n_windows_ (a channel), n_channels_.
+    """
+
+    def __init__(self, n_lags, horizon=1, *, alpha=1.0, fit_intercept=True,
+                 channels="pooled", center=None):
+        self.n_lags, self.horizon, self.alpha = n_lags, horizon, alpha
+        self.fit_intercept, self.channels, self.center = fit_intercept, channels, center
+
+    def fit(self, series, y=None):
+        L, H = int(self.n_lags), int(self.horizon)
+        alpha = float(self.alpha)
+        if L < 1 or H < 1:
+            raise ValueError("LagRidge: n_lags and horizon are at least 1")
+        if not alpha >= 0.0:
+            raise ValueError("LagRidge: alpha is not negative")
+        if self.channels not in ("pooled", "separate"):
+            raise ValueError("LagRidge: channels is 'pooled' or 'separate'")
+        if self.center not in (None, "last", "mean"):
+            raise ValueError("LagRidge: center is None, 'last' or 'mean'")
+        Y = np.asarray(series, dtype=np.float64)
+        one = Y.ndim == 1
+        if one:
+            Y = Y[:, None]
+        if Y.ndim != 2:
+            raise ValueError("LagRidge: series is (T,) or (T, channels)")
+        T, C = Y.shape
+        W = L + H
+        n = T - W + 1
+        if n < 1:
+            raise ValueError(f"LagRidge: a series of {T} holds no window of "
+                             f"{L} lags and {H} horizons")
+        if not np.isfinite(Y).all():
+            raise ValueError("LagRidge: the series contain NaN or infinity")
+        pooled = self.channels == "pooled" or one
+        # A common level comes off first, so that the centred moments are
+        # not small differences of large sums; the model is the same one
+        # (the level goes back into the intercept), which takes the
+        # intercept or a window's own level to be there.
+        if self.fit_intercept or self.center is not None:
+            mu = np.full(C, Y.mean()) if pooled else Y.mean(axis=0)
+        else:
+            mu = np.zeros(C)
+        per = []
+        for c in range(C):
+            a = Y[:, c] - mu[c]
+            G, _, s = lag_moments(a[:T - H], L, W, b=a, n=n)
+            per.append((G, s))
+        if pooled:
+            fits = [self._solve(sum(g for g, _ in per), sum(s for _, s in per),
+                                n * C, mu[0], alpha)]
+        else:
+            fits = [self._solve(g, s, n, mu[c], alpha) for c, (g, s) in enumerate(per)]
+        if pooled:
+            self.coef_, self.intercept_ = fits[0]
+        else:
+            self.coef_ = np.stack([f[0] for f in fits])
+            self.intercept_ = np.stack([f[1] for f in fits])
+        self.n_windows_, self.n_channels_ = n, C
+        self._one, self._tail = one, Y[T - L:].copy()
+        return self
+
+    def _solve(self, G, s, m, mu, alpha):
+        L, H = int(self.n_lags), int(self.horizon)
+        e = None
+        if self.center is not None:
+            # z -> z - (e'z) 1 on a whole window: G -> M G T' with T = I -
+            # 1 e' and M its block over the lags, s -> T s
+            e = np.zeros(L + H)
+            if self.center == "last":
+                e[L - 1] = 1.0
+            else:
+                e[:L] = 1.0 / L
+            G = G - (G @ e)[:, None]
+            G = G - (e[:L] @ G)[None, :]
+            s = s - e @ s
+        A, B = np.array(G[:, :L]), np.array(G[:, L:])
+        if self.fit_intercept:
+            A -= np.outer(s[:L], s[:L]) / m
+            B -= np.outer(s[:L], s[L:]) / m
+        coef = _ridge_solve(A, B, alpha)
+        if coef is None:
+            A.flat[::L + 1] += alpha
+            coef = np.linalg.lstsq(A, B, rcond=None)[0]
+        b0 = (s[L:] - s[:L] @ coef) / m if self.fit_intercept else np.zeros(H)
+        if e is not None:
+            # back on the window as it is: the level e'x at every horizon
+            coef = coef + np.outer(e[:L], 1.0 - coef.sum(axis=0))
+        return coef.T.copy(), b0 + mu * (1.0 - coef.sum(axis=0))
+
+    def predict(self, X):
+        """Forecasts from windows of n_lags values, oldest first: X (m, L)
+        gives (m, H); X (m, L, C) gives (m, H, C), each channel by the
+        pooled model or by its own."""
+        check_is_fitted(self, "coef_")
+        X = np.asarray(X, dtype=np.float64)
+        L = int(self.n_lags)
+        if X.ndim not in (2, 3) or X.shape[1] != L:
+            raise ValueError(f"LagRidge: X is (m, {L}) or (m, {L}, channels)")
+        if self.coef_.ndim == 2:
+            if X.ndim == 2:
+                return X @ self.coef_.T + self.intercept_
+            return np.einsum("mlc,hl->mhc", X, self.coef_) + self.intercept_[None, :, None]
+        if X.ndim == 2:
+            X = X[:, :, None]
+        if X.shape[2] != self.n_channels_:
+            raise ValueError(f"LagRidge: fitted on {self.n_channels_} channels, "
+                             f"X has {X.shape[2]}")
+        return np.einsum("mlc,chl->mhc", X, self.coef_) + self.intercept_.T[None]
+
+    def forecast(self, series=None):
+        """The horizon values after the end of series ((T,) or (T, C), T
+        at least n_lags); after the end of the fitted series when None.
+        (H,) for a one-dimensional series, (H, C) otherwise."""
+        check_is_fitted(self, "coef_")
+        L = int(self.n_lags)
+        if series is None:
+            tail, one = self._tail, self._one
+        else:
+            tail = np.asarray(series, dtype=np.float64)
+            one = tail.ndim == 1
+            if one:
+                tail = tail[:, None]
+            if tail.ndim != 2 or tail.shape[0] < L:
+                raise ValueError(f"LagRidge: series is (T,) or (T, channels), T at least {L}")
+            tail = tail[tail.shape[0] - L:]
+        out = self.predict(tail[None])[0]
+        return out[:, 0] if one else out
