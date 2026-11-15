@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=253 FAIL=0 (231 without a CUDA device, 196 without cblas.h either; 19 fewer without OpenMP)
+$ ./run-tests.sh                      # full regression suite; expect PASS=256 FAIL=0 (234 without a CUDA device, 199 without cblas.h either; 19 fewer without OpenMP)
 ```
 
 Translate and run one program (this is also how to run a single test case
@@ -103,7 +103,12 @@ million entries or more when a device answers; `lagops.*` is
 `lag-gram.scm` with `--derive` and nothing else (the moments of a lag
 design from running sums, one thread), behind `lag_moments` and
 `LagRidge` (a forecaster: `fit(series)`, so no line in
-`check-sklearn.py`; `check-wheel.py` has its check); the classifiers are
+`check-sklearn.py`; `check-wheel.py` has its check); `changepoint.*` is
+`changepoint.scm` with `-I y,r` and nothing else (each segment cost a
+difference of running sums, one thread), behind `Pelt` and `Binseg`
+(the ruptures library's interface: `fit(signal)` then `predict(pen)` /
+`predict(n_bkps=..)`, so again `check-wheel.py` and not
+`check-sklearn.py`); the classifiers are
 compiled
 with `-fstrict-overflow` (Python's `-fno-strict-overflow` costs the
 linear SVM 25%). The classifiers and gramops are translated with `-P
@@ -250,6 +255,12 @@ rows; the README keeps the one-line summary table):
   series (the making of the matrix included): fit times and the largest
   difference of the forecasts; the package README's lag table and
   docs/benchmarks.md's.
+- `bench/changepoint-compare.py [--threads N] [--quick] [--slow-limit N]`
+  -- `Pelt` and `Binseg` against ruptures' `Pelt`, `Binseg` and
+  `KernelCPD` (linear kernel) on the least-squares cost: times, whether
+  the change points agree, the objectives where they do not; the
+  package README's change-point tables and docs/benchmarks.md's.
+  Needs `pip install ruptures`.
 - `bench/cuda-compare.py` -- the `--cuda` build (`libscm2cpp_gpu.so`)
   against the CPU build and scikit-learn: FastICA, the mixture, the
   L-BFGS fits; the README's `--cuda` table.
@@ -332,8 +343,8 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=253 FAIL=0 (PASS=231 on a machine
-without a CUDA device and cuBLAS, 196 without `cblas.h` either, 19 fewer without OpenMP: the
+is not a reason to skip it. Expect PASS=256 FAIL=0 (PASS=234 on a machine
+without a CUDA device and cuBLAS, 199 without `cblas.h` either, 19 fewer without OpenMP: the
 `*-cublas` / `*-blas` rounds and their binding checks are skipped).
 A run that has not finished is not a passed run: wait for the
 `---- PASS=.. FAIL=..` line. Do not push without being told to.

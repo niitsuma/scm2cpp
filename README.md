@@ -90,6 +90,17 @@ darts' dynamic time warping fills the same cost matrix 57x to 648x
 faster: [Inside
 darts](docs/benchmarks.md#inside-darts-dynamic-time-warping-and-the-quantile-linear-model).
 
+**Change points.** `Pelt` and `Binseg` are the
+[ruptures](https://github.com/deepcharles/ruptures) library's two
+searches on its least-squares cost, written with each segment's cost
+as the sums of its definition (`examples/kernel-only/changepoint.scm`);
+`-I` turns the sums into differences of running sums. On 20,000
+samples with 100 change points they return ruptures' change points
+2937x and 3016x faster than its `Pelt` and `Binseg`, which take each
+cost from the samples in Python, and `Pelt` is 3.0x faster than
+ruptures' compiled `KernelCPD` on the same cost: [Change points of a
+series](docs/benchmarks.md#change-points-of-a-series).
+
 ### Installing
 
 ```console

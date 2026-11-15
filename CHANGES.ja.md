@@ -4676,3 +4676,106 @@ R7RS の構文と手続きのうち、書き換えかランタイムの関数で
 - 文書:パッケージの `README.md`・`.ja.md`(節と一覧表の行)、`docs/benchmarks.md`・
   `.ja.md`(「系列のラグの上の Ridge」)、`README.md`・`.ja.md`・`.zh.md`(表の行)、
   `FILES.md`・`FILES.ja.md`、`CLAUDE.md`(件数、ライブラリ、ベンチ)。
+
+### 179. 変化点検出を累積和の表から:`changepoint.scm`、`Pelt`、`Binseg`
+
+- 最小二乗コスト(区間の標本とその平均との距離の二乗和)の変化点検出を、コストを定義どおり
+  「区間にわたる和」のループとして書き、`-I` で累積和の表の差に変えた。区間のコストが
+  区間長によらず d + 1 回の引き算になる。相手は ruptures ライブラリ(1.1.9)の `Pelt` と
+  `Binseg`、および同じコストを C で計算する `KernelCPD`(線形カーネル)。
+- `examples/kernel-only/changepoint.scm`(新規、推定器ではない)。系列は n 行 d 値で
+  列優先(`x[k n + i]`)。
+  - `(cp-sum v lo hi)`:`v` の `[lo, hi)` の和。関数本体が引数の配列の上の範囲畳み込み
+    1 つなので、`rewrite-rangefold.scm` がその呼び出しを表の読み出しに変える。
+    累算器は `0.0` と明示(`for/sum` の 0 は正確な整数で、`-M` で配列が int になる)。
+  - `(cp-load x y r n d)`:`y = x`、`r[i]` = 行 i の二乗和。
+    `(cp-whole y r n d)`:全行を 1 区間としたコスト(1 回しか要らないので手書きのループ)。
+  - `(cp-pelt x f prev cand kill val out n d pen minsize jump)`:終点についての動的計画法に
+    枝刈りを付けたもの(PELT)。終点は `jump` の倍数で `minsize` 以上のものと n。
+    始点 s は `f[s] + C(s,t) > f[t]` になっても、その先 `minsize` 以上離れた終点からしか
+    外さない(`kill`)ので、`minsize` と `jump` が何であっても厳密。戻り値は区間の数、
+    `out` に終点(後ろから)、`f[n]` が「コスト + 区間ごとの pen」。
+  - `(cp-binseg x sa sb sm sg out gain n d nbkps pen eps minsize jump)`:二分分割。
+    最初は 1 区間で、各回、いまある区間のうち最良の切れ目の利得が最大のものをその位置で切る。
+    切れ目の数が `nbkps` に達する、利得が `pen` 以下、残りのコストが `eps` 以下、
+    切れる区間がない、のどれかで止まる。同じ利得のときの選び方まで ruptures に合わせた
+    (区間の中では後ろの位置、区間どうしでは始点が小さいほう)。
+  - 探索のループは回数を数えない形なので、名前を渡さなければ書き換えは起きない。
+    `-I y,r` で `range-fold:` が 5 件(y、r、y、y、y)。
+- `-M` と配列の長さ(今回の発見):生成される C インターフェース(`<base>_capi.cpp`)では
+  配列は長さを持たないポインタで届き、`scm2cpp::span(T* p)` の大きさは 0 になる。
+  範囲畳み込みの表は `(vector-length 配列)` の長さで作るので、引数の配列に対する表は
+  空になり、実行時のガードが毎回もとのループを選ぶ(結果は正しいが速くならない)。
+  最初は `x` と `r` を引数のまま `-I x,r` にしていて、パッケージ越しの 1 評価の時間が n に
+  比例して伸びた(n = 500 / 1000 / 2000 で 368 / 732 / 1400 ns)ことで気付いた。
+  C++ の probe は長さを持つ配列を渡すので表を通っていた。
+  - 対処:探索が自分の配列 `y`(x の写し)と `r` を `make-vector` で持つ。長さが付くので
+    表が効く。1 評価が約 10 ns(n = 2000、枝刈りなしで 2.8 秒 → 0.021 秒)。
+  - 翻訳器の側の一般的な対処(C の ABI に長さを通す)は、全ライブラリのラッパーの
+    引数が変わるので今回は見送った。`-M` のライブラリで引数の配列に `vector-length` を
+    使うと 0 が返る、という制限として残る。
+- 翻訳器の変更 1(`scm2cpp-file.scm`):`-I` の名前をコンマでも区切れるようにした
+  (`-I y,r`。これまでは `-I "y r"` と引用符が要った)。
+- 翻訳器の変更 2(`scheme-macro-parser.rkt`、不具合の修正):マクロ展開器が受け付けない形
+  (腕が 1 本の `if` など)があると、展開用のプログラムはそこで止まり、それまでに書いた分
+  だけが「展開結果」として翻訳されていた。後ろの定義が何も言わずに消える。
+  終了状態を見て、展開器の文言を付けたエラー
+  (`scm2cpp: macro expansion failed: ...`)にした。マクロ層を通るプログラム
+  (`for/sum` などを使うもの)でだけ起きる。カーネルを書いている途中に当たった。
+- `probe/changepoint.scm`(新規)と `run-tests.sh`:
+  - `changepoint` を plain と tables(`-I y,r`)の 2 モードで。出力は同じ oracle
+    (PELT 7 通り、二分分割 5 通り、2 進有理数のデータ)。`range-fold:` の行数が
+    tables で 5、plain で 0 であることも見る。
+  - `expansion-error`:腕が 1 本の `if` を含むプログラムの翻訳が、展開器の文言で止まり、
+    `.hpp` を書かないこと。
+  - スイートは 253 → 256 件(CUDA なし 234、cblas.h もなし 199、OpenMP なしはさらに
+    19 少ない)。
+- パッケージ(`python/scm2cpp-learn`):
+  - `regenerate.sh` に `changepoint.scm` を `-I y,r -M` で翻訳する段を足した
+    (`--derive` なし、`-P omp` なし。`range-fold:` が 5 件でなければ止まる)。生成物は
+    `_generated/changepoint.hpp`、`changepoint.cpp`、`changepoint_capi.cpp`、
+    `_loader_changepoint.py`。`setup.py` に拡張 `_changepoint`(分類器と同じフラグ)、
+    `_libfind.py` に `load_changepoint_lib()`。
+  - `Pelt(model="l2", min_size=2, jump=5)`:`fit(signal)`、`predict(pen)`、
+    `fit_predict(signal, pen)`。属性 `cost_`。
+  - `Binseg(model="l2", min_size=2, jump=5)`:`fit(signal)`、
+    `predict(n_bkps=None, pen=None, epsilon=None)`(与えられた最初のもので止まる。
+    優先順は ruptures と同じ)。属性 `cuts_`(切った順)、`gains_`。
+  - どちらも ruptures と同じインターフェースで、戻り値は区間の終点(最後は n)。
+    ruptures が `BadSegmentationParameters` を出す条件では `ValueError`。
+    `signal` は (n,) か (n, d)。累積和の差の桁落ちを避けるため、Python 側で列ごとの平均を
+    先に引く(コストは水準によらない)。カーネルは引かない(probe の 2 進有理数の出力を
+    そのままにするため)。
+  - `fit(X, y)` の推定器ではないので `check-sklearn.py` には入れない。`check-wheel.py` に
+    足した:105 行 x 2 列の信号で、`Pelt` を numpy で書いた枝刈りなしの動的計画法と
+    (変化点と `cost_`、1e-9)、`Binseg` を利得最大の切れ目を 5 回取るループと比べる。
+    実測は 0 と 1.1e-13。
+  - `regenerate.sh` 全体を回した(約 21 分)。`scm2cpp-file.scm` と
+    `scheme-macro-parser.rkt` を変えたので `compiled/*.zo` が古くなり、gensym の番号が
+    ずれて、既存の生成物 10 本の一時変数と構造体の名前の番号が変わった。番号を除いて
+    比べると全部同じだったので元のまま、取り込んだのは `changepoint` の 4 本だけ。
+  - 版番号は 0.23.1 のまま(次の版に入る)。
+- 検査(入れ直したパッケージ越し、表を実際に通っている状態で):n が 3〜119、d が 1〜3、
+  `min_size` 1〜8、`jump` 1〜7 の乱数の信号 1500 通り。
+  - `Pelt`:ruptures がパラメータを拒む 25 通りでは同じく拒み、残り 1475 通りすべてで
+    枝刈りなしの動的計画法と同じ変化点・同じ目的関数値。
+  - `Binseg`:ruptures が拒む 127 通りでは同じく拒み、残り 1373 通りすべてで ruptures と
+    同じ切れ目(`n_bkps`、`pen`、`epsilon` の 3 種の止め方を順に)。
+  - ruptures の `Pelt` は、同じ種類の信号 1471 通りのうち 17 通りで目的関数値が高い分割を
+    返した(最大 1.5%)。低かったことはない。始点を外すのが早いためで、`min_size` が
+    `jump` より大きいときに多い(17 のうち 13)。
+- 計測(`bench/changepoint-compare.py`、新規。1 スレッド、負荷平均は約 17。区分的に一定の
+  合成信号、罰則 3 d log n):
+  - ruptures の `Pelt` に対して 1,611〜3,124 倍(`min_size=2, jump=5`。20,000 標本・
+    変化点 100 個で 8.06 秒 → 0.00275 秒)。
+    ruptures の `Binseg` に対して 508〜17,907 倍(100,000 x 3、切れ目 500 個で
+    254 秒 → 0.0142 秒)。ruptures のこの 2 つは
+    コストを候補ごとに Python から標本の上で計算するので、比の大半はその分。
+  - 同じコストを C で累積和から計算する `KernelCPD`(線形カーネル、`jump` は 1 固定)に対して、
+    `jump=1` の `Pelt` は 2.2〜3.1 倍(100,000 x 3、変化点 500 個で
+    0.762 秒 → 0.339 秒)。条件の揃った比較はこちら。
+  - 表の全行で変化点は相手と同じ。
+- 文書:パッケージの `README.md`・`.ja.md`(節と一覧表の行)、`docs/benchmarks.md`・
+  `.ja.md`(「系列の変化点」)、`README.md`・`.ja.md`・`.zh.md`(段落)、
+  `docs/translator.md`・`.ja.md`(`-I` のコンマ)、`FILES.md`・`FILES.ja.md`、
+  `CLAUDE.md`(件数、ライブラリ、ベンチ)。

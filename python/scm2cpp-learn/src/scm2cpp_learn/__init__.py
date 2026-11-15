@@ -57,7 +57,7 @@ __all__ = ["GramLasso", "GramElasticNet", "GramRidge", "GramRidgeCV", "CovLasso"
            "CovMultiTaskLasso", "CovMultiTaskLassoCV", "DerivedLasso",
            "GramLogisticRegression", "GramGroupLasso", "GramMultiTaskLasso",
            "GramMultiTaskElasticNet", "DesignLasso",
-           "LagRidge", "lag_moments",
+           "LagRidge", "lag_moments", "Pelt", "Binseg",
            "cuda_available", "derived_backend", "kernel"]
 __version__ = "0.23.1"
 
@@ -5171,3 +5171,153 @@ class LagRidge(BaseEstimator):
             tail = tail[tail.shape[0] - L:]
         out = self.predict(tail[None])[0]
         return out[:, 0] if one else out
+
+
+_CHANGEPOINT = []
+
+
+def _changepoint_kernels():
+    if not _CHANGEPOINT:
+        import importlib
+        _CHANGEPOINT.append(importlib.import_module(f"{__name__}._generated._loader_changepoint"))
+    return _CHANGEPOINT[0]
+
+
+class _ChangePoint(BaseEstimator):
+    """What Pelt and Binseg share: the parameters and the signal."""
+
+    def __init__(self, model="l2", min_size=2, jump=5):
+        self.model, self.min_size, self.jump = model, min_size, jump
+
+    def fit(self, signal, y=None):
+        """signal is (n,) or (n, d): n samples in order, d values each."""
+        name = type(self).__name__
+        if self.model != "l2":
+            raise ValueError(f"{name}: the cost is 'l2' (least squares); "
+                             f"{self.model!r} is not there")
+        if int(self.min_size) < 1 or int(self.jump) < 1:
+            raise ValueError(f"{name}: min_size and jump are at least 1")
+        x = np.asarray(signal, dtype=np.float64)
+        if x.ndim == 1:
+            x = x[:, None]
+        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] < 1:
+            raise ValueError(f"{name}: signal is (n,) or (n, d)")
+        if x.shape[0] >= 2 ** 31 - 1:
+            raise ValueError(f"{name}: at most 2^31 - 2 samples")
+        if not np.isfinite(x).all():
+            raise ValueError(f"{name}: the signal contains NaN or infinity")
+        n, d = x.shape
+        # The cost does not see a level, and the tables are running sums:
+        # each column's mean comes off, so that a segment's sum is not a
+        # small difference of two large entries.
+        self._x = np.ascontiguousarray((x - x.mean(axis=0)).T).ravel()
+        self.n_samples_, self.n_features_in_ = n, d
+        return self
+
+    def _admits(self, n_bkps):
+        # scikit-learn's check has no say here; this is the one ruptures
+        # makes before it segments
+        n, ms, jp = self.n_samples_, int(self.min_size), int(self.jump)
+        if n_bkps > n // jp or n_bkps * (-(-ms // jp)) * jp + ms > n:
+            raise ValueError(
+                f"{type(self).__name__}: {n} samples do not hold {n_bkps} "
+                f"change points with min_size={ms} and jump={jp}")
+
+
+class Pelt(_ChangePoint):
+    """The change points that minimise the least-squares cost of the
+    segments plus ``pen`` a change point, exactly (PELT: Killick,
+    Fearnhead and Eckley 2012), with the interface of ``ruptures.Pelt``::
+
+        bkps = Pelt(model="l2", min_size=2, jump=5).fit(signal).predict(pen=10)
+
+    A segment costs the squared distance of its samples from their mean
+    (ruptures' ``"l2"``), holds at least ``min_size`` samples and ends
+    at a multiple of ``jump`` (or at the end of the signal).  predict
+    returns the ends of the segments in order, the last one n, as
+    ruptures does.
+
+    The kernel is ``examples/kernel-only/changepoint.scm``: the search
+    with each cost written as the sums over its segment.  Translated
+    with ``-I y,r`` the sums are differences of two entries of running
+    sums formed once (fit to predict: O(n d) for the tables, then d + 1
+    subtractions a cost), where a cost taken from the samples is as long
+    as its segment.  A start is dropped only from the first end at which
+    a cut there has become possible, so the result is the optimum for
+    any min_size and jump; ruptures drops it at once, which can lose the
+    optimum when a segment may end less than min_size after another.
+
+    Attribute after predict: cost_ (the sum of the segments' costs).
+    """
+
+    def predict(self, pen):
+        check_is_fitted(self, "n_samples_")
+        pen = float(pen)
+        if not np.isfinite(pen):
+            raise ValueError("Pelt: pen is a finite number")
+        self._admits(0)
+        n, d = self.n_samples_, self.n_features_in_
+        f, val = np.zeros(n + 1), np.zeros(n + 1)
+        prev, cand, kill, out = (np.zeros(n + 1, dtype=np.int32) for _ in range(4))
+        c = _changepoint_kernels().cp_pelt(self._x, f, prev, cand, kill, val, out, n, d, pen,
+                                           int(self.min_size), int(self.jump))
+        self.cost_ = float(f[n]) - pen * c
+        return [int(e) for e in out[:c][::-1]]
+
+    def fit_predict(self, signal, pen):
+        return self.fit(signal).predict(pen)
+
+
+class Binseg(_ChangePoint):
+    """Binary segmentation under the least-squares cost, with the
+    interface of ``ruptures.Binseg``::
+
+        bkps = Binseg(model="l2", min_size=2, jump=5).fit(signal).predict(n_bkps=3)
+
+    The signal starts as one segment; each round cuts the segment whose
+    best cut lowers the cost most, at that cut.  A cut is a multiple of
+    ``jump`` after its segment's start and leaves ``min_size`` samples
+    on either side.  predict stops by the first of its arguments that is
+    given: after ``n_bkps`` cuts, when the best cut lowers the cost by
+    ``pen`` or less, or when the cost left is ``epsilon`` or less -- and
+    in any case when no segment can be cut.  It returns the ends of the
+    segments in order, the last one n; the cuts are the ones ruptures
+    makes (the same choice among equal ones).
+
+    The kernel is ``examples/kernel-only/changepoint.scm``; with the
+    sums read off running sums a candidate cut is 3 d subtractions, so a
+    round is as long as the two new segments have candidates, not as
+    long as their samples times their candidates.
+
+    Attributes after predict: cuts_ (the cuts in the order made),
+    gains_ (what each lowered the cost by).
+    """
+
+    def predict(self, n_bkps=None, pen=None, epsilon=None):
+        check_is_fitted(self, "n_samples_")
+        if n_bkps is None and pen is None and epsilon is None:
+            raise ValueError("Binseg: give n_bkps, pen or epsilon")
+        n, d = self.n_samples_, self.n_features_in_
+        most, p, e = n, -np.inf, -np.inf
+        if n_bkps is not None:
+            most = int(n_bkps)
+            if most < 0:
+                raise ValueError("Binseg: n_bkps is not negative")
+        elif pen is not None:
+            p = float(pen)
+        else:
+            e = float(epsilon)
+        if np.isnan(p) or np.isnan(e):
+            raise ValueError("Binseg: pen and epsilon are numbers")
+        self._admits(most if n_bkps is not None else 0)
+        m = min(most, n) + 2
+        sa, sb, sm, out = (np.zeros(m, dtype=np.int32) for _ in range(4))
+        sg, gain = np.zeros(m), np.zeros(m)
+        c = _changepoint_kernels().cp_binseg(self._x, sa, sb, sm, sg, out, gain, n, d, most, p, e,
+                                             int(self.min_size), int(self.jump))
+        self.cuts_ = [int(v) for v in out[:c]]
+        self.gains_ = gain[:c].copy()
+        return sorted(self.cuts_) + [n]
+
+    def fit_predict(self, signal, n_bkps=None, pen=None, epsilon=None):
+        return self.fit(signal).predict(n_bkps=n_bkps, pen=pen, epsilon=epsilon)

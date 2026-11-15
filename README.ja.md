@@ -81,6 +81,14 @@ X を 1 回なめる分までです。測定はパッケージの README の
 入れると、同じコスト行列を 57〜648 倍速く埋めます。
 [darts の中で](docs/benchmarks.ja.md#darts-の中で-動的時間伸縮と分位点の線形モデル)にあります。
 
+**変化点。** `Pelt` と `Binseg` は、[ruptures](https://github.com/deepcharles/ruptures)
+ライブラリの 2 つの探索を、その最小二乗コストで、区間のコストを定義どおりの和として書いたものです
+(`examples/kernel-only/changepoint.scm`)。`-I` がその和を累積和の差に変えます。20,000 標本・
+変化点 100 個で、ruptures と同じ変化点を、コストを毎回 Python で標本から取る ruptures の `Pelt` と
+`Binseg` より 2937 倍と 3016 倍速く返し、同じコストをコンパイルされたコードで計算する ruptures の
+`KernelCPD` に対しても `Pelt` は 3.0 倍速い。[系列の変化点](docs/benchmarks.ja.md#系列の変化点)に
+あります。
+
 ### インストール(Python パッケージ)
 
 ```console

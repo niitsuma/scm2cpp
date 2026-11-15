@@ -78,6 +78,14 @@ clf = LogisticRegression(C=1.0).fit(X, y)   # 与 scikit-learn 相同的迭代�
 同一个代价矩阵的填充快 57 到 648 倍。见
 [Inside darts](docs/benchmarks.md#inside-darts-dynamic-time-warping-and-the-quantile-linear-model)。
 
+**变点检测。** `Pelt` 和 `Binseg` 是 [ruptures](https://github.com/deepcharles/ruptures)
+库的两种搜索，采用它的最小二乘代价，每个区间的代价按定义写成求和
+（`examples/kernel-only/changepoint.scm`），`-I` 把这些求和变成累积和之差。在 20,000 个样本、
+100 个变点上，它们返回与 ruptures 相同的变点，比 ruptures 的 `Pelt` 和 `Binseg`（每次在 Python 中
+从样本计算代价）分别快 2937 倍和 3016 倍；与 ruptures 中用编译代码计算同一代价的 `KernelCPD` 相比，
+`Pelt` 快 3.0 倍。见
+[Change points of a series](docs/benchmarks.md#change-points-of-a-series)。
+
 ### 安装
 
 ```console

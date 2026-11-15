@@ -884,6 +884,80 @@ the same loaded machine, `Ridge` took 0.05 to 3.0 s over these rows,
 no better than with one. The kernel has one thread; seven channels are
 seven calls of it.
 
+## Change points of a series
+
+The package's `Pelt` and `Binseg` against the
+[ruptures](https://github.com/deepcharles/ruptures) library (1.1.9) on
+the least-squares cost (ruptures' `"l2"`: a segment costs the squared
+distance of its samples from their mean), from
+`bench/changepoint-compare.py` (one thread, the package as pip builds
+it, load average about 17 from other jobs; the package's times are
+the best of five, `KernelCPD`'s of three, ruptures' `Pelt` one run, its
+`Binseg` the best of three and one run at 100,000 samples). The signals
+are piecewise constant -- levels drawn with scale 3, noise of scale 1
+on top, the change points at multiples of 10 -- and the penalty is
+3 d log n.
+
+`examples/kernel-only/changepoint.scm` writes the two searches with
+each cost as it is defined, the sums over the segment as loops. Named
+to the translator (`-I y,r`), each sum becomes the difference of two
+entries of a running sum formed once before the search, so a cost is
+d + 1 subtractions whatever the segment's length. ruptures' `Pelt` and
+`Binseg` take each cost from the samples (numpy's `var` over the slice,
+one call a candidate, from Python); its `KernelCPD` with the linear
+kernel is the same cost in C over running sums, PELT with `jump` fixed
+at 1 -- the like-for-like reference.
+
+The segmentation of least cost plus the penalty a change point:
+ruptures' `Pelt` and `Pelt` at `min_size=2, jump=5`, then `KernelCPD`
+and `Pelt` at `min_size=2, jump=1`.
+
+| samples x values | change points | ruptures.Pelt | Pelt | ratio | same | KernelCPD | Pelt, jump 1 | ratio | same |
+|---|---|---|---|---|---|---|---|---|---|
+| 2,000 x 1 | 10 | 0.264 s | 0.000164 s | 1611x | yes | 0.00582 s | 0.00194 s | 3.0x | yes |
+| 5,000 x 1 | 25 | 0.909 s | 0.000374 s | 2429x | yes | 0.0194 s | 0.00628 s | 3.1x | yes |
+| 5,000 x 3 | 25 | 1.19 s | 0.00068 s | 1748x | yes | 0.018 s | 0.00696 s | 2.6x | yes |
+| 20,000 x 1 | 100 | 8.06 s | 0.00275 s | 2937x | yes | 0.153 s | 0.0513 s | 3.0x | yes |
+| 20,000 x 1 | 5 | 55.4 s | 0.0177 s | 3124x | yes | 1.16 s | 0.394 s | 2.9x | yes |
+| 20,000 x 3 | 100 | 8.06 s | 0.00396 s | 2037x | yes | 0.145 s | 0.0615 s | 2.4x | yes |
+| 100,000 x 1 | 500 | - | 0.0133 s | - | - | 0.728 s | 0.231 s | 3.1x | yes |
+| 100,000 x 3 | 500 | - | 0.0263 s | - | - | 0.762 s | 0.339 s | 2.2x | yes |
+| 100,000 x 1 | 5 | - | 0.397 s | - | - | 29.2 s | 10.2 s | 2.9x | yes |
+
+Binary segmentation to the true number of change points,
+`min_size=2, jump=5`:
+
+| samples x values | cuts | ruptures.Binseg | Binseg | ratio | same |
+|---|---|---|---|---|---|
+| 2,000 x 1 | 10 | 0.0953 s | 0.000188 s | 508x | yes |
+| 5,000 x 1 | 25 | 0.417 s | 0.000238 s | 1751x | yes |
+| 5,000 x 3 | 25 | 0.763 s | 0.000473 s | 1614x | yes |
+| 20,000 x 1 | 100 | 2.7 s | 0.000894 s | 3016x | yes |
+| 20,000 x 1 | 5 | 1.02 s | 0.000516 s | 1975x | yes |
+| 20,000 x 3 | 100 | 16 s | 0.00183 s | 8752x | yes |
+| 100,000 x 1 | 500 | 40.9 s | 0.00587 s | 6980x | yes |
+| 100,000 x 3 | 500 | 254 s | 0.0142 s | 17907x | yes |
+| 100,000 x 1 | 5 | 11.2 s | 0.00185 s | 6037x | yes |
+
+"same" is whether the two return the same change points: they do in
+every row. The ratios over ruptures' `Pelt` (1,611x to 3,124x) and
+`Binseg` (508x to 17,907x) are the price of a Python call and a pass over
+the samples for every candidate; against `KernelCPD`, which reads
+running sums from compiled code as the kernel does, `Pelt` is
+2.2x to 3.1x faster. With few change points (5 in 20,000) the pruning
+has little to remove and every PELT takes longer (ruptures' 55.4 s,
+the package's 0.0177 s). ruptures' `Pelt` was not run at 100,000 samples.
+
+`Pelt` drops a start only from the first end at which a cut there has
+become possible, which keeps the result the optimum for every
+`min_size` and `jump`: on 1,475 random signals of 3 to 119 samples
+(`min_size` 1 to 8, `jump` 1 to 7) it returned the change points and
+the objective of the dynamic program without pruning in every one.
+ruptures' `Pelt`, on 1,471 signals drawn the same way, returned a
+segmentation of higher objective in 17 (by up to 1.5%) and never one
+of lower. `Binseg` made ruptures' cuts in 1,373 of 1,373, equal gains
+included, and both classes refuse the parameters ruptures refuses.
+
 ## Inside darts: dynamic time warping and the quantile linear model
 
 Two kernels put inside the [darts](https://github.com/unit8co/darts)

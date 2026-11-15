@@ -254,6 +254,20 @@ if [ -f "$work/range-fold.log" ] && [ -f "$work/range-fold-plain.log" ]; then
         echo "FAIL(range-fold-tables) $rf folds rewritten (expected 6), $rp under --plain" | tee -a "$OUT"; fail=$((fail+1))
     fi
 fi
+# A form the macro expander refuses stops the expansion; the translator
+# must stop with the expander's message, not go on with the part of the
+# program that came before it (an if with one arm, after a for/sum that
+# brings the macro layer in).
+printf '%s\n' '(define (f v n) (for/sum ((e (in-vector v 0 n))) e))' \
+               '(define (g a) (if (> a 0) (display "pos")))' \
+               '(define (main) (display (f (vector 1 2 3) 3)) (newline))' >"$work/one-arm.scm"
+if ! timeout "$TIMEOUT" racket scm2cpp-file.scm -t scm2c.typ "$work/one-arm.scm" >"$work/one-arm.log" 2>&1 \
+   && grep -q 'macro expansion failed: .*if: missing an "else" expression' "$work/one-arm.log" \
+   && [ ! -f "$work/one-arm.hpp" ]; then
+    echo "PASS expansion-error" | tee -a "$OUT"; pass=$((pass+1))
+else
+    echo "FAIL(expansion-error)   a refused form did not stop the translation" | tee -a "$OUT"; fail=$((fail+1))
+fi
 # The derivation (--derive): the derive-* probes include the plain
 # residual-form kernels (lasso, elastic net, multi-task), whose bodies
 # declare their array shapes.  Translated as is and translated with
@@ -378,6 +392,12 @@ fi
 # probe/dtw.scm (dynamic time warping: the cost matrix whole and packed
 # over a window, the warp path, the window of the multi-grid solver;
 # each line is what the dtw of the darts library gives) is plain.
+# probe/changepoint.scm (change points under the least-squares cost:
+# the segmentation of least penalised cost and binary segmentation, the
+# cost written as sums over the segment) is plain and "tables": -I y,r
+# must turn the five sums into reads of running-sum tables formed
+# before the searches ("range-fold: " five times, none without -I: the
+# searches' loops do not count their trips), and print the same.
 mkdir -p "$work/dl/examples/kernel-only" "$work/dl/probe"
 cp examples/kernel-only/lasso-kernel.scm examples/kernel-only/enet-kernel.scm \
    examples/kernel-only/mt-kernel.scm examples/kernel-only/soft-threshold.scm \
@@ -401,7 +421,7 @@ cp examples/kernel-only/lasso-kernel.scm examples/kernel-only/enet-kernel.scm \
    examples/kernel-only/truncated-svd.scm examples/kernel-only/pls.scm \
    examples/kernel-only/fa.scm examples/kernel-only/linreg.scm examples/kernel-only/sparse.scm \
    examples/kernel-only/quantile.scm examples/kernel-only/dtw.scm \
-   examples/kernel-only/lag-gram.scm \
+   examples/kernel-only/lag-gram.scm examples/kernel-only/changepoint.scm \
    "$work/dl/examples/kernel-only/"
 DERIVE_MODES="plain derive"; BLAS_LIBS=
 if echo '#include <cblas.h>' | g++ -x c++ -E - >/dev/null 2>&1; then
@@ -440,7 +460,7 @@ fi
 # (both branches run: plain and derive only).  probe/derive-lag-gram.scm
 # is the same for a Gram written as sums of slice products from the
 # start, with no design array: two prefix tables, then the lag table.
-for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt mt-col mt3 mt-mixed invariant svm svm-wide svm-dual svm-liblinear svm-smo logistic-l1 svr-liblinear svr-smo nmf-half dbscan graphical-lasso kmeans ransac sgd omp lars lbfgs gmm fastica pca ard svm-l1 theilsen select svd ridge-gcv kernel-pca lda truncated-svd pls fa linreg quantile sparse dtw omp-template matmul auto tfs-moments lag-gram; do
+for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt mt-col mt3 mt-mixed invariant svm svm-wide svm-dual svm-liblinear svm-smo logistic-l1 svr-liblinear svr-smo nmf-half dbscan graphical-lasso kmeans ransac sgd omp lars lbfgs gmm fastica pca ard svm-l1 theilsen select svd ridge-gcv kernel-pca lda truncated-svd pls fa linreg quantile sparse dtw changepoint omp-template matmul auto tfs-moments lag-gram; do
     if [ $dk = matmul ]; then
         # already a plain case above; only the lowering rounds here
         dbase=matmul; modes=$(echo "$DERIVE_MODES" | tr ' ' '\n' | grep -E '^(blas|cublas)$' | tr '\n' ' ')
@@ -458,6 +478,9 @@ for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt m
     elif [ $dk = omp-template ]; then
         # a directive inside a function template (probe/omp-template.scm)
         dbase=$dk; modes="plain $OMP_MODE"
+    elif [ $dk = changepoint ]; then
+        # the sums as loops, and as table reads under -I
+        dbase=$dk; modes="plain tables"
     elif [ $dk = cuda-loops ]; then
         # the kernels alone: plain, and --cuda where a device is
         dbase=$dk; modes="plain $CUDA_MODE"
@@ -492,8 +515,9 @@ for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt m
             cublas) dflag=--cublas; dlibs=$CUBLAS_LIBS; dinc=$CUBLAS_INC;;
             cuda) dflag=--cuda; dlibs=-lcublas; dinc=;;
             omp) dflag="-P omp"; dlibs=; dinc=-fopenmp;;
+            tables) dflag="-I y,r"; dlibs=; dinc=;;
         esac
-        nodrv=0; case $dk in cuda-loops|matmul|auto|graphical-lasso|kmeans|omp|lbfgs|gmm|fastica|pca|ard|select|svd|ridge-gcv|kernel-pca|lda|truncated-svd|pls|fa|linreg|quantile|omp-template) nodrv=1;; esac
+        nodrv=0; case $dk in cuda-loops|matmul|auto|graphical-lasso|kmeans|omp|lbfgs|gmm|fastica|pca|ard|select|svd|ridge-gcv|kernel-pca|lda|truncated-svd|pls|fa|linreg|quantile|omp-template|changepoint) nodrv=1;; esac
         [ $nodrv = 1 ] || [ $mode = plain ] || [ $mode = derive ] || [ $mode = omp ] || dflag="--derive $dflag"
         dlog=$work/dl/$dbase.$mode.log; why=
         want="^derive: ${dk%-wide}: .*differencing.*guard"
@@ -505,7 +529,8 @@ for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt m
            && { { [ $nodrv = 1 ] && [ $mode != derive ]; } || [ $mode = plain ] || [ $mode = omp ] || [ $dk = svm-liblinear ] || grep -q "$want" "$dlog"; } \
            && { [ $dk != svm-liblinear ] || ! grep -q "^derive: " "$dlog"; } \
            && { [ $dk != invariant ] || { ! grep -q "^derive: drift" "$dlog" && { [ $mode = plain ] || grep -q '^derive: memo-rounds: memo$' "$dlog"; }; }; } \
-           && { [ $mode = plain ] || [ $mode = derive ] || [ $mode = cuda ] || [ $mode = omp ] || grep -q "scm2cpp::blas_syrk\|scm2cpp::blas_gem\|scm2cpp::lapack_" "$work/dl/probe/$dbase.hpp"; } \
+           && { [ $dk != changepoint ] || { why="the sums are not table reads under -I alone"; [ "$(grep -c '^range-fold: ' "$dlog")" = "$([ $mode = tables ] && echo 5 || echo 0)" ] && why=; }; } \
+           && { [ $mode = plain ] || [ $mode = derive ] || [ $mode = cuda ] || [ $mode = omp ] || [ $mode = tables ] || grep -q "scm2cpp::blas_syrk\|scm2cpp::blas_gem\|scm2cpp::lapack_" "$work/dl/probe/$dbase.hpp"; } \
            && { [ $mode != plain ] || { dmin=0; ! grep -q '^#define SCM2CPP_MINIMAL' "$work/dl/probe/$dbase.hpp" || dmin=1; }; } \
            && { [ $mode != omp ] || { why="an omp directive without the runtime's team"; grep -q "#pragma omp parallel for num_threads(scm2cpp::omp_team())" "$work/dl/probe/$dbase.hpp" && ! grep "#pragma omp parallel for" "$work/dl/probe/$dbase.hpp" | grep -qv "num_threads(scm2cpp::omp_team())" && why=; }; } \
            && { [ $mode != omp ] || [ $dmin != 1 ] || { why="-P omp lost the minimal runtime"; grep -q '^#define SCM2CPP_MINIMAL' "$work/dl/probe/$dbase.hpp" && why=; }; } \

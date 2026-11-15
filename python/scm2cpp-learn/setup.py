@@ -339,8 +339,17 @@ lagops = Extension(
     extra_compile_args=_cls_flags,
 )
 
+# Change points under the least-squares cost (changepoint.scm with -I
+# y,r): the searches over tables of running sums, plain loops, one thread.
+changepoint = Extension(
+    "scm2cpp_learn._changepoint",
+    sources=[GEN_REL + "/changepoint_capi.cpp"],
+    include_dirs=[GEN_REL],
+    extra_compile_args=_cls_flags,
+)
+
 _cuda = cuda_home()
-extensions = [kernel, derived, classifiers, nmf, gramops, lagops]
+extensions = [kernel, derived, classifiers, nmf, gramops, lagops, changepoint]
 if _cuda is not None:
     extensions.append(Extension(
         "scm2cpp_learn._lasso_derived_cublas",

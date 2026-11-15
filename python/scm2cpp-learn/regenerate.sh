@@ -210,4 +210,20 @@ cp "$d/lagops.hpp" "$d/lagops.cpp" "$d/lagops_capi.cpp" "$out/"
 cp "$d/lagops.py" "$out/_loader_lagops.py"
 sed -i 's|^_lib = ctypes.CDLL(.*)$|from .._libfind import load_lagops_lib as _load_lagops_lib\n\n_lib = _load_lagops_lib()|' "$out/_loader_lagops.py"
 
+# Change points under the least-squares cost (changepoint.scm): the
+# segmentation of least penalised cost and binary segmentation, each
+# cost written as sums over its segment.  -I y,r names the two arrays
+# the sums run over, and each sum becomes the difference of two entries
+# of a table of running sums formed once before the search: a cost is
+# d + 1 subtractions whatever the segment's length.  Behind Pelt and
+# Binseg.  No --derive (nothing to derive), no -P omp (each step of
+# either search reads what the one before wrote).
+d=$tmp/changepoint; mkdir -p "$d"
+cp examples/kernel-only/changepoint.scm "$d/changepoint.scm"
+racket scm2cpp-file.scm -t scm2c.typ -I y,r -M "$d/changepoint.scm" >/dev/null 2>"$d/log"
+[ "$(grep -c '^range-fold: ' "$d/log")" = 5 ] || { echo "changepoint: the sums were not turned into table reads" >&2; exit 1; }
+cp "$d/changepoint.hpp" "$d/changepoint.cpp" "$d/changepoint_capi.cpp" "$out/"
+cp "$d/changepoint.py" "$out/_loader_changepoint.py"
+sed -i 's|^_lib = ctypes.CDLL(.*)$|from .._libfind import load_changepoint_lib as _load_changepoint_lib\n\n_lib = _load_changepoint_lib()|' "$out/_loader_changepoint.py"
+
 echo "regenerated into $out"

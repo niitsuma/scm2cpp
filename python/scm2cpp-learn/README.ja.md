@@ -183,6 +183,8 @@ X そのものを要るので約 55% です。`GramLogisticRegression` はアル
 | `GramLinearRegression` | LinearRegression、X は密でも疎でも、sample_weight | `linreg.scm`(Cholesky、dposv、dpocon) | loops / BLAS | なし |
 | `FrischNewtonQuantileRegressor` | QuantileRegressor、L1 罰則と sample_weight も、X は密 | `quantile.scm`(Frisch-Newton 内点法、dsyrk、dposv) | loops / BLAS | なし |
 | `LagRidge` | 系列の窓の上の Ridge(n_lags 個からその先の horizon 個)、fit(series)、窓は作らない | `lag-gram.scm`(`--derive`: 累積和とラグ表)、`gram.scm` | CPU | なし |
+| `Pelt` | (なし。ruptures の `Pelt`、最小二乗コスト)、fit(signal) のあと predict(pen)、min_size と jump によらず最適 | `changepoint.scm`(`-I`: 累積和) | CPU | - |
+| `Binseg` | (なし。ruptures の `Binseg`、最小二乗コスト)、fit(signal) のあと predict(n_bkps / pen / epsilon) | `changepoint.scm`(`-I`: 累積和) | CPU | - |
 | `GramRidgeCV` | RidgeCV(cv=None)、固有分解 1 回から全 alpha の 1 個抜き誤差 | `ridge-gcv.scm` | loops / BLAS | なし |
 | `GramMultiTaskLasso` | MultiTaskLasso、切片付きの fit(X, Y) | `lasso-cov.scm` | CPU | なし |
 | `GramMultiTaskElasticNet` | MultiTaskElasticNet、切片付きの fit(X, Y) | `lasso-cov.scm` | CPU | なし |
@@ -862,6 +864,80 @@ ETT の 1 時間値と 15 分値の長さの合成系列。両側 1 スレッド
 累積和の差なので、`LagRidge` は先に系列の平均を引きます(切片に戻します)。
 `fit_intercept=False` で中心化もしない場合は、窓の X'X と同じく与えられた
 系列そのままの和になります。
+
+## 変化点: `Pelt`、`Binseg`
+
+系列の水準が変わる位置を探します。区間のコストは標本とその平均との距離の二乗和
+([ruptures](https://github.com/deepcharles/ruptures) ライブラリの `"l2"` コスト)で、
+2 つのクラスはそのコストの上の ruptures の `Pelt` と `Binseg` です。インターフェースも
+ruptures と同じです。
+
+```python
+import numpy as np
+from scm2cpp_learn import Pelt, Binseg
+
+rng = np.random.default_rng(0)
+signal = np.repeat([0.0, 4.0, 1.0, 5.0], 500) + rng.standard_normal(2000)
+Pelt(min_size=2, jump=5).fit(signal).predict(pen=20)       # [500, 1000, 1500, 2000]
+b = Binseg(min_size=2, jump=5).fit(signal)
+b.predict(n_bkps=3)                                        # [500, 1000, 1500, 2000]
+b.cuts_                                                    # [500, 1500, 1000]: 切った順
+```
+
+`Pelt` は「コスト + 変化点ごとの `pen`」が最小の分割を返します(PELT、Killick・
+Fearnhead・Eckley 2012。区間の終点についての動的計画法から、もう勝てない始点を
+除いたもの)。`Binseg` は 1 区間から始めて、各回、コストを最も下げる切れ目を入れます。
+`n_bkps` 個切る、利得が `pen` 以下になる、残りのコストが `epsilon` 以下になる、の
+どれかで止まります。どちらも ruptures と同じく区間の終点を順に返し、最後は n です。
+(n, d) の信号は 1 標本が d 個の値。区間は `min_size` 標本以上、切れ目は `jump` の
+倍数の位置です。ruptures が拒むパラメータ(`BadSegmentationParameters`)は
+`ValueError` になります。
+
+`examples/kernel-only/changepoint.scm` は 2 つの探索を、コストを定義どおり(区間に
+わたる和をループとして)書いたものです。`-I y,r` を付けて翻訳すると、和はどれも探索の
+前に 1 回作る累積和の 2 点の差になり、コスト 1 つが区間の長さによらず d + 1 回の
+引き算です。ruptures の `Pelt` と `Binseg` はコストのたびに区間の標本をなめます
+(numpy の `var`、候補ごとに 1 回)。線形カーネルの `KernelCPD` は同じコストを累積和の
+上で C で計算するもので、`jump` は 1 に固定です。
+
+ruptures 1.1.9 との比較です(`bench/changepoint-compare.py`。雑音を載せた区分的に
+一定の信号、罰則 3 d log n。1 スレッド、他の仕事で混んでいる機械)。罰則付きコスト
+最小の分割で、ruptures の `Pelt` と `Pelt` は `min_size=2, jump=5`、`KernelCPD` と
+`Pelt` は `min_size=2, jump=1`。
+
+| 標本 x 値 | 変化点 | ruptures.Pelt | Pelt | 比 | 変化点 | KernelCPD | Pelt、jump 1 | 比 | 変化点 |
+|---|---|---|---|---|---|---|---|---|---|
+| 2,000 x 1 | 10 | 0.264 秒 | 0.000164 秒 | 1611 倍 | 同じ | 0.00582 秒 | 0.00194 秒 | 3.0 倍 | 同じ |
+| 5,000 x 1 | 25 | 0.909 秒 | 0.000374 秒 | 2429 倍 | 同じ | 0.0194 秒 | 0.00628 秒 | 3.1 倍 | 同じ |
+| 5,000 x 3 | 25 | 1.19 秒 | 0.00068 秒 | 1748 倍 | 同じ | 0.018 秒 | 0.00696 秒 | 2.6 倍 | 同じ |
+| 20,000 x 1 | 100 | 8.06 秒 | 0.00275 秒 | 2937 倍 | 同じ | 0.153 秒 | 0.0513 秒 | 3.0 倍 | 同じ |
+| 20,000 x 1 | 5 | 55.4 秒 | 0.0177 秒 | 3124 倍 | 同じ | 1.16 秒 | 0.394 秒 | 2.9 倍 | 同じ |
+| 20,000 x 3 | 100 | 8.06 秒 | 0.00396 秒 | 2037 倍 | 同じ | 0.145 秒 | 0.0615 秒 | 2.4 倍 | 同じ |
+| 100,000 x 1 | 500 | - | 0.0133 秒 | - | - | 0.728 秒 | 0.231 秒 | 3.1 倍 | 同じ |
+| 100,000 x 3 | 500 | - | 0.0263 秒 | - | - | 0.762 秒 | 0.339 秒 | 2.2 倍 | 同じ |
+| 100,000 x 1 | 5 | - | 0.397 秒 | - | - | 29.2 秒 | 10.2 秒 | 2.9 倍 | 同じ |
+
+真の変化点の数までの二分分割、`min_size=2, jump=5`。
+
+| 標本 x 値 | 切れ目 | ruptures.Binseg | Binseg | 比 | 切れ目 |
+|---|---|---|---|---|---|
+| 2,000 x 1 | 10 | 0.0953 秒 | 0.000188 秒 | 508 倍 | 同じ |
+| 5,000 x 1 | 25 | 0.417 秒 | 0.000238 秒 | 1751 倍 | 同じ |
+| 5,000 x 3 | 25 | 0.763 秒 | 0.000473 秒 | 1614 倍 | 同じ |
+| 20,000 x 1 | 100 | 2.7 秒 | 0.000894 秒 | 3016 倍 | 同じ |
+| 20,000 x 1 | 5 | 1.02 秒 | 0.000516 秒 | 1975 倍 | 同じ |
+| 20,000 x 3 | 100 | 16 秒 | 0.00183 秒 | 8752 倍 | 同じ |
+| 100,000 x 1 | 500 | 40.9 秒 | 0.00587 秒 | 6980 倍 | 同じ |
+| 100,000 x 3 | 500 | 254 秒 | 0.0142 秒 | 17907 倍 | 同じ |
+| 100,000 x 1 | 5 | 11.2 秒 | 0.00185 秒 | 6037 倍 | 同じ |
+
+「変化点」「切れ目」の列は、両者が同じ変化点を返したかどうかです。`Pelt` は始点を
+「そこで切ることが可能になった最初の終点」からしか外さないので、`min_size` と
+`jump` が何であっても最適です(乱数の信号 1,475 通りで枝刈りなしの動的計画法と一致)。
+ruptures の `Pelt` はすぐに外すので、同じ種類の信号 1,471 通りのうち 17 通りで
+目的関数値の高い分割を返しました(最大 1.5%)。`Binseg` の切れ目は ruptures と同じです
+(利得が等しい場合を含め 1,373 通りすべて)。累積和は信号全体にわたるので、`fit` は
+先に列ごとの平均を引きます(コストは水準によりません)。
 
 ## 疎な X
 

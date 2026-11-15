@@ -158,9 +158,26 @@
            (lambda () 
              (s-readed-div-define-to-expand-code-str sread-ret)
              ) #:exists 'replace )
-         (let ([expanded (port->string (car (process (format "racket \"~a\"" tmp))))])
+         ;; A form the expander refuses (an if with one arm, say) ends
+         ;; the program there: what it had written so far is not the
+         ;; source, and translating it would leave out every later
+         ;; definition without a word.  So the exit status is read, and
+         ;; the expander's own message is the error.
+         ;;[ja] 展開器が拒む形(腕が 1 本の if など)があると、展開用プログラムは
+         ;;[ja] そこで止まる。それまでの出力だけを翻訳すると後ろの定義が黙って
+         ;;[ja] 消えるので、終了状態を見て、展開器の文言をそのまま誤りにする。
+         (let* ([out (open-output-string)]
+                [err (open-output-string)]
+                [ok (parameterize ([current-output-port out]
+                                   [current-error-port err])
+                      (system (format "racket \"~a\"" tmp)))])
            (delete-file tmp)
-           expanded)))
+           (unless ok
+             (error 'scm2cpp "macro expansion failed: ~a"
+                    (let ([lines (filter (lambda (l) (not (regexp-match? #rx"dconf|^ *$" l)))
+                                         (string-split (get-output-string err) "\n"))])
+                      (if (null? lines) "the expander stopped" (car lines)))))
+           (get-output-string out))))
     ))
 
 ;;;;;;;;;debug

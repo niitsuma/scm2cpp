@@ -102,9 +102,10 @@
                           (putenv "SCM2CPP_PARALLEL" mode)]
    ;;[ja] -I: 名指しした配列の「原点からの箱和」読みを積分画像
    ;;[ja] (summed-area table)表現へ書き換える。"auto" なら自動検出。
-   [("-I" "--integral-image") names ; "auto", or space-separated NAME/NAME:RANK tokens
+   ;;[ja] 名前は空白かコンマで区切る(-I x,r は引用符なしで書ける)。
+   [("-I" "--integral-image") names ; "auto", or NAME/NAME:RANK tokens, spaces or commas between
                           "Rewrite box-sum nests over the named arrays (or: auto)"
-                          (putenv "SCM2CPP_INTEG" names)]
+                          (putenv "SCM2CPP_INTEG" (string-replace names "," " "))]
    ;;[ja] --derive: 配列代数による導出(rewrite-derive.scm)。関数本体の
    ;;[ja] with-arrays 宣言から形を取り、座標降下の残差更新を差分化して
    ;;[ja] covariance 形へ。規則照合ではなく導出なので鋳型は要らない。
