@@ -4779,3 +4779,45 @@ R7RS の構文と手続きのうち、書き換えかランタイムの関数で
   `.ja.md`(「系列の変化点」)、`README.md`・`.ja.md`・`.zh.md`(段落)、
   `docs/translator.md`・`.ja.md`(`-I` のコンマ)、`FILES.md`・`FILES.ja.md`、
   `CLAUDE.md`(件数、ライブラリ、ベンチ)。
+
+### 180. scikit-learn との比較で見つかった 4 点:符号、収束の警告、`__all__`、適合検査の件数
+
+パッケージの全クラスを scikit-learn の対応物と並べて当てはめた比較(論文用、リポジトリの外)で
+見つかったもの。
+
+- 符号。符号を除いてしか決まらない量で、scikit-learn と逆の符号を返していた。
+  - `GramFactorAnalysis` の `components_`。scikit-learn の符号は SVD のやり方で決まる。
+    既定の `"randomized"` は svd_flip(U 基準)なので、最後の W から U の向きを
+    Xc (W_j / psi) として、その絶対値最大の要素が正になるよう行を反転する(X との積 1 回)。
+    `"lapack"` は dgesdd が返したままなので、最後の反復のあとで n x p の行列
+    Xc / (sqrt(psi) sqrt(n)) の SVD を 1 回だけ取り、その v_j の向きに合わせる
+    (scikit-learn は反復ごとに取る)。乱数の問題 40 + 6 通りで、両方の方法とも全行が
+    scikit-learn と同じ符号。
+  - `GramLDA(solver="eigen")` の `scalings_`(と `transform`)。scikit-learn は
+    `scipy.linalg.eigh(Sb, Sw)`(dsygvd、下三角)の返したままで、規則はない(1,050 列で、
+    最初の要素・最後の要素・絶対値最大の要素・和、どの規則でも正は 45〜51%)。しかも
+    LAPACK の実装で変わる(同じ行列で MKL の dsygvd と scipy のものが違う向きを返す)。
+    そこで scipy がある環境では p x p の固有値問題を scikit-learn と同じ `scipy.linalg.eigh`
+    で解き、ないときはこれまでのカーネル。1,050 列のうち scikit-learn と同じ向きは
+    674 → 1,038(scikit-learn 自身、行を並べ替えたデータで 1,033)。
+    `scm2cpp-blas.hpp` の `lapack_sygvd` も scipy と同じ下三角('L')にした
+    (固有値と固有ベクトルは同じで、向きだけが変わりうる。`probe/lda.scm` と
+    バインディングの検査は 2 乗を出すので影響しない)。
+- 収束の警告。scikit-learn が `ConvergenceWarning` を出す反復上限で、パッケージは
+  `GramFactorAnalysis` 以外黙っていた。scikit-learn と同じ文面で出すようにした:
+  座標降下(`GramLasso`、`GramElasticNet`、マルチタスクの 2 つ、`DesignLasso`、
+  `GramGroupLasso`)、liblinear の 4 つと `GramLogisticRegression`、`KernelSVM`・
+  `KernelSVR`(`max_iter > 0` のとき)、L-BFGS の 6 つ(`LBFGSLogisticRegressionCV` は
+  探索と最後の当てはめのどれか)、SGD の 3 つ、`CDNMF`(`tol > 0`)、`CDGraphicalLasso`
+  (scikit-learn と同じく最後の反復の双対ギャップで判定)、`ParallelFastICA`、
+  `EMGaussianMixture`(`converged_` が偽)、`WeiszfeldTheilSen`。PLS の 3 つは
+  `UserWarning` だったのを `ConvergenceWarning` に。判定は反復回数が上限に届いたこと
+  (`_warn_at_cap`)で、liblinear・libsvm・SGD の数え方では上限内で収束した当てはめは
+  上限未満になる。上限 1〜1000 の 8 通りで scikit-learn と出る・出ないを比べ、
+  違うのは止め方そのものが違うクラスだけだった(座標降下は既定の判定が違い、
+  `GramLogisticRegression` は優関数法で回数が多く、liblinear は乱数の並べ替えが違う)。
+  `CovBayesianRidge`・`CovARDRegression`・LARS 系・OMP は scikit-learn も出さないので
+  出さない。分位点回帰は内点法が収束しなければ厳密な単体法に回るので出さない。
+- `CovLassoCV` が `__all__` に抜けていた。足した。
+- 適合検査の件数。`check_estimator` を通る推定器は 55(`check-sklearn.py`)だが、
+  README 5 本が 44 のままだった。

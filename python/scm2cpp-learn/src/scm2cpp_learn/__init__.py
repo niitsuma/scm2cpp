@@ -44,7 +44,7 @@ for _v in derived_backends():
     except ImportError:
         pass
 
-__all__ = ["GramLasso", "GramElasticNet", "GramRidge", "GramRidgeCV", "CovLasso", "CovRidge", "CovBayesianRidge", "CovLogistic", "CovGroupLasso",
+__all__ = ["GramLasso", "GramElasticNet", "GramRidge", "GramRidgeCV", "CovLasso", "CovLassoCV", "CovRidge", "CovBayesianRidge", "CovLogistic", "CovGroupLasso",
            "LinearSVM", "KernelSVM", "LinearSVR", "KernelSVR", "L1LogisticRegression",
            "CDNMF", "nmf_backend", "CDGraphicalLasso", "LinearRANSAC",
            "SGDLinearClassifier", "SGDLinearRegressor", "SGDPerceptron", "GramOMP", "GramLars", "GramLassoLars", "GramLassoLarsIC",
@@ -463,6 +463,7 @@ class DesignLasso(Tagged, RegressorMixin, BaseEstimator):
         m = DerivedLasso(Xc, yc, backend=self.backend)
         self.coef_ = m.fit(float(self.alpha), tol=float(self.tol), max_sweeps=int(self.max_iter))
         self.n_iter_ = m.n_iter_
+        _warn_at_cap(self.n_iter_, self.max_iter, _CD_CAP)
         self.intercept_ = float(ym - xm @ self.coef_)
         return self
 
@@ -1143,6 +1144,9 @@ class GramElasticNet(Tagged, RegressorMixin, BaseEstimator):
             swept += chunk
             if np.max(np.abs(beta - prev)) < tol * _scale(beta):
                 break
+        else:
+            if cap > 0:
+                warnings.warn(_CD_CAP, _convergence_warning(), stacklevel=2)
         self.coef_, self.n_iter_ = beta, swept
         self.intercept_ = float(ym - xm @ self.coef_)
         return self
@@ -1488,6 +1492,7 @@ class LinearSVM(Tagged, ClassifierMixin, BaseEstimator):
         self.n_iter_ = _classifier_kernels().svm_liblinear(
             X, ys, w, alpha, xnorm, float(self.C), int(self.max_iter), float(self.tol),
             _seed(self.random_state), n, p)
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         self.coef_, self.dual_coef_ = w, alpha
         return self
 
@@ -1577,6 +1582,9 @@ class KernelSVM(Tagged, ClassifierMixin, _KernelMatrix, BaseEstimator):
         iters = int(self.max_iter) if self.max_iter > 0 else 10_000_000
         self.n_iter_ = _classifier_kernels().svm_smo(
             np.ascontiguousarray(K), ys, alpha, rho, float(self.C), iters, float(self.tol), n)
+        _warn_at_cap(self.n_iter_, self.max_iter, "Solver terminated early (max_iter=%i).  "
+                     "Consider pre-processing your data with StandardScaler or MinMaxScaler."
+                     % self.max_iter)
         self.support_ = np.flatnonzero(alpha > 0)
         self.dual_coef_ = (alpha * ys)[self.support_]
         self.intercept_ = -float(rho[0])
@@ -1623,6 +1631,7 @@ class LinearSVR(Tagged, RegressorMixin, BaseEstimator):
         self.n_iter_ = _classifier_kernels().svr_liblinear(
             X, y, w, beta, xnorm, float(self.C), float(self.epsilon), int(self.max_iter),
             float(self.tol), _seed(self.random_state), n, p)
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         self.coef_, self.dual_coef_ = w, beta
         self.intercept_ = 0.0
         return self
@@ -1660,6 +1669,9 @@ class KernelSVR(Tagged, RegressorMixin, _KernelMatrix, BaseEstimator):
         self.n_iter_ = _classifier_kernels().svr_smo(
             np.ascontiguousarray(K), y, beta, rho, float(self.C), float(self.epsilon), iters,
             float(self.tol), n)
+        _warn_at_cap(self.n_iter_, self.max_iter, "Solver terminated early (max_iter=%i).  "
+                     "Consider pre-processing your data with StandardScaler or MinMaxScaler."
+                     % self.max_iter)
         self.support_ = np.flatnonzero(beta != 0)
         self.dual_coef_ = beta[self.support_]
         self.intercept_ = -float(rho[0])
@@ -1751,6 +1763,9 @@ class CDNMF(Tagged, TransformerMixin, BaseEstimator):
         XT = np.ascontiguousarray(X.T)
         self.n_iter_ = self._lib().nmf(X, XT, W, HT, int(self.max_iter), float(self.tol),
                                        n, p, k)
+        if float(self.tol) > 0:
+            _warn_at_cap(self.n_iter_, self.max_iter, "Maximum number of iterations %d reached. "
+                         "Increase it to improve convergence." % self.max_iter)
         self.components_ = np.ascontiguousarray(HT.T)
         self.n_components_ = k
         self.reconstruction_err_ = float(np.linalg.norm(X - W @ self.components_))
@@ -1825,6 +1840,15 @@ class CDGraphicalLasso(Tagged, BaseEstimator):
         self.n_iter_ = lib.graphical_lasso(emp, self.covariance_, self.precision_,
                                            float(self.alpha), int(self.max_iter),
                                            float(self.tol), float(self.enet_tol), p)
+        if int(self.n_iter_) >= int(self.max_iter) > 0:
+            # scikit-learn's test, on the dual gap at the last iterate: a fit
+            # that met it in its last allowed iteration converged
+            P = self.precision_
+            gap = (float(np.sum(emp * P)) - p
+                   + float(self.alpha) * float(np.abs(P).sum() - np.abs(np.diag(P)).sum()))
+            if not abs(gap) < float(self.tol):
+                warnings.warn("graphical_lasso: did not converge after %i iteration: dual "
+                              "gap: %.3e" % (self.max_iter, gap), _convergence_warning())
         if not np.isfinite(self.precision_).all():
             raise FloatingPointError("the system is too ill-conditioned for this solver")
         return self
@@ -1931,6 +1955,8 @@ class _SGDLinear(BaseEstimator):
             float(self.eta0), float(getattr(self, "power_t", 0.5)),
             float(getattr(self, "epsilon", 0.1)), int(self.max_iter), float(self.tol),
             int(self.n_iter_no_change), 1 if self.fit_intercept else 0, n, p)
+        _warn_at_cap(self.n_iter_, self.max_iter, "Maximum number of iteration reached before "
+                     "convergence. Consider increasing max_iter to improve the fit.")
         self.coef_, self.intercept_ = w, float(out[0])
         return self
 
@@ -2099,6 +2125,7 @@ class LBFGSLogisticRegression(Tagged, ClassifierMixin, BaseEstimator):
         self.coef_ = coef[:k * p].reshape(k, p).copy()
         self.intercept_ = coef[k * p:].copy()
         self.n_iter_ = np.array([min(it, self.max_iter)])
+        _lbfgs_cap(self.n_iter_, self.max_iter)
         return self
 
     def decision_function(self, X):
@@ -2169,6 +2196,7 @@ class _LBFGSGLM(Tagged, RegressorMixin, BaseEstimator):
                                     1 if self.fit_intercept else 0, n, p)
         self.coef_, self.intercept_ = coef[:p].copy(), float(coef[p])
         self.n_iter_ = min(it, self.max_iter)
+        _lbfgs_cap(self.n_iter_, self.max_iter)
         return self
 
     def _linear(self, X):
@@ -2295,6 +2323,8 @@ class LBFGSLogisticRegressionCV(Tagged, ClassifierMixin, BaseEstimator):
         self.intercept_ = c[k * p:].copy()
         self.scores_ = scores
         self.n_iter_ = np.asarray(iters)
+        # every fit of the search, the refit included, as scikit-learn warns
+        _lbfgs_cap(np.max([np.max(self.n_iter_), np.max(it)]), self.max_iter)
         return self
 
     def decision_function(self, X):
@@ -2339,6 +2369,7 @@ class LBFGSHuberRegressor(Tagged, RegressorMixin, BaseEstimator):
         self.intercept_ = float(coef[p])
         self.scale_ = float(coef[p + 1])
         self.n_iter_ = min(it, self.max_iter)
+        _lbfgs_cap(self.n_iter_, self.max_iter)
         self.outliers_ = np.abs(y - X @ self.coef_ - self.intercept_) > self.scale_ * self.epsilon
         return self
 
@@ -2403,6 +2434,10 @@ class EMGaussianMixture(Tagged, DensityMixin, BaseEstimator):
         self.n_iter_ = it
         self.lower_bound_ = float(out[0])
         self.converged_ = bool(out[1] == 1.0)
+        if not self.converged_ and int(self.max_iter) > 0:
+            warnings.warn("Best performing initialization did not converge. Try different init "
+                          "parameters, or increase max_iter, tol, or check for degenerate data.",
+                          _convergence_warning())
         self.precisions_ = np.einsum("kij,klj->kil", self.precisions_cholesky_,
                                      self.precisions_cholesky_)
         self.covariances_ = np.linalg.inv(self.precisions_)
@@ -2665,7 +2700,9 @@ class GramLDA(Tagged, ClassifierMixin, TransformerMixin, BaseEstimator):
     ``"svd"`` (the default) takes its first SVD, of the n x p
     standardised within-class design, as the eigenproblem of
     D^-1 Sw D^-1 (dsyevd); ``"lsqr"`` solves Sw W = M' by Cholesky;
-    ``"eigen"`` is Sb v = lam Sw v (dsygvd).  ``shrinkage`` takes None or a
+    ``"eigen"`` is Sb v = lam Sw v (dsygvd; through scipy's ``eigh``, the
+    call scikit-learn makes, when scipy is installed, so that the columns
+    of ``scalings_`` carry its signs).  ``shrinkage`` takes None or a
     float (not "auto"); no ``covariance_estimator``.
 
     Attributes after fit: classes_, coef_, intercept_, means_, priors_,
@@ -2782,7 +2819,22 @@ class GramLDA(Tagged, ClassifierMixin, TransformerMixin, BaseEstimator):
                 xbar = counts @ means / n
                 St = self._shrunk(Sw_emp + (means - xbar).T @ ((counts / n)[:, None] * (means - xbar)), s)
                 V, ev = np.zeros((p, p)), np.zeros(p)
-                k.lda_eigen(np.ascontiguousarray(St - Sw), np.ascontiguousarray(Sw.copy()), V, ev, p)
+                try:
+                    from scipy.linalg import eigh as scipy_eigh
+                except ImportError:
+                    scipy_eigh = None
+                if scipy_eigh is not None:
+                    # the call scikit-learn makes, so that each vector has its
+                    # sign: dsygvd's signs differ between LAPACK builds (MKL's
+                    # and scipy's disagree on the same matrices), and through
+                    # scipy's they agree with scikit-learn as often as
+                    # scikit-learn agrees with itself on the rows permuted
+                    w, Z = scipy_eigh(St - Sw, Sw)
+                    order = np.argsort(w)[::-1]
+                    ev[:], V[:] = w[order], Z[:, order]
+                else:
+                    k.lda_eigen(np.ascontiguousarray(St - Sw), np.ascontiguousarray(Sw.copy()),
+                                V, ev, p)
                 self.explained_variance_ratio_ = (ev / np.sum(ev))[:self._max_components]
                 self.scalings_ = V
                 self.coef_ = means @ V @ V.T
@@ -2913,6 +2965,29 @@ def _convergence_warning():
         return UserWarning
 
 
+def _lbfgs_cap(it, cap):
+    _warn_at_cap(it, cap, "lbfgs failed to converge after %d iteration(s) (status=1):\n"
+                 "STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT" % int(cap))
+
+
+_LIBLINEAR_CAP = "Liblinear failed to converge, increase the number of iterations."
+_CD_CAP = ("Objective did not converge. You might want to increase the number of "
+           "iterations.")
+
+
+def _warn_at_cap(n_iter, cap, message):
+    """scikit-learn's ConvergenceWarning, with its message, when a fit
+    stopped at its iteration cap: the count (the largest, when there is
+    one per fit) reached CAP.  As liblinear, libsvm and the SGD epochs
+    count, a fit that converges within its last allowed iteration is
+    below the cap; where a kernel counts its last iteration either way
+    the warning can come one iteration early."""
+    if cap is None or int(cap) <= 0 or n_iter is None or np.size(n_iter) == 0:
+        return
+    if int(np.max(n_iter)) >= int(cap):
+        warnings.warn(message, _convergence_warning(), stacklevel=3)
+
+
 def _covariance(X):
     """(Xc'Xc / n, column means) from X'X less n m m', the centred copy
     only when a column's mean dwarfs its spread (_centered_gram's rule)."""
@@ -2959,7 +3034,11 @@ class GramFactorAnalysis(Tagged, TransformerMixin, BaseEstimator):
     ``svd_method="lapack"`` computes (to 1e-13 here, iterations alike);
     the default ``"randomized"`` approximates it, so against that one
     the fit agrees to its approximation.  ``iterated_power`` and
-    ``random_state`` are taken for the interface.
+    ``random_state`` are taken for the interface.  The rows of
+    ``components_`` carry scikit-learn's signs: svd_flip's under
+    ``"randomized"`` (one product with X), and under ``"lapack"`` those
+    of dgesdd, taken by one SVD of the n x p matrix after the last
+    iteration (scikit-learn takes one every iteration).
 
     Attributes after fit: components_, noise_variance_, loglike_,
     n_iter_, mean_, n_features_in_.
@@ -2997,6 +3076,7 @@ class GramFactorAnalysis(Tagged, TransformerMixin, BaseEstimator):
             warnings.warn("FactorAnalysis did not converge. You might want to increase "
                           "the number of iterations.", _convergence_warning())
             it = maxit
+        self._sign_like_sklearn(X, W, psi, n)
         self.components_ = W
         if self.rotation is not None:
             self.components_ = _ortho_rotation(W.T, method=self.rotation)[:c]
@@ -3004,6 +3084,25 @@ class GramFactorAnalysis(Tagged, TransformerMixin, BaseEstimator):
         self.loglike_ = list(ll[:it])
         self.n_iter_ = it
         return self
+
+    def _sign_like_sklearn(self, X, W, psi, n):
+        """Each row of W is defined up to sign; give it scikit-learn's.
+        Row j is a positive multiple of sqrt(psi) v_j, v_j the j-th right
+        singular vector of Xs = Xc / (sqrt(psi) sqrt(n)).  The randomized
+        SVD signs by svd_flip on U = Xs v / s: the entry of Xc (W_j / psi)
+        largest in size is positive.  The lapack one keeps what dgesdd
+        returns, so take that SVD once, here, and follow its v_j."""
+        if not len(W):
+            return
+        sq = np.sqrt(psi) + 1e-12
+        Xc = X - self.mean_
+        if self.svd_method == "randomized":
+            U = Xc @ (W / (sq * sq)).T
+            s = np.sign(U[np.argmax(np.abs(U), axis=0), np.arange(len(W))])
+        else:
+            _, _, Vt = np.linalg.svd(Xc / (sq * np.sqrt(n)), full_matrices=False)
+            s = np.sign(np.sum(Vt[:len(W)] * (W / sq), axis=1))
+        W *= np.where(s < 0, -1.0, 1.0)[:, None]
 
     def transform(self, X):
         check_is_fitted(self)
@@ -3421,7 +3520,7 @@ class _GramPLS(Tagged, TransformerMixin, BaseEstimator):
         self.n_iter_ = [int(t) for t in niter[:found]] if algo == 0 else []
         if algo == 0:
             if any(t == int(self.max_iter) for t in self.n_iter_):
-                warnings.warn("Maximum number of iterations reached", UserWarning)
+                warnings.warn("Maximum number of iterations reached", _convergence_warning())
         self.x_weights_, self.y_weights_ = xw, yw
         self.x_loadings_, self.y_loadings_ = xl, yl
         self.x_rotations_ = xw @ np.linalg.pinv(xl.T @ xw)
@@ -3606,6 +3705,8 @@ class ParallelFastICA(Tagged, TransformerMixin, BaseEstimator):
         self.n_iter_ = _gpu_or_cpu(n * p, getattr(self, "backend", None)).fastica(
             X, w0, self.components_, self.whitening_, self._unmixing, self.mean_,
             int(self.max_iter), float(self.tol), n, p, k)
+        _warn_at_cap(self.n_iter_, self.max_iter, "FastICA did not converge. Consider increasing "
+                     "tolerance or the maximum number of iterations.")
         self.mixing_ = np.linalg.pinv(self.components_)
         return self
 
@@ -4282,6 +4383,8 @@ class WeiszfeldTheilSen(Tagged, RegressorMixin, BaseEstimator):
         c = np.zeros(p + fi)
         self.n_iter_ = _classifier_kernels().theilsen(X, y, idx, w, c, nsub, ns, fi,
                                                       int(self.max_iter), float(self.tol), p)
+        _warn_at_cap(self.n_iter_, self.max_iter, "Maximum number of iterations %d reached in "
+                     "spatial median for TheilSen regressor." % self.max_iter)
         self.intercept_ = float(c[0]) if fi else 0.0
         self.coef_ = c[fi:].copy()
         return self
@@ -4328,6 +4431,7 @@ class L1LinearSVM(Tagged, ClassifierMixin, BaseEstimator):
         self.n_iter_ = _classifier_kernels().svm_l1(
             np.ascontiguousarray(X.T), ys, w, float(self.C), float(self.tol), int(self.max_iter),
             _seed(self.random_state), n, q)
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         self.coef_ = w[:p].copy()
         self.intercept_ = float(w[p] * scaling) if self.fit_intercept else 0.0
         return self
@@ -4375,6 +4479,7 @@ class L1LogisticRegression(Tagged, ClassifierMixin, BaseEstimator):
         self.n_iter_ = _classifier_kernels().logistic_l1(
             np.ascontiguousarray(X.T), ys, w, float(self.C), float(self.tol), int(self.max_iter),
             _seed(self.random_state), n, p)
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         self.coef_ = w
         self.intercept_ = 0.0
         return self
@@ -4512,6 +4617,7 @@ class GramLogisticRegression(Tagged, ClassifierMixin, BaseEstimator):
         lam = 1.0 / (n * float(self.C))
         beta = m._fit_one(np.zeros(m.p), lam, float(self.tol), 200, int(self.max_iter))
         self.n_iter_ = m._rounds
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         if self.fit_intercept:
             self.coef_, self.intercept_ = beta[:-1].copy(), float(beta[-1]) * s
         else:
@@ -4672,6 +4778,7 @@ class GramGroupLasso(Tagged, RegressorMixin, BaseEstimator):
         beta, _ = m._fit_one(np.zeros(p), m.c0.copy(), float(self.alpha), float(self.tol),
                              int(self.max_iter))
         self.coef_, self.n_iter_ = beta, m._sweeps
+        _warn_at_cap(self.n_iter_, self.max_iter, _CD_CAP)
         self.intercept_ = float(ym - xm @ self.coef_)
         return self
 
@@ -4838,6 +4945,9 @@ class GramMultiTaskElasticNet(Tagged, RegressorMixin, BaseEstimator):
             swept += chunk
             if np.max(np.abs(W - prev)) < tol * _scale(W):
                 break
+        else:
+            if cap > 0:
+                warnings.warn(_CD_CAP, _convergence_warning(), stacklevel=2)
         W = W.reshape(p, t)
         self.coef_, self.n_iter_ = np.ascontiguousarray(W.T), swept
         self.intercept_ = ym - xm @ W

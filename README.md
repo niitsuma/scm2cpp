@@ -72,7 +72,7 @@ each class with its scikit-learn counterpart.
 **scikit-learn compatibility.** From 0.14.0 the estimators derive from
 scikit-learn's `BaseEstimator` and mixins (scikit-learn itself stays
 optional), so `clone`, `GridSearchCV`, `Pipeline` and
-`cross_val_score` take them, and all 44 with a `fit(X, y)` pass
+`cross_val_score` take them, and all 55 with a `fit(X, y)` (or `fit(X)`) pass
 `check_estimator`; each class that takes its data in the constructor
 has a `fit(X, y)` form beside it (`GramLasso` for `CovLasso`,
 `DesignLasso` for `DerivedLasso`, and so on).  The cost is the

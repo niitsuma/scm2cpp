@@ -112,7 +112,7 @@ them first; this solver does not do it for you.
 From 0.14.0 every estimator with a `fit(X, y)` (or `fit(X)`) derives
 from scikit-learn's `BaseEstimator` and the matching mixin, so `clone`,
 `get_params` / `set_params`, `GridSearchCV`, `Pipeline` and
-`cross_val_score` take them, and all 44 pass
+`cross_val_score` take them, and all 55 pass
 `sklearn.utils.estimator_checks.check_estimator` (`check-sklearn.py`
 runs it; the one expected failure is `LBFGSLogisticRegressionCV`'s
 `n_iter_` of 0 for a C whose warm start is already converged, which

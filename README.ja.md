@@ -67,7 +67,7 @@ n_features_to_select=20)` に対して `GramRFE(1.0, n_features_to_select=20)`�
 
 **scikit-learn との互換性。** 0.14.0 から推定器は scikit-learn の `BaseEstimator` と
 mixin を継承します(scikit-learn 自体は任意の依存のまま)。`clone`、`GridSearchCV`、
-`Pipeline`、`cross_val_score` がそのまま使え、`fit(X, y)` を持つ 44 本すべてが
+`Pipeline`、`cross_val_score` がそのまま使え、`fit(X, y)`(または `fit(X)`)を持つ 55 本すべてが
 `check_estimator` を通ります。データをコンストラクタで受け取るクラスには、それぞれ
 `fit(X, y)` 形が並んでいます(`CovLasso` には `GramLasso`、`DerivedLasso` には
 `DesignLasso` など)。代償は入力の検査で、1 呼び出しあたり約 10 us から

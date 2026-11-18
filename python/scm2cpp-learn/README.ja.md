@@ -105,7 +105,7 @@ print("GPU:", cuda_available())
 
 0.14.0 から、`fit(X, y)`(または `fit(X)`)を持つ推定器はすべて scikit-learn の
 `BaseEstimator` と対応する mixin を継承します。`clone`、`get_params` / `set_params`、
-`GridSearchCV`、`Pipeline`、`cross_val_score` がそのまま使え、44 本すべてが
+`GridSearchCV`、`Pipeline`、`cross_val_score` がそのまま使え、55 本すべてが
 `sklearn.utils.estimator_checks.check_estimator` を通ります(`check-sklearn.py` で
 走らせます。想定内の失敗は 1 件で、`LBFGSLogisticRegressionCV` の
 `n_iter_` が、温かい出発点で既に収束している C について 0 になることで、scikit-learn 自身の
