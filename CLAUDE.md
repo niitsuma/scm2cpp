@@ -270,6 +270,12 @@ rows; the README keeps the one-line summary table):
   one core (`--threads 1`, under `taskset -c 0`) and every core; the
   package README's sklearnex table.  Needs `pip install
   scikit-learn-intelex` in the venv.
+- `bench/fast-anything/compare.py` -- the plain numpy lasso and NMF of
+  `bench/fast-anything/{lasso,nmf}/app.py`, their fast-anything Rust
+  ports (made first by `fast-anything go --agent claude -- python
+  app.py` in each folder, which appends the import shim to app.py),
+  scikit-learn and the package, each in its own process; the README's
+  fast-anything table.  Commit app.py without the shim.
 - `bench/sklearn-compat-overhead.py --old DIR --new DIR` -- any two
   package copies against each other (written for what the scikit-learn
   interface cost in 0.14.0; 0.17's speed check against 0.15.1 used it):

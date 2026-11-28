@@ -143,6 +143,36 @@ runtime installs the wheel; a GPU runtime builds the CUDA paths too).
 Not every case is faster: PCA at 50,000 x 500 and KMeans at large n
 run at or below scikit-learn's speed, and their sections say so.
 
+### Against fast-anything
+
+[fast-anything](https://github.com/EL4CTEO/fast-anything) (0.9.0) has
+a coding agent port an app's hottest function to Rust, replays the
+calls it recorded against the port, and switches the port in when
+they all agree.  It ports the app's own code only, never
+scikit-learn's, so each problem was written plainly in numpy
+(`bench/fast-anything/*/app.py`) and handed to it with Claude Code as
+the agent; both ports passed its check on the first attempt.  One
+core, best of three after an untimed run, the whole path or fit:
+
+| problem | plain Python | its fast-anything port | scikit-learn | this package |
+|---|---|---|---|---|
+| Lasso, 20 penalties each from zero, 3,000 x 300, correlated columns | 1,738 ms | 41 ms | 503 ms (`Lasso`, tol 1e-4); 173 ms given the Gram | 50 ms (`CovLasso.fit_path_batch`, tol 1e-8); 161 ms (`GramLasso`, X'X in every fit) |
+| NMF (cd), 50 iterations, 600 x 200, 10 components | 702 ms | 164 ms | 20 ms (`NMF(solver="cd")`) | 15 ms (`CDNMF`) |
+
+Every lasso objective agrees with `CovLasso`'s to 4e-16 relative
+(scikit-learn's, at its tolerance, to 9e-6), and the NMF factors with
+scikit-learn's to 8e-14.  Where the plain code already is the right
+algorithm, the lasso over a Gram formed once, the port is level with
+the package (40 to 58 ms against 38 to 51 ms over the runs; the
+machine's load average was 5 to 10).  Where it is not, the port stays
+the plain algorithm: the NMF port forms X H' and X' W in loops of its
+own where scikit-learn and the package call BLAS, and is 8x slower
+than scikit-learn.  fast-anything records only arguments under 1 MiB:
+at 5,000 x 500 (a 2 MB Gram) it recorded no call and ported nothing,
+and it did the same for an app that calls scikit-learn's `Lasso` on
+that X directly.  `python bench/fast-anything/compare.py` prints the
+table; its head has the commands that make the ports.
+
 ## First example: the lasso
 
 `pip install scm2cpp-learn` and

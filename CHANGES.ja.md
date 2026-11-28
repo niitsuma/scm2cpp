@@ -4821,3 +4821,26 @@ R7RS の構文と手続きのうち、書き換えかランタイムの関数で
 - `CovLassoCV` が `__all__` に抜けていた。足した。
 - 適合検査の件数。`check_estimator` を通る推定器は 55(`check-sklearn.py`)だが、
   README 5 本が 44 のままだった。
+
+### 181. fast-anything との比較(`bench/fast-anything/`)
+fast-anything 0.9.0(https://github.com/EL4CTEO/fast-anything)は、アプリの一番重い
+関数をエージェントに Rust へ移させ、記録した呼び出し(最大 500 件)を移植版に再生して
+全部一致したら差し替える道具。移すのはアプリ自身のコードだけで、site-packages の
+scikit-learn は対象外。そこで Lasso(Gram 上の座標降下、20 罰則それぞれ 0 から、
+3,000 x 300、相関のある列)と NMF(scikit-learn の solver="cd" と同じ更新、50 反復、
+600 x 200、10 成分)を素朴な numpy で `bench/fast-anything/{lasso,nmf}/app.py` に書き、
+Claude Code をエージェントにして移させた(どちらも 1 回目で検査を通った)。
+`bench/fast-anything/compare.py` が素の Python・移植版・scikit-learn・パッケージを
+別々のプロセスで測る(1 コア、未計測 1 回の後の 3 回の最良)。
+
+- Lasso: 素の Python 1,738 ms、移植版 41 ms、`Lasso` 503 ms(tol 1e-4)、Gram を
+  渡すと 173 ms、`CovLasso.fit_path_batch` 50 ms、`GramLasso` 161 ms(当てはめごとに
+  X'X)。移植版とパッケージは測るたびに 40〜58 ms と 38〜51 ms で、差は負荷(負荷平均
+  5〜10)の揺れの中。目的関数は `CovLasso` と相対 4e-16 で一致。
+- NMF: 素の Python 702 ms、移植版 164 ms、scikit-learn 20 ms、`CDNMF` 15 ms。
+  移植版は X H' と X' W を自前のループで作る(scikit-learn とパッケージは BLAS)ので
+  scikit-learn の 8 分の 1 の速さ。因子は scikit-learn と 8e-14 で一致。
+- 記録できる引数は 1 MiB 未満。5,000 x 500(Gram 2 MB)では呼び出しを 1 件も記録
+  できず移植しなかった。scikit-learn の `Lasso` を直接呼ぶアプリ(同じ X)も同じ。
+
+README に「Against fast-anything」の節と表を足した。
