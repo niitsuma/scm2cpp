@@ -79,6 +79,7 @@ probe/matmul.scm
 probe/range-fold.scm
 probe/range-fold-spellings.scm
 probe/let-widen.scm
+probe/row-binding.scm
 probe/strings-chars.scm
 probe/case-quasi.scm
 probe/traversals.scm

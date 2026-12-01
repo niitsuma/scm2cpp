@@ -3315,8 +3315,82 @@
   ;;[ja] 変数で、本体中で付け替えられないなら参照として束縛し、Scheme の
   ;;[ja] 別名の意味を保つ。付け替えがある場合はコピーになるので警告を
   ;;[ja] 出してから通常の define として訳す。
+  ;; A row read out of an array, (let ((row (vector-ref m i))) ..), is the
+  ;; same vector as m's row in Scheme; declared by value it is a copy of
+  ;; the whole row each time the let runs (for/sum's in-vector clauses bind
+  ;; rows this way, and a box sum ran 4x slower for it).  It is bound as a
+  ;; const reference when that cannot be told from the copy: the body uses
+  ;; the row only as the vector of vector-ref / vector-length, and uses the
+  ;; array it came from only that way too (no write, no call, no set!, no
+  ;; capture), so neither side changes while the reference lives.
+  ;;[ja] 配列から取り出した行 (let ((row (vector-ref m i))) ..) は Scheme では
+  ;;[ja] m の行そのもの。値で宣言すると let のたびに行をまるごとコピーする
+  ;;[ja] (for/sum の in-vector が行をこう束縛し、箱の和が 4 倍遅かった)。
+  ;;[ja] 本体が行も元の配列も vector-ref / vector-length の配列としてしか
+  ;;[ja] 使わない(書かない、渡さない、set! しない、捕まえない)ときだけ、
+  ;;[ja] コピーと区別できないので const 参照で束縛する。
+  (define (ref-chain-root e)
+    (match e
+      [`(vector-ref ,(? symbol? s) ,_) s]
+      [`(vector-ref ,s ,_) (ref-chain-root s)]
+      [_ #f]))
+  (define (read-only-in? body names)
+    (let walk ([e body])
+      (match e
+        [(? symbol?) (not (memq e names))]
+        [`(quote ,_) #t]
+        ;; bindings: the inits are read; a name bound to a read of the row
+        ;; or the array may itself be a row of it, so it is guarded too
+        [`(,(or 'let 'let*) ,(? symbol?) ,(? list? bs) ,body ...)
+         (and (andmap (lambda (b) (and (pair? b) (pair? (cdr b)) (walk (cadr b)))) bs)
+              (read-only-in? body (append (guarded bs names) names)))]
+        [`(,(or 'let 'let*) ,(? list? bs) ,body ...)
+         (and (andmap (lambda (b) (and (pair? b) (pair? (cdr b)) (walk (cadr b)))) bs)
+              (read-only-in? body (append (guarded bs names) names)))]
+        [`(do ,(? list? bs) ,test ,body ...)
+         (and (andmap (lambda (b) (and (pair? b) (andmap walk (cdr b)))) bs)
+              (read-only-in? (cons test body) (append (guarded bs names) names)))]
+        [`(,(or 'vector-ref 'vector-length) ,(? symbol? s) ,rest ...)
+         (andmap walk rest)]
+        [`(lambda ,_ ...) (not (sexp-mentions? e names))]
+        [`(set! ,x ,val)
+         (and (not (memq x names))
+              (not (and (sexp-mentions? val names) (container-type? (vtype x))))
+              (walk val))]
+        ;; a write into the row or the array, or the row handed to anything
+        ;; but arithmetic and the reads, ends it
+        [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
+         (and (not (sexp-mentions? tgt names)) (andmap walk rest))]
+        [`(,(? symbol? f) ,args ...)
+         #:when (and (not (memq f '(vector-ref vector-length + - * / quotient remainder
+                                    modulo min max abs sqrt exp log expt floor
+                                    = < > <= >= not and or if when unless cond begin
+                                    let let* do display newline)))
+                     (ormap (lambda (a) (and (pair? a) (eq? (car a) 'vector-ref)
+                                             (sexp-mentions? a names)))
+                            args))
+         #f]
+        [(? pair?) (and (walk (car e)) (let tail ([r (cdr e)])
+                                         (cond [(pair? r) (and (walk (car r)) (tail (cdr r)))]
+                                               [(null? r) #t]
+                                               [else (walk r)])))]
+        [_ #t])))
+  (define (guarded bs names)
+    (for/list ([b bs] #:when (and (pair? b) (pair? (cdr b)) (symbol? (car b))
+                                  (sexp-mentions? (cadr b) names)
+                                  (container-type? (vtype (car b)))))
+      (car b)))
+  (define (sexp-mentions? e names)
+    (cond [(symbol? e) (and (memq e names) #t)]
+          [(pair? e) (or (sexp-mentions? (car e) names) (sexp-mentions? (cdr e) names))]
+          [else #f]))
   (define (clet-binding v init body)
     (cond
+      [(and (pair? init) (eq? (car init) 'vector-ref)
+            (container-type? (vtype v))
+            (ref-chain-root init)
+            (read-only-in? body (list v (ref-chain-root init))))
+       (format "const ~a & ~a = ~a" (sexp->cpptype v) (cname v) (cexp init))]
       [(and (symbol? init)
 	    (container-type? (vtype v))
 	    (not (set!-repoints? body v init)))
