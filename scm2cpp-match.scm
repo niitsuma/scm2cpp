@@ -2546,14 +2546,23 @@
                                     (settled-elem-type? (caddr T)))))
   ;; A fill value that is itself a make-vector, written at element type T
   ;; (nested tables: the inner literal 0 would make each row int).
+  ;; Under thrust and gpu a vector is another representation; omp keeps
+  ;; the serial one, so the typed fill applies there too (without it a
+  ;; nested fill took its literal's type: a double table's rows were
+  ;; std::vector<std::int64_t>, which does not convert).
+  ;;[ja] thrust と gpu ではベクタの表現が別。omp は逐次と同じ表現なので
+  ;;[ja] 型付きの埋め込みを使う(使わないと入れ子の埋め込みがリテラルの型に
+  ;;[ja] なり、double の表の行が std::vector<std::int64_t> になって変換できない)。
+  (define (serial-vectors?)
+    (not (member (getenv "SCM2CPP_PARALLEL") '("thrust" "gpu" "acc"))))
   (define (cexp-typed V T)
     (match (list V T)
       [`((make-vector ,(? number? N) ,V2) (make-vector ,_ ,(? settled-elem-type? T2)))
-       #:when (not (getenv "SCM2CPP_PARALLEL"))
+       #:when (serial-vectors?)
        (c-includes-adds (list "<array>" "\"scm2cpp.hpp\""))
        (format "scm2cpp::filled_array<~a,~a>(~a)" (cpptype-elem T2) N (cexp-typed V2 T2))]
       [`((make-vector ,N ,V2) (make-vector ,_ ,(? settled-elem-type? T2)))
-       #:when (not (getenv "SCM2CPP_PARALLEL"))
+       #:when (serial-vectors?)
        (c-includes-add "<vector>")
        (format "std::vector<~a>(~a,~a)" (cpptype-elem T2) (cexp N) (cexp-typed V2 T2))]
       [_ (cexp V)]))

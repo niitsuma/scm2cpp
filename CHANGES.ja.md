@@ -4975,3 +4975,17 @@ m の行そのものだが、C++ はコピーだったので、行に書く、�
   `probe/range-fold-spellings.scm` を `-P omp` で翻訳すると、表の宣言が
   `std::vector<std::vector<std::vector<double>>>(n, std::vector<std::vector<long>>)` の
   形になり C++ のコンパイルに失敗する。
+
+### 186. -P omp で範囲畳み込みの表がコンパイルできない
+`probe/range-fold.scm` と `probe/range-fold-spellings.scm` を `-P omp` で翻訳すると、double の
+表の宣言が `std::vector<std::vector<std::vector<double>>>(n, std::vector<std::vector<std::int64_t>>(..))`
+になり、C++ のコンパイルに失敗していた(47618a4 でも同じ)。入れ子の `make-vector` の
+埋め込みを宣言する変数の要素型で出す `cexp-typed` が、並列のモードではすべて無効
+(`(not (getenv "SCM2CPP_PARALLEL"))`)で、埋め込みがリテラル 0 の型になっていた。
+
+- `cexp-typed` を thrust・gpu・acc(ベクタの表現が別)以外で有効にする(`serial-vectors?`)。
+  omp は逐次と同じ表現。
+- 試験:2 本を `-P omp` で翻訳する回を足した(`-fopenmp` なしでコンパイルするので指示は
+  効かないが、型の不一致は検出できる)。
+- 影響を受けるパッケージのカーネル:なし。`regenerate.sh` で作り直すと 11 ファイルが変わるが、
+  どれも gensym の番号だけ(生成コードは作り直していない)。

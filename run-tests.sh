@@ -267,6 +267,12 @@ fi
 # inner range that depends on the outer counter, stay loops.  Both
 # outputs must be the oracle's.
 run_case probe/range-fold-spellings.scm "-plain" "--plain"
+# The same two under -P omp (compiled without -fopenmp, so the
+# directives are inert): the tables' nested fills must take the table's
+# element type there too -- a double table's rows came out as
+# std::vector<std::int64_t>, which does not convert.
+run_case probe/range-fold.scm "-omp" "-P omp"
+run_case probe/range-fold-spellings.scm "-omp" "-P omp"
 if [ -f "$work/range-fold-spellings.log" ] && [ -f "$work/range-fold-spellings-plain.log" ]; then
     rf=$(grep -c '^range-fold: ' "$work/range-fold-spellings.log")
     rp=$(grep -c '^range-fold: ' "$work/range-fold-spellings-plain.log")
