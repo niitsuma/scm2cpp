@@ -129,10 +129,13 @@
   ;; another (range-sum produces a range-fold), so seeding only the names
   ;; the source spells would leave an inner call unexpanded, to be
   ;; mistaken for a function downstream. Mentioning any of them brings
-  ;; the set; a file's own definition of a name still shadows it.
+  ;; the set; a file's own definition of a name still shadows it.  The
+  ;; file's own macros count as mentions too: one that expands into
+  ;; for*/sum names the layer only in its body.
   (let* ([own (map car (car sread-ret))]
          [names (map car builtin-macros)]
-         [wanted (if (sexp-mentions-any? names (cddr sread-ret))
+         [wanted (if (or (sexp-mentions-any? names (cdr sread-ret))
+                         (sexp-mentions-any? names (map cdr (car sread-ret))))
                      (filter (lambda (b) (not (memq (car b) own)))
                              builtin-macros)
                      '())])

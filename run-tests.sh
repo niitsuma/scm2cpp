@@ -77,6 +77,7 @@ probe/capture-const.scm
 probe/array-fold.scm
 probe/matmul.scm
 probe/range-fold.scm
+probe/range-fold-spellings.scm
 probe/strings-chars.scm
 probe/case-quasi.scm
 probe/traversals.scm
@@ -252,6 +253,26 @@ if [ -f "$work/range-fold.log" ] && [ -f "$work/range-fold-plain.log" ]; then
         echo "PASS range-fold-tables" | tee -a "$OUT"; pass=$((pass+1))
     else
         echo "FAIL(range-fold-tables) $rf folds rewritten (expected 6), $rp under --plain" | tee -a "$OUT"; fail=$((fail+1))
+    fi
+fi
+# probe/range-fold-spellings.scm: the same folds spelled other ways --
+# rows read in place, the loops in the other order with the add's
+# operands swapped, a program's own macro over for*/sum, a hand-written
+# do over a window, sums of sums (nested do loops each with its own
+# accumulator, and a macro of any rank over nested for/sum at rank 2 and
+# 3) -- are raised to the one sum form and become table reads (seven
+# "range-fold: " lines), none under --plain, where a sum of sums is still
+# put back as statements; DIAGONAL, one counter for two axes, and TRIANGLE, an
+# inner range that depends on the outer counter, stay loops.  Both
+# outputs must be the oracle's.
+run_case probe/range-fold-spellings.scm "-plain" "--plain"
+if [ -f "$work/range-fold-spellings.log" ] && [ -f "$work/range-fold-spellings-plain.log" ]; then
+    rf=$(grep -c '^range-fold: ' "$work/range-fold-spellings.log")
+    rp=$(grep -c '^range-fold: ' "$work/range-fold-spellings-plain.log")
+    if [ "$rf" = 7 ] && [ "$rp" = 0 ]; then
+        echo "PASS range-fold-spellings" | tee -a "$OUT"; pass=$((pass+1))
+    else
+        echo "FAIL(range-fold-spellings) $rf folds rewritten (expected 7), $rp under --plain" | tee -a "$OUT"; fail=$((fail+1))
     fi
 fi
 # A form the macro expander refuses stops the expansion; the translator

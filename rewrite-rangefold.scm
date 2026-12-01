@@ -19,7 +19,10 @@
 ;;;; and (vector-ref row c) in place of the innermost let are the same
 ;;;; shape, and so is a subscript K + D or D - K, read as the range it
 ;;;; covers -- (for/sum ((a (in-range w))) (vector-ref ps (- c a))) folds
-;;;; ps over [c-w+1, c+1).  When the array is not written in a loop around the fold, the
+;;;; ps over [c-w+1, c+1).  Every spelling is first raised to one sum form
+;;;; (see "raising" below), so a row read in place, the loops in another
+;;;; order, (+ x acc) and a program's own macros over these forms are the
+;;;; same fold.  When the array is not written in a loop around the fold, the
 ;;;; fold is a read of one table: T, the folds from the origin, formed once
 ;;;; before the loop, and the box's fold by inclusion-exclusion over its
 ;;;; 2^k corners, k the rank -- for k = 2,
@@ -74,7 +77,7 @@
 
 (require racket/match)
 
-(provide lower-range-folds)
+(provide lower-range-folds flatten-sums-of-sums)
 
 ;; ---- shapes ----
 
@@ -124,60 +127,219 @@
     [(cons -1 d) (list (plus (minus d hi) 1) (plus (minus d lo) 1))]
     [_ #f]))
 
-;; One level of the nest: the do over K reading SRC at S*K + D, and what
-;; is inside.  Returns a list of (LO HI K X) per level -- the range of
-;; the index read, X the element's name (#f at the innermost level when
-;; it is read in place) -- and the add; or #f.  The exit test is >=, =
-;; or > (then the last K is HI itself).
-(define (peel e src acc)
+;; ---- raising: loops to the one sum form ----
+;;
+;; Every spelling of a range fold -- loops written by hand, for*/sum and
+;; for/sum+ as they expand, a program's own macros as they expand -- is
+;; first raised to one form,
+;;
+;;   (%range-fold ADD Z V ((LO HI) ..) ORIG)
+;;
+;; the fold under ADD from Z of V's elements over one half-open range per
+;; axis, ORIG the code it was raised from.  The rewrite below looks at
+;; this form only; a fold it leaves alone is put back as ORIG, and ORIG is
+;; also the fallback of a guarded read, so the loops run as written.
+;;
+;; What raises: (let ((ACC Z)) NEST ACC), NEST counting do loops (K from
+;; LO by 1 until K >= HI, = HI or > HI), each body the next loop, a
+;; (begin X) of one form, or a (let ((X R)) ..) binding X to an element
+;; read R, down to (set! ACC (ADD ACC E)) -- or (set! ACC (+ E ACC)).
+;; With the bindings put back in, E must be a chain of vector-refs
+;; (vector-ref .. (vector-ref V I1) .. Ik), one per loop, each Ij the
+;; counter of exactly one loop plus or minus an offset (so the loops may
+;; come in any order and a row may be bound by a let or read in place),
+;; and no bound, offset or Z may see the loops' own names.  A sum of sums
+;; -- E itself such a fold under the same add from the same zero, as
+;; nested for/sum or nested accumulating do loops write it -- is one sum
+;; over all the loops, so long as the inner bounds do not see the outer
+;; counters (a box, not a triangle); its ORIG is then the same sums as
+;; statements (flat-nest), which the emitter takes where the nested lets
+;; in expression position are not (and which --plain also uses).
+
+;; (vector-ref .. (vector-ref V I1) .. Ik) as (V I1 .. Ik), or #f
+(define (ref-chain e)
+  (match e
+    [`(vector-ref ,s ,ix)
+     (cond [(symbol? s) (list s ix)]
+           [(ref-chain s) => (lambda (c) (append c (list ix)))]
+           [else #f])]
+    [_ #f]))
+
+;; NEST down to the accumulation: (loops binds E ADD accs), loops ((K LO
+;; HI) ..) outermost first, binds ((X . R) ..) innermost first, accs the
+;; accumulators passed through; or #f.  Z is the outermost zero.  A sum
+;; of sums -- E itself (let ((ACC2 Z)) NEST2 ACC2) under the same add,
+;; perhaps inside (let () ..) as for/sum writes it -- is one sum over
+;; both nests: the inner nest is collected on into the same loops.
+(define (collect-nest e acc loops binds z)
+  (define (done E ADD)
+    (or (inner-sum E ADD z loops binds acc)
+        (list loops binds E ADD (list acc))))
   (match e
     [`(do ((,K ,LO (+ ,K2 1))) ((,(and T (or '>= '= '>)) ,K3 ,HI0)) ,BODY)
-     #:when (and (symbol? K) (eq? K K2) (eq? K K3))
-     (define HI (if (eq? T '>) (plus HI0 1) HI0))
-     (match BODY
-       [`(set! ,A (,ADD ,A2 (vector-ref ,S ,IX)))
-        #:when (and (eq? A acc) (eq? A2 acc) (eq? S src) (symbol? ADD)
-                    (index-range IX K LO HI))
-        (cons (list (append (index-range IX K LO HI) (list K #f))) ADD)]
-       [`(let ((,X (vector-ref ,S ,IX))) ,INNER)
-        #:when (and (symbol? X) (eq? S src) (index-range IX K LO HI))
-        (define lv (append (index-range IX K LO HI) (list K X)))
-        (match INNER
-          [`(set! ,A (,ADD ,A2 ,X2))
-           #:when (and (eq? A acc) (eq? A2 acc) (eq? X2 X) (symbol? ADD))
-           (cons (list lv) ADD)]
-          [_ (let ([r (peel INNER X acc)])
-               (and r (cons (cons lv (car r)) (cdr r))))])]
+     #:when (and (symbol? K) (eq? K K2) (eq? K K3) (not (eq? K acc)))
+     (collect-nest BODY acc
+                   (append loops (list (list K LO (if (eq? T '>) (plus HI0 1) HI0))))
+                   binds z)]
+    [`(do ((,K ,LO (+ 1 ,K2))) ,TEST ,BODY)
+     (collect-nest `(do ((,K ,LO (+ ,K2 1))) ,TEST ,BODY) acc loops binds z)]
+    [`(begin ,X) (collect-nest X acc loops binds z)]
+    [`(let ((,X ,R)) ,INNER)
+     #:when (and (symbol? X) (not (eq? X acc)) (pair? loops)
+                 (ref-chain (resolve R binds)))
+     (collect-nest INNER acc loops (cons (cons X R) binds) z)]
+    [`(set! ,A (,ADD ,A2 ,E))
+     #:when (and (pair? loops) (eq? A acc) (eq? A2 acc) (symbol? ADD)
+                 (not (mentions? E (list acc))))
+     (done E ADD)]
+    [`(set! ,A (+ ,E ,A2))
+     #:when (and (pair? loops) (eq? A acc) (eq? A2 acc)
+                 (not (mentions? E (list acc))))
+     (done E '+)]
+    [_ #f]))
+
+;; the zero of the inner sum is the outer one's: the same expression, or
+;; under + any numeric zero (0 inside 0.0)
+(define (same-zero? add z1 z2)
+  (or (equal? z1 z2)
+      (and (eq? add '+) (number? z1) (number? z2) (zero? z1) (zero? z2))))
+
+;; E a sum of the same ADD from the same zero, collected on into LOOPS
+(define (inner-sum E add z loops binds acc)
+  (match E
+    [`(let () ,X) (inner-sum X add z loops binds acc)]
+    [`(begin ,X) (inner-sum X add z loops binds acc)]
+    [`(let ((,ACC2 ,Z2)) ,NEST2 ,ACC3)
+     #:when (and (symbol? ACC2) (eq? ACC2 ACC3) (not (eq? ACC2 acc))
+                 (same-zero? add z Z2))
+     (match (collect-nest NEST2 ACC2 loops binds z)
+       [(list ls bs e2 add2 accs)
+        #:when (and (eq? add2 add) (> (length ls) (length loops))
+                    (not (mentions? e2 (list acc))))
+        (list ls bs e2 add (cons acc accs))]
        [_ #f])]
     [_ #f]))
 
-;; The range fold E is, as (V axes ADD Z) with axes ((LO HI) ..), or #f.
-(define (match-range-fold e)
+;; the counting loops of the helpers below, under a name raise-fold's
+;; own LOOPS does not shadow
+(define (nest-loops vars los his body) (loops vars los his body))
+
+;; E with the row bindings put back in
+(define (resolve e binds)
   (match e
-    [`(let ((,ACC ,Z)) ,LOOP ,ACC2)
+    [(? symbol?) (cond [(assq e binds) => (lambda (b) (resolve (cdr b) binds))]
+                       [else e])]
+    [`(vector-ref ,s ,ix) `(vector-ref ,(resolve s binds) ,ix)]
+    [_ e]))
+
+;; The range fold E, as (V axes ADD Z) with axes ((LO HI) ..), or #f.
+(define (raise-fold e)
+  (match e
+    [`(let ((,ACC ,Z)) ,NEST ,ACC2)
      #:when (and (symbol? ACC) (eq? ACC ACC2))
-     (match LOOP
-       [`(do ,_ ,_ (,(or 'set! 'let) ,_ ...))
-        (let* ([v (match LOOP
-                    [`(do ,_ ,_ (set! ,_ (,_ ,_ (vector-ref ,S ,_)))) S]
-                    [`(do ,_ ,_ (let ((,_ (vector-ref ,S ,_))) ,_)) S]
-                    [_ #f])]
-               [r (and (symbol? v) (peel LOOP v ACC))])
-          (and r
-               (let* ([levels (car r)] [add (cdr r)]
-                      [inner (append (list ACC v)
-                                     (map caddr levels)
-                                     (filter values (map cadddr levels)))])
-                 ;; the box is a box: no bound sees the loops' own names
-                 (and (not (memq add inner))
-                      (andmap (lambda (l) (and (simple? (car l)) (simple? (cadr l))
-                                               (not (mentions? (car l) (remq v inner)))
-                                               (not (mentions? (cadr l) (remq v inner)))))
-                              levels)
-                      (not (mentions? Z inner))
-                      (list v (map (lambda (l) (list (car l) (cadr l))) levels) add Z)))))]
+     (match (collect-nest NEST ACC '() '() Z)
+       [(list loops binds E ADD accs)
+        (define chain (ref-chain (resolve E binds)))
+        (define ks (map car loops))
+        (define inner (append accs ks (map car binds)))
+        (and chain
+             (let ([v (car chain)] [ixs (cdr chain)])
+               (and (= (length ixs) (length loops))
+                    (not (memq v inner))
+                    (not (memq ADD (cons v inner)))
+                    (not (mentions? Z inner))
+                    (andmap (lambda (l) (and (simple? (cadr l)) (simple? (caddr l))
+                                             (not (mentions? (cadr l) inner))
+                                             (not (mentions? (caddr l) inner))))
+                            loops)
+                    ;; each subscript the counter of its own loop, offset
+                    (let ([axes
+                           (for/list ([ix ixs])
+                             (define own (filter (lambda (l) (mentions? ix (list (car l)))) loops))
+                             (and (= (length own) 1)
+                                  (not (mentions? ix (remq (car (car own)) inner)))
+                                  (cons (car (car own))
+                                        (index-range ix (car (car own))
+                                                     (cadr (car own)) (caddr (car own))))))])
+                      (and (andmap (lambda (a) (and a (cdr a))) axes)
+                           (= (length (remove-duplicates (map car axes))) (length axes))
+                           (= (length (remove-duplicates ks)) (length ks))
+                           (list v (map cdr axes) ADD Z
+                                 ;; a sum of sums falls back on one flat
+                                 ;; nest, one accumulator: the nested lets
+                                 ;; in expression position are not code the
+                                 ;; emitter takes
+                                 (if (null? (cdr accs))
+                                     e
+                                     (flat-nest ACC Z ADD v ixs loops))))))))]
        [_ #f])]
     [_ #f]))
+
+;; A sum of sums put back as statements: one counting loop per level,
+;; each inner level summing into a partial of its own that the level
+;; above adds in -- the order of the nested sums, so the same rounding.
+;; The partials are all bound by the one outer let and reset by set!, so
+;; the nest is one let of loops, which the emitter takes in expression
+;; position too (nested lets there it does not).  The element is read
+;; through the whole chain: a row bound by a let would be a copy in C++.
+;; An exact zero (for/sum's 0) gives one accumulator instead: a partial
+;; reset to 0 and then added doubles is a type the inference rejects.
+(define (flat-nest acc z add v ixs loops)
+  (define n (length loops))
+  (define elem (for/fold ([e v]) ([ix ixs]) `(vector-ref ,e ,ix)))
+  (if (and (number? z) (exact? z))
+      `(let ((,acc ,z))
+         ,(nest-loops (map car loops) (map cadr loops) (map caddr loops)
+                      `(set! ,acc (,add ,acc ,elem)))
+         ,acc)
+      (partial-nest acc z add elem loops)))
+(define (partial-nest acc z add elem loops)
+  (define n (length loops))
+  (define (part i) (if (= i 0) acc (string->symbol (format "~a-part~a" acc i))))
+  (define (level i)
+    (let ([l (list-ref loops i)] [a (part i)])
+      `(do ((,(car l) ,(cadr l) (+ ,(car l) 1))) ((>= ,(car l) ,(caddr l)))
+         ,@(if (= i (- n 1))
+               `((set! ,a (,add ,a ,elem)))
+               `((set! ,(part (+ i 1)) ,z)
+                 ,(level (+ i 1))
+                 (set! ,a (,add ,a ,(part (+ i 1)))))))))
+  `(let ,(for/list ([i n]) `(,(part i) ,z)) ,(level 0) ,acc))
+
+;; every range fold of E raised to (%range-fold ADD Z V axes ORIG)
+(define (raise-range-folds e)
+  (cond [(not (pair? e)) e]
+        [(eq? (car e) 'quote) e]
+        [(raise-fold e)
+         => (lambda (rf) `(%range-fold ,(caddr rf) ,(cadddr rf) ,(car rf) ,(cadr rf)
+                                       ,(list-ref rf 4)))]
+        [else (let walk ([g e])
+                (cond [(pair? g) (cons (raise-range-folds (car g)) (walk (cdr g)))]
+                      [else g]))]))
+
+;; and back: every %range-fold left is its ORIG
+(define (strip-range-folds e)
+  (cond [(not (pair? e)) e]
+        [(eq? (car e) 'quote) e]
+        [(eq? (car e) '%range-fold) (list-ref e 5)]
+        [else (let walk ([g e])
+                (cond [(pair? g) (cons (strip-range-folds (car g)) (walk (cdr g)))]
+                      [else g]))]))
+
+;; Under --plain, no tables: PROG as written but for its sums of sums,
+;; each put back as statements (flat-nest).
+(define (flatten-sums-of-sums prog)
+  (define forms (if (and (pair? prog) (eq? (car prog) 'begin)) (cdr prog) (list prog)))
+  (define flat (strip-range-folds (map raise-range-folds forms)))
+  (if (equal? flat forms) prog `(begin ,@flat)))
+
+;; The raised fold E, as (V axes ADD Z), or #f.
+(define (match-range-fold e)
+  (match e
+    [`(%range-fold ,ADD ,Z ,V ,AXES ,_) (list V AXES ADD Z)]
+    [_ #f]))
+
+(define (range-fold-orig e) (list-ref e 5))
 
 ;; ---- groups ----
 
@@ -407,7 +569,8 @@
 ;; without that check.  Returns the program, the folds rewritten and the
 ;; names of the tables under +.
 (define (lower-range-folds prog hinted? [counted? #f])
-  (define forms (if (and (pair? prog) (eq? (car prog) 'begin)) (cdr prog) (list prog)))
+  (define forms (map raise-range-folds
+                     (if (and (pair? prog) (eq? (car prog) 'begin)) (cdr prog) (list prog))))
   (define defs
     (for/hasheq ([f forms] #:when (match f [`(define (,(? symbol?) ,_ ...) ,_ ...) #t] [_ #f]))
       (values (caadr f) f)))
@@ -506,7 +669,8 @@
       [(eq? (car e) 'quote) e]
       [(match-range-fold e)
        => (lambda (rf)
-            (or (site->read (car rf) (cadr rf) (caddr rf) (cadddr rf) e path values)
+            (or (site->read (car rf) (cadr rf) (caddr rf) (cadddr rf)
+                            (range-fold-orig e) path values)
                 e))]
       [(and (symbol? (car e)) (hash-ref kernels (car e) #f)
             (= (length (cdr e)) (length (car (hash-ref kernels (car e))))))
@@ -556,6 +720,12 @@
          `(define (,name ,@ps)
             ,@(map (lambda (b) (rewrite b (list `(bind ,ps)))) body))]
         [_ f])))
-  (values (if (null? rewritten) prog `(begin ,@helper-order ,@out))
+  ;; nothing rewritten: the program as written, but for sums of sums,
+  ;; which are flattened either way
+  (values (if (null? rewritten)
+              (if (equal? (strip-range-folds forms) (if (and (pair? prog) (eq? (car prog) 'begin)) (cdr prog) (list prog)))
+                  prog
+                  `(begin ,@(strip-range-folds forms)))
+              (strip-range-folds `(begin ,@helper-order ,@out)))
           (reverse rewritten)
           (remove-duplicates tables)))
