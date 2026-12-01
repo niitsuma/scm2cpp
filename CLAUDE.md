@@ -550,6 +550,13 @@ Cross-cutting analyses inside `scm2cpp-match.scm`:
   and binding-declared types pass by `&` so callee writes reach the
   caller. Streams and integral images are deliberately not in this set
   (temporaries must still bind).
+- **Rows bound by a let are the array's rows** (`row-alias-root`,
+  `clet-binding`): `(let ((row (vector-ref m i))) ..)` is `const T &` or
+  `T &` to `m[i]`, and a write through the row counts as a write of `m`
+  (mutation summaries, `stmt-writes?`, the parallel-loop test). A row
+  re-pointed by `set!`, captured by a lambda, or whose array is
+  re-pointed, handed whole to a call or has the row replaced in scope
+  stays a copy, with a warning.
 - **Integral images** (`integ-*`): `-I` recognises box-sum-from-origin
   nests of any rank (the rank is discovered by peeling loops, not
   declared) and rewrites them to summed-area-table build+query.

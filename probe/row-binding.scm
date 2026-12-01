@@ -1,9 +1,13 @@
 ;; A row bound by a let, (let ((row (vector-ref m i))) ..), is a const
 ;; reference in C++ when the body only reads the row and the array (the
 ;; copy it used to be cost a whole row per let): ROW-SUMS, and NESTED-
-;; READS one level deeper.  PASS-ROW hands the row to a function and
-;; WRITE-ROW writes it, so both keep the copy; WRITE-ROW runs last, where
-;; no later read of m can tell the copy from Scheme's shared row.
+;; READS one level deeper.  A row that is written or handed on is the
+;; array's own row, a reference as in Scheme (it used to be a copy, and
+;; the results differed): READ-THEN-WRITE writes the array and reads the
+;; row, PASS-ROW hands the row to SCALE-ROW!, which writes it -- so m is
+;; written by PASS-ROW and must not be const -- WRITE-ROW writes the row
+;; and NESTED-WRITE a row two levels down.  REPOINT re-points its name
+;; and keeps a copy, which here nothing can tell apart.
 (define (row-sums m n k)
   (let ((tot 0.0))
     (do ((i 0 (+ i 1))) ((= i n))
@@ -22,6 +26,32 @@
 (define (scale-row! v s)
   (do ((j 0 (+ j 1))) ((= j (vector-length v)))
     (vector-set! v j (* s (vector-ref v j)))))
+;; the array written, then the row read: one vector in Scheme
+(define (read-then-write m n)
+  (let ((tot 0.0))
+    (do ((i 0 (+ i 1))) ((= i n))
+      (let ((row (vector-ref m i)))
+        (set! tot (+ tot (vector-ref row 0)))
+        (vector-set! (vector-ref m i) 0 (+ 1.0 (vector-ref row 0)))
+        (set! tot (+ tot (vector-ref row 0)))))
+    tot))
+(define (scale-rows m n)
+  (do ((i 0 (+ i 1))) ((= i n))
+    (let ((row (vector-ref m i)))
+      (scale-row! row 2.0))))
+(define (nested-write c n)
+  (do ((i 0 (+ i 1))) ((= i n))
+    (let ((pl (vector-ref c i)))
+      (let ((ln (vector-ref pl 1)))
+        (vector-set! ln 2 (+ 100.0 (vector-ref ln 2)))))))
+(define (repoint m n)
+  (let ((tot 0.0))
+    (do ((i 0 (+ i 1))) ((= i n))
+      (let ((row (vector-ref m i)))
+        (set! tot (+ tot (vector-ref row 2)))
+        (set! row (vector-ref m 0))
+        (set! tot (+ tot (vector-ref row 2)))))
+    tot))
 ;; the row read by a function: passed, so it stays a copy
 (define (row-total v)
   (let ((s 0.0))
@@ -33,8 +63,7 @@
       (let ((row (vector-ref m i)))
         (set! tot (+ tot (row-total row)))))
     tot))
-;; the row written through its own name only, last, so that no later read
-;; of m can tell the copy from the shared row: it stays a copy
+;; the row written through its own name
 (define (write-row m n)
   (let ((tot 0.0))
     (do ((i 0 (+ i 1))) ((= i n))
@@ -58,6 +87,13 @@
         (vector-set! c i pl)))
     (display (row-sums m 4 3)) (newline)
     (display (nested-reads c 3)) (newline)
+    (display (read-then-write m 4)) (newline)
+    (display (row-sums m 4 3)) (newline)
+    (scale-rows m 4)
     (display (pass-row m 4)) (newline)
     (display (write-row m 4)) (newline)
+    (display (row-sums m 4 3)) (newline)
+    (nested-write c 3)
+    (display (nested-reads c 3)) (newline)
+    (display (repoint m 4)) (newline)
     0))
