@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=266 FAIL=0 (244 without a CUDA device, 209 without cblas.h either; 19 fewer without OpenMP)
+$ ./run-tests.sh                      # full regression suite; expect PASS=269 FAIL=0 (247 without a CUDA device, 212 without cblas.h either; 19 fewer without OpenMP)
 ```
 
 Translate and run one program (this is also how to run a single test case
@@ -349,8 +349,8 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=266 FAIL=0 (PASS=244 on a machine
-without a CUDA device and cuBLAS, 209 without `cblas.h` either, 19 fewer without OpenMP: the
+is not a reason to skip it. Expect PASS=269 FAIL=0 (PASS=247 on a machine
+without a CUDA device and cuBLAS, 212 without `cblas.h` either, 19 fewer without OpenMP: the
 `*-cublas` / `*-blas` rounds and their binding checks are skipped).
 A run that has not finished is not a passed run: wait for the
 `---- PASS=.. FAIL=..` line. Do not push without being told to.
@@ -556,7 +556,11 @@ Cross-cutting analyses inside `scm2cpp-match.scm`:
   (mutation summaries, `stmt-writes?`, the parallel-loop test). A row
   re-pointed by `set!`, captured by a lambda, or whose array is
   re-pointed, handed whole to a call or has the row replaced in scope
-  stays a copy, with a warning.
+  stays a copy, with a warning -- except that a row re-pointed only to
+  rows of the same place, or captured, is first rewritten to its index
+  (`index-repointed-rows`, before `assign-convert`). Writing into rows
+  that `(make-vector n row)` shares in Scheme, without replacing any,
+  draws a warning (C++ has a copy per slot).
 - **Integral images** (`integ-*`): `-I` recognises box-sum-from-origin
   nests of any rank (the rank is discovered by peeling loops, not
   declared) and rewrites them to summed-area-table build+query.

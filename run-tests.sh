@@ -80,6 +80,7 @@ probe/range-fold.scm
 probe/range-fold-spellings.scm
 probe/let-widen.scm
 probe/row-binding.scm
+probe/row-index.scm
 probe/strings-chars.scm
 probe/case-quasi.scm
 probe/traversals.scm
@@ -272,6 +273,16 @@ run_case probe/range-fold-spellings.scm "-plain" "--plain"
 # element type there too -- a double table's rows came out as
 # std::vector<std::int64_t>, which does not convert.
 run_case probe/range-fold.scm "-omp" "-P omp"
+# probe/shared-rows.scm writes into rows that (make-vector n row) made
+# one vector in Scheme and copies in C++: not an oracle case (the outputs
+# differ by design), but the translator must say so.
+cp probe/shared-rows.scm "$work/shared-rows.scm"
+if racket scm2cpp-file.scm -t scm2c.typ "$work/shared-rows.scm" >"$work/shared-rows.log" 2>&1 \
+   && grep -q 'warning: the rows of g come from (make-vector n' "$work/shared-rows.log"; then
+    echo "PASS shared-rows-warning" | tee -a "$OUT"; pass=$((pass+1))
+else
+    echo "FAIL(shared-rows-warning) no warning for rows shared by make-vector" | tee -a "$OUT"; fail=$((fail+1))
+fi
 run_case probe/range-fold-spellings.scm "-omp" "-P omp"
 if [ -f "$work/range-fold-spellings.log" ] && [ -f "$work/range-fold-spellings-plain.log" ]; then
     rf=$(grep -c '^range-fold: ' "$work/range-fold-spellings.log")

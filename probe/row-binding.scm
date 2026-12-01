@@ -6,8 +6,8 @@
 ;; the results differed): READ-THEN-WRITE writes the array and reads the
 ;; row, PASS-ROW hands the row to SCALE-ROW!, which writes it -- so m is
 ;; written by PASS-ROW and must not be const -- WRITE-ROW writes the row
-;; and NESTED-WRITE a row two levels down.  REPOINT re-points its name
-;; and keeps a copy, which here nothing can tell apart.
+;; and NESTED-WRITE a row two levels down.  REPOINT re-points its name to
+;; another row of m, so it is rewritten to its index (row-index.scm).
 (define (row-sums m n k)
   (let ((tot 0.0))
     (do ((i 0 (+ i 1))) ((= i n))
