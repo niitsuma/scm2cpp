@@ -3878,8 +3878,7 @@
 (define (lower-range-folds-maybe prog)
   (let ([m (or (getenv "SCM2CPP_INTEG") "auto")])
     (if (getenv "SCM2CPP_PLAIN")
-        ;; no tables, but a sum of sums is still put back as statements
-        (flatten-sums-of-sums prog)
+        prog
         (let* ([hints (and (not (string=? m "auto"))
                            (map (lambda (tok)
                                   (let ([parts (string-split tok ":")])

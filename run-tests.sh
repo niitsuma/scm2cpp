@@ -78,6 +78,7 @@ probe/array-fold.scm
 probe/matmul.scm
 probe/range-fold.scm
 probe/range-fold-spellings.scm
+probe/let-widen.scm
 probe/strings-chars.scm
 probe/case-quasi.scm
 probe/traversals.scm
@@ -261,8 +262,7 @@ fi
 # do over a window, sums of sums (nested do loops each with its own
 # accumulator, and a macro of any rank over nested for/sum at rank 2 and
 # 3) -- are raised to the one sum form and become table reads (seven
-# "range-fold: " lines), none under --plain, where a sum of sums is still
-# put back as statements; DIAGONAL, one counter for two axes, and TRIANGLE, an
+# "range-fold: " lines), none under --plain; DIAGONAL, one counter for two axes, and TRIANGLE, an
 # inner range that depends on the outer counter, stay loops.  Both
 # outputs must be the oracle's.
 run_case probe/range-fold-spellings.scm "-plain" "--plain"

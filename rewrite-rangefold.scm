@@ -77,7 +77,7 @@
 
 (require racket/match)
 
-(provide lower-range-folds flatten-sums-of-sums)
+(provide lower-range-folds)
 
 ;; ---- shapes ----
 
@@ -152,9 +152,8 @@
 ;; -- E itself such a fold under the same add from the same zero, as
 ;; nested for/sum or nested accumulating do loops write it -- is one sum
 ;; over all the loops, so long as the inner bounds do not see the outer
-;; counters (a box, not a triangle); its ORIG is then the same sums as
-;; statements (flat-nest), which the emitter takes where the nested lets
-;; in expression position are not (and which --plain also uses).
+;; counters (a box, not a triangle); its ORIG is then the same sums put
+;; back as one let of loops (flat-nest), in the same order.
 
 ;; (vector-ref .. (vector-ref V I1) .. Ik) as (V I1 .. Ik), or #f
 (define (ref-chain e)
@@ -265,10 +264,8 @@
                            (= (length (remove-duplicates (map car axes))) (length axes))
                            (= (length (remove-duplicates ks)) (length ks))
                            (list v (map cdr axes) ADD Z
-                                 ;; a sum of sums falls back on one flat
-                                 ;; nest, one accumulator: the nested lets
-                                 ;; in expression position are not code the
-                                 ;; emitter takes
+                                 ;; a sum of sums falls back on the same
+                                 ;; sums as one let of loops (flat-nest)
                                  (if (null? (cdr accs))
                                      e
                                      (flat-nest ACC Z ADD v ixs loops))))))))]
@@ -279,21 +276,10 @@
 ;; each inner level summing into a partial of its own that the level
 ;; above adds in -- the order of the nested sums, so the same rounding.
 ;; The partials are all bound by the one outer let and reset by set!, so
-;; the nest is one let of loops, which the emitter takes in expression
-;; position too (nested lets there it does not).  The element is read
-;; through the whole chain: a row bound by a let would be a copy in C++.
-;; An exact zero (for/sum's 0) gives one accumulator instead: a partial
-;; reset to 0 and then added doubles is a type the inference rejects.
+;; the nest is one let of loops.  The element is read through the whole
+;; chain: a row bound by a let would be a copy in C++.
 (define (flat-nest acc z add v ixs loops)
-  (define n (length loops))
   (define elem (for/fold ([e v]) ([ix ixs]) `(vector-ref ,e ,ix)))
-  (if (and (number? z) (exact? z))
-      `(let ((,acc ,z))
-         ,(nest-loops (map car loops) (map cadr loops) (map caddr loops)
-                      `(set! ,acc (,add ,acc ,elem)))
-         ,acc)
-      (partial-nest acc z add elem loops)))
-(define (partial-nest acc z add elem loops)
   (define n (length loops))
   (define (part i) (if (= i 0) acc (string->symbol (format "~a-part~a" acc i))))
   (define (level i)
@@ -325,13 +311,6 @@
         [else (let walk ([g e])
                 (cond [(pair? g) (cons (strip-range-folds (car g)) (walk (cdr g)))]
                       [else g]))]))
-
-;; Under --plain, no tables: PROG as written but for its sums of sums,
-;; each put back as statements (flat-nest).
-(define (flatten-sums-of-sums prog)
-  (define forms (if (and (pair? prog) (eq? (car prog) 'begin)) (cdr prog) (list prog)))
-  (define flat (strip-range-folds (map raise-range-folds forms)))
-  (if (equal? flat forms) prog `(begin ,@flat)))
 
 ;; The raised fold E, as (V axes ADD Z), or #f.
 (define (match-range-fold e)
@@ -721,7 +700,7 @@
             ,@(map (lambda (b) (rewrite b (list `(bind ,ps)))) body))]
         [_ f])))
   ;; nothing rewritten: the program as written, but for sums of sums,
-  ;; which are flattened either way
+  ;; which are put back as statements either way (--plain does not get here)
   (values (if (null? rewritten)
               (if (equal? (strip-range-folds forms) (if (and (pair? prog) (eq? (car prog) 'begin)) (cdr prog) (list prog)))
                   prog
