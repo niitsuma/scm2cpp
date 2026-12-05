@@ -473,6 +473,119 @@
   (walk-body body #f defined-here)
   (and assigned captured))
 
+;; A row bound by a let that the let's body re-points with set! or
+;; captures in a lambda cannot be a C++ reference (a reference does not
+;; re-point; a capture copies it).  When every re-pointing takes a row of
+;; the same array at the same place -- (set! row (vector-ref P e)) with the
+;; P the row was read through -- and nothing in the body can tell a row
+;; from its place (P's names are not assigned or rebound, the array is not
+;; re-pointed, handed whole to a call, nor has that row replaced), the row
+;; is its index: (let ((row (vector-ref P e0))) ..) becomes
+;; (let ((row-index e0)) ..), (set! row (vector-ref P e)) becomes
+;; (set! row-index e), and every other use of row is (vector-ref P
+;; row-index), so writes through it reach the array as in Scheme.
+(define (bound-names e)
+  (match e
+    [`(quote ,_) '()]
+    [`(,(or 'let 'let* 'letrec 'letrec*) ,(? symbol? n) ,(? list? bs) ,body ...)
+     (append (list n) (filter-map (lambda (b) (and (pair? b) (car b))) bs)
+             (append-map bound-names bs) (append-map bound-names body))]
+    [`(,(or 'let 'let* 'letrec 'letrec*) ,(? list? bs) ,body ...)
+     (append (filter-map (lambda (b) (and (pair? b) (car b))) bs)
+             (append-map bound-names bs) (append-map bound-names body))]
+    [`(do ,(? list? bs) ,rest ...)
+     (append (filter-map (lambda (b) (and (pair? b) (car b))) bs)
+             (append-map bound-names bs) (append-map bound-names rest))]
+    [`(lambda ,ps ,body ...)
+     (append (let loop ([p ps]) (cond [(pair? p) (cons (car p) (loop (cdr p)))]
+                                      [(symbol? p) (list p)] [else '()]))
+             (append-map bound-names body))]
+    [`(define (,f ,ps ...) ,body ...) (append (cons f ps) (append-map bound-names body))]
+    [`(define ,(? symbol? x) ,v) (cons x (bound-names v))]
+    [(? pair?) (append (bound-names (car e)) (bound-names (cdr e)))]
+    [_ '()]))
+(define (assigned-names e)
+  (match e
+    [`(quote ,_) '()]
+    [`(set! ,(? symbol? x) ,v) (cons x (assigned-names v))]
+    [(? pair?) (append (assigned-names (car e)) (assigned-names (cdr e)))]
+    [_ '()]))
+(define (index-row? x init scope)
+  (match init
+    [`(vector-ref ,P ,_)
+     (define root (vref-root init))
+     (define depth (vref-depth init))
+     (define pnames (flatten-symbols P))
+     (and (symbol? root) (not (eq? root x))
+          (sexp-has? scope (list x))
+          ;; a row, not a scalar read out of the array: used as a vector
+          (vector-use? scope x)
+          (not (memq x (bound-names scope)))
+          (not (ormap (lambda (n) (memq n (append (assigned-names scope) (bound-names scope))))
+                      (remq* '(vector-ref) pnames)))
+          ;; worth it: re-pointed or captured
+          (or (memq x (assigned-names scope))
+              (let cap ([e scope])
+                (match e
+                  [`(quote ,_) #f]
+                  [`(lambda ,_ ...) (sexp-has? e (list x))]
+                  [(? pair?) (or (cap (car e)) (cap (cdr e)))]
+                  [_ #f])))
+          (let walk ([e scope])
+            (match e
+              [`(quote ,_) #t]
+              [`(set! ,(== x) ,v)
+               (match v
+                 [`(vector-ref ,P2 ,ek) (and (equal? P2 P) (walk ek))]
+                 [_ #f])]
+              [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
+               (and (not (and (eq? (vref-root tgt) root)
+                              (<= (+ 1 (vref-depth tgt)) depth)))
+                    (walk tgt) (andmap walk rest))]
+              [`(,(? symbol? f) ,args ...)
+               #:when (not (memq f non-mutating-heads))
+               (and (not (memq root args)) (andmap walk args))]
+              [(? pair?) (and (walk (car e)) (walk (cdr e)))]
+              [_ #t])))]
+    [_ #f]))
+(define (index-subst e x xi P)
+  (let sub ([e e])
+    (match e
+      [`(quote ,_) e]
+      [(== x) `(vector-ref ,P ,xi)]
+      [`(set! ,(== x) (vector-ref ,_ ,ek)) `(set! ,xi ,(sub ek))]
+      [(? pair?) (cons (sub (car e)) (sub (cdr e)))]
+      [_ e])))
+(define (index-repointed-rows prog)
+  (compute-vector-params! prog)
+  (define taken (flatten-symbols prog))
+  (define (fresh x)
+    (let loop ([k 0])
+      (let ([n (string->symbol (if (= k 0) (format "~a-index" x) (format "~a-index~a" x k)))])
+        (if (memq n taken) (loop (+ k 1)) (begin (set! taken (cons n taken)) n)))))
+  (let rw ([e prog])
+    (match e
+      [`(quote ,_) e]
+      [`(,(and L (or 'let 'let*)) ,(? list? bs) ,body ...)
+       #:when (andmap (lambda (b) (and (pair? b) (symbol? (car b)) (pair? (cdr b)))) bs)
+       (let loop ([bs (map (lambda (b) (list (car b) (rw (cadr b)))) bs)]
+                  [body (map rw body)] [done '()])
+         (if (null? bs)
+             `(,L ,(reverse done) ,@body)
+             (let* ([b (car bs)] [x (car b)] [init (cadr b)]
+                    [later (if (eq? L 'let*) (cdr bs) '())]
+                    [scope (append (map cadr later) body)])
+               (if (index-row? x init scope)
+                   (let* ([xi (fresh x)] [P (cadr init)]
+                          [bs2 (if (eq? L 'let*)
+                                   (map (lambda (b2) (list (car b2) (index-subst (cadr b2) x xi P))) (cdr bs))
+                                   (cdr bs))])
+                     (loop bs2 (map (lambda (f) (index-subst f x xi P)) body)
+                           (cons (list xi (caddr init)) done)))
+                   (loop (cdr bs) body (cons b done))))))]
+      [(? pair?) (cons (rw (car e)) (rw (cdr e)))]
+      [_ e])))
+
 (define (assign-convert prog)
   ;; boxed: alist from a variable to the name of its box
   (define (unbind names boxed)
@@ -585,6 +698,128 @@
      (forced-root x)]
     [_ #f]))
 
+;; Rows bound by a let, (let ((row (vector-ref m i))) ..), are m's own rows
+;; in Scheme, and the emitter binds them as references (clet-binding) when
+;; nothing in the let's body can tell a reference from Scheme's sharing:
+;; the name is never re-pointed by set! nor captured by a lambda, the
+;; array is never re-pointed nor handed whole to a call, and no write
+;; replaces the row or a row above it.  ROW-ALIAS-ROOT maps each such name
+;; to the variable it was read from, so that a write through the row
+;; counts as a write of the array: in the mutation summaries (constness),
+;; in stmt-writes?, and in the parallel loops' dependence test.  Only names
+;; the body uses as a vector are entered (a scalar read out of an array is
+;; no alias).
+(define row-alias-root (make-hasheq))   ; name -> roots (a name may be bound in several lets)
+;; The table is keyed by the names of the program as written; the emitter
+;; works on renamed variables (row -> row1), and sets ALIAS-NAME-FN to its
+;; renaming's inverse, so that both sides of every lookup and comparison
+;; below are names as written.
+(define alias-name-fn (lambda (x) x))
+(define (alias-name x) (if (symbol? x) (alias-name-fn x) x))
+;; X's root and every name between, as written: a write through X writes
+;; each of them
+(define (alias-roots x)
+  (let loop ([r (alias-name (vref-root x))] [seen '()])
+    (cond [(memq r seen) '()]
+          [(and (symbol? r) (hash-ref row-alias-root r #f))
+           => (lambda (rs) (remove-duplicates
+                            (cons r (append-map (lambda (s) (loop s (cons r seen))) rs))))]
+          [else (list r)])))
+(define vector-params (make-hasheq))   ; f -> indices of its vector parameters
+(define (flatten-symbols e)
+  (cond [(symbol? e) (list e)]
+        [(pair? e) (append (flatten-symbols (car e)) (flatten-symbols (cdr e)))]
+        [else '()]))
+(define (vref-depth x)
+  (match x [`(vector-ref ,y ,_) (+ 1 (vref-depth y))] [_ 0]))
+(define (sexp-has? e names)
+  (cond [(symbol? e) (and (memq e names) #t)]
+        [(pair? e) (or (sexp-has? (car e) names) (sexp-has? (cdr e) names))]
+        [else #f]))
+;; X is used as a vector in BODY: the vector of a read, a length or a write
+(define (used-as-vector? body x)
+  (let walk ([e body])
+    (match e
+      [`(quote ,_) #f]
+      [`(,(or 'vector-ref 'vector-length 'vector-set! 'vector-fill!) ,(== x) ,_ ...) #t]
+      [(? pair?) (or (walk (car e)) (walk (cdr e)))]
+      [_ #f])))
+;; May X, bound to INIT in a let whose body is BODY, be a reference?
+(define (row-alias-ok? x init body)
+  (define root (and (pair? init) (eq? (car init) 'vector-ref) (vref-root init)))
+  (define depth (vref-depth init))
+  (and (symbol? root) (>= depth 1) (not (eq? root x))
+       (let walk ([e body])
+         (match e
+           [`(quote ,_) #t]
+           [`(set! ,y ,val) (and (not (memq y (list x root))) (walk val))]
+           [`(lambda ,_ ...) (not (sexp-has? e (list x)))]
+           [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
+            ;; (vector-set! TGT i v) replaces level depth(TGT)+1 under
+            ;; TGT's root: the row itself or one above it when that is
+            ;; at most the row's depth
+            (and (not (and (eq? (vref-root tgt) root)
+                           (<= (+ 1 (vref-depth tgt)) depth)))
+                 (not (eq? tgt root))
+                 (walk tgt) (andmap walk rest))]
+           [`(,(? symbol? f) ,args ...)
+            #:when (not (memq f non-mutating-heads))
+            (and (not (memq root args)) (andmap walk args))]
+           [(? pair?) (and (walk (car e)) (walk (cdr e)))]
+           [_ #t]))))
+;; Every such binding of PROG into row-alias-root.  A name counts as a
+;; vector when the body uses it as one, or hands it to a function of the
+;; program whose parameter there is used as one.
+(define (collect-row-aliases! prog)
+  (hash-clear! row-alias-root)
+  (compute-vector-params! prog)
+  (let walk ([e prog])
+    (match e
+      [`(quote ,_) (void)]
+      [`(,(or 'let 'let*) ,(? list? bs) ,body ...)
+       (let loop ([bs bs])
+         (unless (null? bs)
+           (match (car bs)
+             [`(,(? symbol? x) ,init)
+              (let ([scope (append (map (lambda (b) (if (pair? b) (cadr b) b)) (cdr bs)) body)])
+                (when (row-alias? x init scope)
+                  (hash-update! row-alias-root x
+                                (lambda (rs) (remove-duplicates (cons (vref-root init) rs)))
+                                '())))]
+             [_ (void)])
+           (loop (cdr bs))))
+       (for-each walk bs) (for-each walk body)]
+      [(? pair?) (walk (car e)) (walk (cdr e))]
+      [_ (void)])))
+;; vector-params: each function of PROG -> the indices of the parameters
+;; its body uses as vectors
+(define (compute-vector-params! prog)
+  (hash-clear! vector-params)
+  (for ([d (match prog [`(begin ,fs ...) fs] [_ (list prog)])])
+    (match d
+      [`(define (,(? symbol? f) ,ps ...) ,body ...)
+       (hash-set! vector-params f
+                  (for/list ([p ps] [i (in-naturals)]
+                             #:when (and (symbol? p) (used-as-vector? body p)))
+                    i))]
+      [_ (void)])))
+;; X, bound to INIT over SCOPE, is a row of INIT's array that may be a
+;; reference and is used as a vector: in SCOPE, or handed to a function of
+;; the program whose parameter there is used as one.
+(define (row-alias? x init scope)
+  (and (row-alias-ok? x init scope) (vector-use? scope x)))
+(define (vector-use? scope x)
+    (or (used-as-vector? scope x)
+        (let walk ([e scope])
+          (match e
+            [`(quote ,_) #f]
+            [`(,(? symbol? f) ,args ...)
+             #:when (hash-ref vector-params f #f)
+             (or (for/or ([a args] [i (in-naturals)])
+                   (and (eq? a x) (memv i (hash-ref vector-params f)) #t))
+                 (ormap walk args))]
+            [(? pair?) (or (walk (car e)) (walk (cdr e)))]
+            [_ #f]))))
 ;; The members of PARAMS that EXPR may write to.
 (define (expr-mutated-params expr params)
   (match expr
@@ -593,7 +828,7 @@
      (append (if (memq x params) (list x) '())
 	     (expr-mutated-params e params))]
     [`(,(? (lambda (h) (memq h '(vector-set! set-car! set-cdr! hash-set! memo-call))) _) ,x ,es ...)
-     (append (if (memq (vref-root x) params) (list (vref-root x)) '())
+     (append (filter (lambda (r) (memq r params)) (alias-roots x))
 	     (expr-mutated-params x params)
 	     (append-map (lambda (e) (expr-mutated-params e params)) es))]
     [`(force ,e)
@@ -605,29 +840,31 @@
       (cond
        [(hash-ref mutation-summary f #f)
 	=> (lambda (idxs)
-	     (filter-map (lambda (i)
-			   (and (< i (length args))
-				(let ([a (list-ref args i)])
-				  (and (symbol? a) (memq a params) a))))
+	     (append-map (lambda (i)
+			   (if (< i (length args))
+				(filter (lambda (r) (memq r params)) (alias-roots (list-ref args i)))
+				'()))
 			 idxs))]
        ;; A binding-declared operation writes exactly the argument
        ;; positions its mutates clause names; the gate is what backs the
        ;; declaration up.
        [(binding-op? f)
-	(filter-map (lambda (i)
-		      (and (< i (length args))
-			   (let ([a (list-ref args i)])
-			     (and (symbol? a) (memq a params) a))))
+	(append-map (lambda (i)
+		      (if (< i (length args))
+			   (filter (lambda (r) (memq r params)) (alias-roots (list-ref args i)))
+			   '()))
 		    (binding-op-mutates f))]
        [(memq f non-mutating-heads) '()]
        ;; Unknown callee -- a closure held in a variable, say: assume it
        ;; writes every parameter it is handed.
-       [else (filter (lambda (a) (and (symbol? a) (memq a params))) args)])
+       [else (filter (lambda (a) (and (symbol? a) (memq a params)))
+                     (append-map (lambda (a) (if (symbol? a) (alias-roots a) (list a))) args))])
       (append-map (lambda (e) (expr-mutated-params e params)) args))]
     [(? list?) (append-map (lambda (e) (expr-mutated-params e params)) expr)]
     [_ '()]))
 
 (define (compute-mutation-summaries! prog)
+  (collect-row-aliases! prog)
   (hash-clear! mutation-summary)
   (let ([defs (filter (lambda (f) (match f [`(define (,_ ,_ ...) ,_ ...) #t] [_ #f]))
 		      (match prog [`(begin ,forms ...) forms] [_ (list prog)]))])
@@ -857,19 +1094,19 @@
     [`(quote ,_) #f]
     [`(set! ,x ,e) (or (eq? x v) (stmt-writes? e v))]
     [`(,(? (lambda (h) (memq h '(vector-set! set-car! set-cdr! hash-set!))) _) ,x ,es ...)
-     (or (eq? (vref-root x) v) (stmt-writes? x v) (ormap (lambda (e) (stmt-writes? e v)) es))]
+     (or (memq (alias-name v) (alias-roots x)) (stmt-writes? x v) (ormap (lambda (e) (stmt-writes? e v)) es))]
     [`(force ,e) (or (eq? (forced-root e) v) (stmt-writes? e v))]
     [`(,(? symbol? f) ,args ...)
      (or (cond
 	  [(hash-ref mutation-summary f #f)
 	   => (lambda (idxs)
-		(ormap (lambda (i) (and (< i (length args)) (eq? (list-ref args i) v)))
+		(ormap (lambda (i) (and (< i (length args)) (memq (alias-name v) (alias-roots (list-ref args i)))))
 		       idxs))]
 	  [(binding-op? f)
-	   (ormap (lambda (i) (and (< i (length args)) (eq? (list-ref args i) v)))
+	   (ormap (lambda (i) (and (< i (length args)) (memq (alias-name v) (alias-roots (list-ref args i)))))
 		  (binding-op-mutates f))]
 	  [(memq f non-mutating-heads) #f]
-	  [else (and (memq v args) #t)])
+	  [else (and (memq (alias-name v) (append-map alias-roots (filter symbol? args))) #t)])
 	 (ormap (lambda (e) (stmt-writes? e v)) args))]
     [(? list?) (ormap (lambda (e) (stmt-writes? e v)) stmt)]
     [_ #f]))
@@ -1069,6 +1306,18 @@
        ;; Order-observable effects, and writes this analysis cannot see.
        (not (does-io? e))
        (not (calls-mutating-function? e))
+       ;; A row bound by a let is its array's row (row-alias-root): a
+       ;; write through it, or a write to an array whose rows the loop
+       ;; reads through one, is a write this test cannot place.
+       (let ([aliases (filter (lambda (x) (hash-ref row-alias-root x #f))
+                              (remove-duplicates (map alias-name (flatten-symbols e))))])
+         (or (null? aliases)
+             (let ([roots (append-map alias-roots aliases)])
+               (not (ormap (lambda (w)
+                             (let ([v (cadr w)])
+                               (or (memq (alias-name (vref-root v)) aliases)
+                                   (ormap (lambda (r) (memq r roots)) (alias-roots v)))))
+                           vec-writes)))))
        ;; Every element written must belong to this iteration alone.
        (andmap (lambda (w) (index-injective? (caddr w) var bounds)) vec-writes)
        ;; And an array this loop writes must not be read at some other index,
@@ -1819,6 +2068,7 @@
   ;(display (list env-type-global gloal-ret-type unknown-type-list expr-alpha env-alpha-inv env-free-inv))(newline)
 
   (define (orgn v) (env2-rename v env-alpha-inv env-free-inv))
+  (set! alias-name-fn orgn)
   (define (cname v) (schlep-symbol-str (orgn v)))
   ;(define (vtype v) (var-env->type v env-type-local))
   (define (vtype v) (var-env->direct-type v env-type-local))
@@ -2118,14 +2368,20 @@
                                     (settled-elem-type? (caddr T)))))
   ;; A fill value that is itself a make-vector, written at element type T
   ;; (nested tables: the inner literal 0 would make each row int).
+  ;; Under thrust and gpu a vector is another representation; omp keeps
+  ;; the serial one, so the typed fill applies there too (without it a
+  ;; nested fill took its literal's type: a double table's rows were
+  ;; std::vector<std::int64_t>, which does not convert).
+  (define (serial-vectors?)
+    (not (member (getenv "SCM2CPP_PARALLEL") '("thrust" "gpu" "acc"))))
   (define (cexp-typed V T)
     (match (list V T)
       [`((make-vector ,(? number? N) ,V2) (make-vector ,_ ,(? settled-elem-type? T2)))
-       #:when (not (getenv "SCM2CPP_PARALLEL"))
+       #:when (serial-vectors?)
        (c-includes-adds (list "<array>" "\"scm2cpp.hpp\""))
        (format "scm2cpp::filled_array<~a,~a>(~a)" (cpptype-elem T2) N (cexp-typed V2 T2))]
       [`((make-vector ,N ,V2) (make-vector ,_ ,(? settled-elem-type? T2)))
-       #:when (not (getenv "SCM2CPP_PARALLEL"))
+       #:when (serial-vectors?)
        (c-includes-add "<vector>")
        (format "std::vector<~a>(~a,~a)" (cpptype-elem T2) (cexp N) (cexp-typed V2 T2))]
       [_ (cexp V)]))
@@ -2973,8 +3229,116 @@
   ;; dereference. Until that exists, say so rather than emit a silent
   ;; divergence -- the FFT benchmark spent years passing while returning its
   ;; input, which is what silence costs.
+  ;; A row read out of an array, (let ((row (vector-ref m i))) ..), is the
+  ;; same vector as m's row in Scheme; declared by value it is a copy of
+  ;; the whole row each time the let runs (for/sum's in-vector clauses bind
+  ;; rows this way, and a box sum ran 4x slower for it).  It is bound as a
+  ;; const reference when that cannot be told from the copy: the body uses
+  ;; the row only as the vector of vector-ref / vector-length, and uses the
+  ;; array it came from only that way too (no write, no call, no set!, no
+  ;; capture), so neither side changes while the reference lives.
+  (define (ref-chain-root e)
+    (match e
+      [`(vector-ref ,(? symbol? s) ,_) s]
+      [`(vector-ref ,s ,_) (ref-chain-root s)]
+      [_ #f]))
+  (define (read-only-in? body names)
+    (let walk ([e body])
+      (match e
+        [(? symbol?) (not (memq e names))]
+        [`(quote ,_) #t]
+        ;; bindings: the inits are read; a name bound to a read of the row
+        ;; or the array may itself be a row of it, so it is guarded too
+        [`(,(or 'let 'let*) ,(? symbol?) ,(? list? bs) ,body ...)
+         (and (andmap (lambda (b) (and (pair? b) (pair? (cdr b)) (walk (cadr b)))) bs)
+              (read-only-in? body (append (guarded bs names) names)))]
+        [`(,(or 'let 'let*) ,(? list? bs) ,body ...)
+         (and (andmap (lambda (b) (and (pair? b) (pair? (cdr b)) (walk (cadr b)))) bs)
+              (read-only-in? body (append (guarded bs names) names)))]
+        [`(do ,(? list? bs) ,test ,body ...)
+         (and (andmap (lambda (b) (and (pair? b) (andmap walk (cdr b)))) bs)
+              (read-only-in? (cons test body) (append (guarded bs names) names)))]
+        [`(,(or 'vector-ref 'vector-length) ,(? symbol? s) ,rest ...)
+         (andmap walk rest)]
+        [`(lambda ,_ ...) (not (sexp-mentions? e names))]
+        [`(set! ,x ,val)
+         (and (not (memq x names))
+              (not (and (sexp-mentions? val names) (container-type? (vtype x))))
+              (walk val))]
+        ;; a write into the row or the array, or the row handed to anything
+        ;; but arithmetic and the reads, ends it
+        [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
+         (and (not (sexp-mentions? tgt names)) (andmap walk rest))]
+        [`(,(? symbol? f) ,args ...)
+         #:when (and (not (memq f '(vector-ref vector-length + - * / quotient remainder
+                                    modulo min max abs sqrt exp log expt floor
+                                    = < > <= >= not and or if when unless cond begin
+                                    let let* do display newline)))
+                     (ormap (lambda (a) (and (pair? a) (eq? (car a) 'vector-ref)
+                                             (sexp-mentions? a names)))
+                            args))
+         #f]
+        [(? pair?) (and (walk (car e)) (let tail ([r (cdr e)])
+                                         (cond [(pair? r) (and (walk (car r)) (tail (cdr r)))]
+                                               [(null? r) #t]
+                                               [else (walk r)])))]
+        [_ #t])))
+  (define (guarded bs names)
+    (for/list ([b bs] #:when (and (pair? b) (pair? (cdr b)) (symbol? (car b))
+                                  (sexp-mentions? (cadr b) names)
+                                  (container-type? (vtype (car b)))))
+      (car b)))
+  (define (sexp-mentions? e names)
+    (cond [(symbol? e) (and (memq e names) #t)]
+          [(pair? e) (or (sexp-mentions? (car e) names) (sexp-mentions? (cdr e) names))]
+          [else #f]))
+  ;; (make-vector n row) evaluates row once: in Scheme every slot is that
+  ;; one vector, in C++ each slot is its own copy.  A program that writes
+  ;; into the rows without replacing any of them is reading the sharing,
+  ;; or did not mean it; either way C++ differs, and it is said so.
+  (define (warn-shared-rows v init body)
+    (match init
+      [`(make-vector ,_ ,(? pair? row))
+       #:when (and (container-type? (vtype v))
+                   (match (vtype v) [`(make-vector ,_ ,T) (container-type? T)] [_ #f]))
+       (define vn (alias-name v))
+       (define-values (elem-write? replaced?)
+         (let walk ([e body] [ew #f] [rp #f])
+           (match e
+             [`(quote ,_) (values ew rp)]
+             [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
+              (let-values ([(ew2 rp2)
+                            (for/fold ([ew ew] [rp rp]) ([x (cons tgt rest)]) (walk x ew rp))])
+                (cond [(and (symbol? tgt) (eq? (alias-name tgt) vn)) (values ew2 #t)]
+                      [(memq vn (alias-roots tgt)) (values #t rp2)]
+                      [else (values ew2 rp2)]))]
+             [(? pair?) (let-values ([(a b) (walk (car e) ew rp)]) (walk (cdr e) a b))]
+             [_ (values ew rp)])))
+       (when (and elem-write? (not replaced?))
+         (eprintf "warning: the rows of ~a come from (make-vector n ~s), one shared vector in Scheme but a copy per row in C++, and are written without being replaced: the results can differ~n"
+                  (cname v) row))]
+      [_ (void)]))
   (define (clet-binding v init body)
+    (warn-shared-rows v init body)
     (cond
+      [(and (pair? init) (eq? (car init) 'vector-ref)
+            (container-type? (vtype v))
+            (ref-chain-root init)
+            (read-only-in? body (list v (ref-chain-root init))))
+       (format "const ~a & ~a = ~a" (sexp->cpptype v) (cname v) (cexp init))]
+      ;; written through, or handed on: the array's own row, as in Scheme
+      ;; (const when nothing writes through it)
+      [(and (pair? init) (eq? (car init) 'vector-ref)
+            (container-type? (vtype v))
+            (row-alias? v init body))
+       (format "~a~a & ~a = ~a"
+               (if (stmt-writes? body v) "" "const ")
+               (sexp->cpptype v) (cname v) (cexp init))]
+      [(and (pair? init) (eq? (car init) 'vector-ref)
+            (container-type? (vtype v)))
+       (eprintf "warning: ~a is a copy of a row of ~a: it is re-pointed, captured, or the array is re-pointed, handed whole to a call or has the row replaced in its scope, where Scheme would share the row~n"
+                (cname v) (cexp (vref-root init)))
+       (cexp `(define ,v ,init))]
       [(and (symbol? init)
 	    (container-type? (vtype v))
 	    (not (set!-repoints? body v init)))
@@ -3582,6 +3946,7 @@
 	 (lower-range-folds-maybe
 	 (note-defined-names!
 	 (assign-convert
+	 (index-repointed-rows
 	 (rewrite-named-let
 	  (take-int64-elements
 	  (call-with-input-string 
@@ -3593,7 +3958,7 @@
 	    (lower-blas-maybe
 	     (derive-source-maybe scmcode-pre-expand-macro-str)))
 	  ")")
-	   (lambda (p) (read p)))))))))))
+	   (lambda (p) (read p))))))))))))
     (lambda (h c)
       (list 
        (cpp-code-string-indent h)

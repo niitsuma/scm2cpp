@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=251 FAIL=0 (229 without a CUDA device, 194 without cblas.h either; 19 fewer without OpenMP)
+$ ./run-tests.sh                      # full regression suite; expect PASS=269 FAIL=0 (247 without a CUDA device, 212 without cblas.h either; 19 fewer without OpenMP)
 ```
 
 Translate and run one program (this is also how to run a single test case
@@ -99,7 +99,16 @@ the CUDA toolkit and taken by the wrappers only for large products
 `fastica.scm`, `gmm.scm` and `lbfgs-objectives.scm` translated with
 `--cuda`, compiled by nvcc into `libscm2cpp_gpu.so` and taken by
 `ParallelFastICA`, `EMGaussianMixture` and the `LBFGS*` classes for a
-million entries or more when a device answers; the classifiers are
+million entries or more when a device answers; `lagops.*` is
+`lag-gram.scm` with `--derive` and nothing else (the moments of a lag
+design from running sums, one thread), behind `lag_moments` and
+`LagRidge` (a forecaster: `fit(series)`, so no line in
+`check-sklearn.py`; `check-wheel.py` has its check); `changepoint.*` is
+`changepoint.scm` with `-I y,r` and nothing else (each segment cost a
+difference of running sums, one thread), behind `Pelt` and `Binseg`
+(the ruptures library's interface: `fit(signal)` then `predict(pen)` /
+`predict(n_bkps=..)`, so again `check-wheel.py` and not
+`check-sklearn.py`); the classifiers are
 compiled
 with `-fstrict-overflow` (Python's `-fno-strict-overflow` costs the
 linear SVM 25%). The classifiers and gramops are translated with `-P
@@ -241,6 +250,17 @@ rows; the README keeps the one-line summary table):
   inside darts' `LinearRegressionModel(likelihood="quantile")`:
   coefficients, predicted quantiles and fit times; the same section.
   Needs `pip install darts scm2cpp-learn`.
+- `bench/lag-ridge-compare.py [--threads N] [--quick]` -- `LagRidge`
+  against `Ridge` and `GramRidge` on the window matrix of the same
+  series (the making of the matrix included): fit times and the largest
+  difference of the forecasts; the package README's lag table and
+  docs/benchmarks.md's.
+- `bench/changepoint-compare.py [--threads N] [--quick] [--slow-limit N]`
+  -- `Pelt` and `Binseg` against ruptures' `Pelt`, `Binseg` and
+  `KernelCPD` (linear kernel) on the least-squares cost: times, whether
+  the change points agree, the objectives where they do not; the
+  package README's change-point tables and docs/benchmarks.md's.
+  Needs `pip install ruptures`.
 - `bench/cuda-compare.py` -- the `--cuda` build (`libscm2cpp_gpu.so`)
   against the CPU build and scikit-learn: FastICA, the mixture, the
   L-BFGS fits; the README's `--cuda` table.
@@ -250,6 +270,12 @@ rows; the README keeps the one-line summary table):
   one core (`--threads 1`, under `taskset -c 0`) and every core; the
   package README's sklearnex table.  Needs `pip install
   scikit-learn-intelex` in the venv.
+- `bench/fast-anything/compare.py` -- the plain numpy lasso and NMF of
+  `bench/fast-anything/{lasso,nmf}/app.py`, their fast-anything Rust
+  ports (made first by `fast-anything go --agent claude -- python
+  app.py` in each folder, which appends the import shim to app.py),
+  scikit-learn and the package, each in its own process; the README's
+  fast-anything table.  Commit app.py without the shim.
 - `bench/sklearn-compat-overhead.py --old DIR --new DIR` -- any two
   package copies against each other (written for what the scikit-learn
   interface cost in 0.14.0; 0.17's speed check against 0.15.1 used it):
@@ -323,8 +349,8 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=251 FAIL=0 (PASS=229 on a machine
-without a CUDA device and cuBLAS, 194 without `cblas.h` either, 19 fewer without OpenMP: the
+is not a reason to skip it. Expect PASS=269 FAIL=0 (PASS=247 on a machine
+without a CUDA device and cuBLAS, 212 without `cblas.h` either, 19 fewer without OpenMP: the
 `*-cublas` / `*-blas` rounds and their binding checks are skipped).
 A run that has not finished is not a passed run: wait for the
 `---- PASS=.. FAIL=..` line. Do not push without being told to.
@@ -524,6 +550,17 @@ Cross-cutting analyses inside `scm2cpp-match.scm`:
   and binding-declared types pass by `&` so callee writes reach the
   caller. Streams and integral images are deliberately not in this set
   (temporaries must still bind).
+- **Rows bound by a let are the array's rows** (`row-alias-root`,
+  `clet-binding`): `(let ((row (vector-ref m i))) ..)` is `const T &` or
+  `T &` to `m[i]`, and a write through the row counts as a write of `m`
+  (mutation summaries, `stmt-writes?`, the parallel-loop test). A row
+  re-pointed by `set!`, captured by a lambda, or whose array is
+  re-pointed, handed whole to a call or has the row replaced in scope
+  stays a copy, with a warning -- except that a row re-pointed only to
+  rows of the same place, or captured, is first rewritten to its index
+  (`index-repointed-rows`, before `assign-convert`). Writing into rows
+  that `(make-vector n row)` shares in Scheme, without replacing any,
+  draws a warning (C++ has a copy per slot).
 - **Integral images** (`integ-*`): `-I` recognises box-sum-from-origin
   nests of any rank (the rank is discovered by peeling loops, not
   declared) and rewrites them to summed-area-table build+query.

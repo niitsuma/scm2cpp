@@ -36,6 +36,7 @@ scikit-learn 1.9); the conditions are in the section named on the right.
 | LinearRegression, 500,000 x 100 | `GramLinearRegression` | 19x | the normal equations by Cholesky, guarded by the condition estimate | [LinearRegression from the Gram matrix](docs/benchmarks.md#linearregression-from-the-gram-matrix) |
 | QuantileRegressor, 20,000 x 100 | `FrischNewtonQuantileRegressor` | 515x (62x against highs-ipm) | an interior point method (a weighted Gram and a Cholesky per iteration), then the vertex | [QuantileRegressor by an interior point method](docs/benchmarks.md#quantileregressor-by-an-interior-point-method) |
 | TruncatedSVD, sparse 200,000 x 200, 5% nonzero | `GramTruncatedSVD` | 8.1x (15x against arpack) | X'X from each row's outer product (`csr-gram`) | [Sparse X through the Gram matrix](docs/benchmarks.md#sparse-x-through-the-gram-matrix) |
+| Ridge on the lag windows of a series, 69,680 values, 720 lags, 720 horizons | `LagRidge` | 18x (6x to 18x over the table) | X'X and X'Y of the windows from one running sum a lag (`--derive`); no window matrix | [Ridge on the lags of a series](docs/benchmarks.md#ridge-on-the-lags-of-a-series) |
 | GraphicalLasso, p = 50 | `CDGraphicalLasso` | 45x | `--blas` | [GraphicalLasso, KMeans and RANSAC](docs/benchmarks.md#graphicallasso-kmeans-and-ransac-measured-against-sklearn) |
 | HuberRegressor / LogisticRegression / PoissonRegressor, 200,000 x 100 | `LBFGSHuberRegressor` / `LBFGSLogisticRegression` / `LBFGSPoissonRegressor` | 22x / 15x / 10x | L-BFGS-B, `--cuda` | [GPU kernels from the translator](docs/benchmarks.md#gpu-kernels-from-the-translator---cuda) |
 | LassoLarsIC, 200,000 x 100 | `GramLassoLarsIC` | 20x | the criterion from the Gram | [Perceptron, passive-aggressive, ARD, LassoLarsIC](docs/benchmarks.md#perceptron-passive-aggressive-ard-lassolarsic-and-the-l1-linear-svm) |
@@ -71,7 +72,7 @@ each class with its scikit-learn counterpart.
 **scikit-learn compatibility.** From 0.14.0 the estimators derive from
 scikit-learn's `BaseEstimator` and mixins (scikit-learn itself stays
 optional), so `clone`, `GridSearchCV`, `Pipeline` and
-`cross_val_score` take them, and all 44 with a `fit(X, y)` pass
+`cross_val_score` take them, and all 55 with a `fit(X, y)` (or `fit(X)`) pass
 `check_estimator`; each class that takes its data in the constructor
 has a `fit(X, y)` form beside it (`GramLasso` for `CovLasso`,
 `DesignLasso` for `DerivedLasso`, and so on).  The cost is the
@@ -88,6 +89,17 @@ same coefficients), and `examples/kernel-only/dtw.scm` put under
 darts' dynamic time warping fills the same cost matrix 57x to 648x
 faster: [Inside
 darts](docs/benchmarks.md#inside-darts-dynamic-time-warping-and-the-quantile-linear-model).
+
+**Change points.** `Pelt` and `Binseg` are the
+[ruptures](https://github.com/deepcharles/ruptures) library's two
+searches on its least-squares cost, written with each segment's cost
+as the sums of its definition (`examples/kernel-only/changepoint.scm`);
+`-I` turns the sums into differences of running sums. On 20,000
+samples with 100 change points they return ruptures' change points
+2937x and 3016x faster than its `Pelt` and `Binseg`, which take each
+cost from the samples in Python, and `Pelt` is 3.0x faster than
+ruptures' compiled `KernelCPD` on the same cost: [Change points of a
+series](docs/benchmarks.md#change-points-of-a-series).
 
 ### Installing
 
@@ -130,6 +142,36 @@ runtime installs the wheel; a GPU runtime builds the CUDA paths too).
 
 Not every case is faster: PCA at 50,000 x 500 and KMeans at large n
 run at or below scikit-learn's speed, and their sections say so.
+
+### Against fast-anything
+
+[fast-anything](https://github.com/EL4CTEO/fast-anything) (0.9.0) has
+a coding agent port an app's hottest function to Rust, replays the
+calls it recorded against the port, and switches the port in when
+they all agree.  It ports the app's own code only, never
+scikit-learn's, so each problem was written plainly in numpy
+(`bench/fast-anything/*/app.py`) and handed to it with Claude Code as
+the agent; both ports passed its check on the first attempt.  One
+core, best of three after an untimed run, the whole path or fit:
+
+| problem | plain Python | its fast-anything port | scikit-learn | this package |
+|---|---|---|---|---|
+| Lasso, 20 penalties each from zero, 3,000 x 300, correlated columns | 1,738 ms | 41 ms | 503 ms (`Lasso`, tol 1e-4); 173 ms given the Gram | 50 ms (`CovLasso.fit_path_batch`, tol 1e-8); 161 ms (`GramLasso`, X'X in every fit) |
+| NMF (cd), 50 iterations, 600 x 200, 10 components | 702 ms | 164 ms | 20 ms (`NMF(solver="cd")`) | 15 ms (`CDNMF`) |
+
+Every lasso objective agrees with `CovLasso`'s to 4e-16 relative
+(scikit-learn's, at its tolerance, to 9e-6), and the NMF factors with
+scikit-learn's to 8e-14.  Where the plain code already is the right
+algorithm, the lasso over a Gram formed once, the port is level with
+the package (40 to 58 ms against 38 to 51 ms over the runs; the
+machine's load average was 5 to 10).  Where it is not, the port stays
+the plain algorithm: the NMF port forms X H' and X' W in loops of its
+own where scikit-learn and the package call BLAS, and is 8x slower
+than scikit-learn.  fast-anything records only arguments under 1 MiB:
+at 5,000 x 500 (a 2 MB Gram) it recorded no call and ported nothing,
+and it did the same for an app that calls scikit-learn's `Lasso` on
+that X directly.  `python bench/fast-anything/compare.py` prints the
+table; its head has the commands that make the ports.
 
 ## First example: the lasso
 

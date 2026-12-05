@@ -187,7 +187,7 @@
 ;;   (for*/sum ((row (in-vector m r0 r1)) (x (in-vector row c0 c1))) x)
 ;;
 ;; is the plain nest over rows r0..r1-1 and columns c0..c1-1 -- the
-;; shape -I recognises as a range fold (rewrite-rangefold.scm).  A
+;; shape raised to a range fold (rewrite-rangefold.scm).  A
 ;; vector or a bound that is not a name or a number is evaluated once,
 ;; before its loop, as Racket evaluates it.
 (define-macro (for/fold accs clauses . body)

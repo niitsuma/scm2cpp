@@ -129,10 +129,13 @@
   ;; another (range-sum produces a range-fold), so seeding only the names
   ;; the source spells would leave an inner call unexpanded, to be
   ;; mistaken for a function downstream. Mentioning any of them brings
-  ;; the set; a file's own definition of a name still shadows it.
+  ;; the set; a file's own definition of a name still shadows it.  The
+  ;; file's own macros count as mentions too: one that expands into
+  ;; for*/sum names the layer only in its body.
   (let* ([own (map car (car sread-ret))]
          [names (map car builtin-macros)]
-         [wanted (if (sexp-mentions-any? names (cddr sread-ret))
+         [wanted (if (or (sexp-mentions-any? names (cdr sread-ret))
+                         (sexp-mentions-any? names (map cdr (car sread-ret))))
                      (filter (lambda (b) (not (memq (car b) own)))
                              builtin-macros)
                      '())])
@@ -145,12 +148,33 @@
                     (with-input-from-string scmcode s-read-div-define))))
     (if (null? (car sread-ret))
        scmcode
-       (begin 
-         (with-output-to-file "/tmp/code-expanded.scm" 
+       ;; The expander program goes to a file of this process's own: a
+       ;; fixed name would be shared by every translation running on
+       ;; the machine, and one of them would read back another's
+       ;; program (--derive then takes its liveness from the wrong
+       ;; source and drops the fills of live outputs).
+       (let ([tmp (make-temporary-file "scm2cpp-expand~a.scm")])
+         (with-output-to-file tmp
            (lambda () 
              (s-readed-div-define-to-expand-code-str sread-ret)
              ) #:exists 'replace )
-         (port->string (car (process    (format  "racket /tmp/code-expanded.scm")))) ))
+         ;; A form the expander refuses (an if with one arm, say) ends
+         ;; the program there: what it had written so far is not the
+         ;; source, and translating it would leave out every later
+         ;; definition without a word.  So the exit status is read, and
+         ;; the expander's own message is the error.
+         (let* ([out (open-output-string)]
+                [err (open-output-string)]
+                [ok (parameterize ([current-output-port out]
+                                   [current-error-port err])
+                      (system (format "racket \"~a\"" tmp)))])
+           (delete-file tmp)
+           (unless ok
+             (error 'scm2cpp "macro expansion failed: ~a"
+                    (let ([lines (filter (lambda (l) (not (regexp-match? #rx"dconf|^ *$" l)))
+                                         (string-split (get-output-string err) "\n"))])
+                      (if (null? lines) "the expander stopped" (car lines)))))
+           (get-output-string out))))
     ))
 
 ;;;;;;;;;debug

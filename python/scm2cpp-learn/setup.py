@@ -330,8 +330,26 @@ else:
         extra_link_args=_omp,
     )
 
+# The moments of a lag design (lag-gram.scm, derived): prefix tables and
+# one lag table, plain loops, one thread.
+lagops = Extension(
+    "scm2cpp_learn._lagops",
+    sources=[GEN_REL + "/lagops_capi.cpp"],
+    include_dirs=[GEN_REL],
+    extra_compile_args=_cls_flags,
+)
+
+# Change points under the least-squares cost (changepoint.scm with -I
+# y,r): the searches over tables of running sums, plain loops, one thread.
+changepoint = Extension(
+    "scm2cpp_learn._changepoint",
+    sources=[GEN_REL + "/changepoint_capi.cpp"],
+    include_dirs=[GEN_REL],
+    extra_compile_args=_cls_flags,
+)
+
 _cuda = cuda_home()
-extensions = [kernel, derived, classifiers, nmf, gramops]
+extensions = [kernel, derived, classifiers, nmf, gramops, lagops, changepoint]
 if _cuda is not None:
     extensions.append(Extension(
         "scm2cpp_learn._lasso_derived_cublas",

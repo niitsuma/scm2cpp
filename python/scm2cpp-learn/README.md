@@ -112,7 +112,7 @@ them first; this solver does not do it for you.
 From 0.14.0 every estimator with a `fit(X, y)` (or `fit(X)`) derives
 from scikit-learn's `BaseEstimator` and the matching mixin, so `clone`,
 `get_params` / `set_params`, `GridSearchCV`, `Pipeline` and
-`cross_val_score` take them, and all 44 pass
+`cross_val_score` take them, and all 55 pass
 `sklearn.utils.estimator_checks.check_estimator` (`check-sklearn.py`
 runs it; the one expected failure is `LBFGSLogisticRegressionCV`'s
 `n_iter_` of 0 for a C whose warm start is already converged, which
@@ -199,6 +199,9 @@ package picks the fastest one present.
 | `GramRidge` | Ridge, fit(X, y) with the intercept, one or many targets, dense or sparse X | `gram.scm` (Cholesky; dposv) | loops / BLAS | Ridge |
 | `GramLinearRegression` | LinearRegression, dense or sparse X, sample_weight | `linreg.scm` (Cholesky; dposv, dpocon) | loops / BLAS | no |
 | `FrischNewtonQuantileRegressor` | QuantileRegressor, the L1 penalty and sample_weight included, dense X | `quantile.scm` (Frisch-Newton interior point; dsyrk, dposv) | loops / BLAS | no |
+| `LagRidge` | Ridge on the windows of a series (n_lags values against the next horizon), fit(series), the windows never formed | `lag-gram.scm` (`--derive`: prefix and lag tables), `gram.scm` | CPU | no |
+| `Pelt` | (none; ruptures `Pelt`, least-squares cost), fit(signal) then predict(pen), the optimum for any min_size and jump | `changepoint.scm` (`-I`: running sums) | CPU | - |
+| `Binseg` | (none; ruptures `Binseg`, least-squares cost), fit(signal) then predict(n_bkps / pen / epsilon) | `changepoint.scm` (`-I`: running sums) | CPU | - |
 | `GramRidgeCV` | RidgeCV (cv=None), leave-one-out over every alpha from one eigenproblem | `ridge-gcv.scm` | loops / BLAS | no |
 | `GramMultiTaskLasso` | MultiTaskLasso, fit(X, Y) with the intercept | `lasso-cov.scm` | CPU | no |
 | `GramMultiTaskElasticNet` | MultiTaskElasticNet, fit(X, Y) with the intercept | `lasso-cov.scm` | CPU | no |
@@ -907,6 +910,157 @@ scikit-learn's times barely change with the cores (225 s and 28 s for
 20,000 x 100, quantile 0.5); the 20-core ratios are the package's dsyrk
 on threads. In every row the objectives agree to 4e-16 of their value
 and the coefficients to 5e-14.
+
+## Forecasting from lags: `LagRidge`, `lag_moments`
+
+A linear forecaster of a series from its own past is a ridge
+regression on windows: row i of the design is `y[i:i+L]`, its target
+the next H values `y[i+L:i+L+H]`. Formed as a matrix
+(`sliding_window_view`), the T rows cost O(T L (L + H)) for X'X and
+X'Y, and the matrix itself is T x L. But every entry of both is a sum
+of products `y[t] * y[t+d]` over a run of t, and the runs of one lag d
+differ only in where they start: a difference of two entries of that
+lag's running sum.
+
+`examples/kernel-only/lag-gram.scm` writes the moments as they are
+defined -- `g[j][k] = sum_i a[j+i] * b[k+i]`, three loops -- and
+`--derive` turns them into that form: prefix tables for the two column
+sums, one running sum a lag for the Gram, O((n + wj)(wj + wk)) and no
+window anywhere, behind a run-time comparison of the two costs that
+keeps the loops when there are too few windows for the tables to pay.
+`lag_moments(a, wj, wk, b=None, n=None)` is that function;
+`LagRidge` is the ridge on top of it:
+
+```python
+import numpy as np
+from scm2cpp_learn import LagRidge
+
+y = np.cumsum(np.random.default_rng(0).standard_normal(20000))
+model = LagRidge(n_lags=336, horizon=96, alpha=1.0).fit(y)
+model.forecast()             # the 96 values after the end of y
+model.predict(windows)       # (m, 336) -> (m, 96)
+model.coef_                  # (96, 336): horizon by lag
+```
+
+The fit is scikit-learn's `Ridge(alpha)` on the windows -- the same
+objective, the intercept not penalised, every horizon a target -- and
+agrees with it to rounding. A (T, C) series has C channels:
+`channels="pooled"` fits one model to the windows of all of them (no
+channel is regressed on another), `"separate"` one model a channel.
+`center="last"` takes the window's newest value off the window and its
+targets before the regression and puts it back on the forecast, and
+`center="mean"` does so with the window's mean; both are linear in the
+window, so they act on the moments, and `coef_` / `intercept_` are
+still those of the map from the window as it is.
+
+Against `Ridge(alpha=1)` on the window matrix, the time to make the
+matrix included, and against this package's `GramRidge` on the same
+matrix (`bench/lag-ridge-compare.py`; synthetic series at the lengths
+of the hourly and the 15-minute ETT files; one thread on both sides,
+on a machine busy with other work):
+
+| series x channels | lags | horizons | windows | Ridge | GramRidge | LagRidge | ratio | difference |
+|---|---|---|---|---|---|---|---|---|
+| 17,420 x 1 | 96 | 96 | 17,229 | 0.0355 s | 0.0251 s | 0.0055 s | 6x | 5e-14 |
+| 17,420 x 1 | 336 | 96 | 16,989 | 0.116 s | 0.105 s | 0.0157 s | 7x | 1e-13 |
+| 17,420 x 1 | 720 | 720 | 15,981 | 0.525 s | 0.426 s | 0.0681 s | 8x | 2e-13 |
+| 17,420 x 7 | 336 | 96 | 118,923 | 0.931 s | 0.875 s | 0.0982 s | 9x | 1e-12 |
+| 69,680 x 1 | 96 | 96 | 69,489 | 0.133 s | 0.108 s | 0.0201 s | 7x | 4e-13 |
+| 69,680 x 1 | 336 | 96 | 69,249 | 0.46 s | 0.429 s | 0.0544 s | 8x | 8e-13 |
+| 69,680 x 1 | 720 | 96 | 68,865 | 1.18 s | 1.21 s | 0.117 s | 10x | 1e-12 |
+| 69,680 x 1 | 720 | 720 | 68,241 | 3.14 s | 1.99 s | 0.178 s | 18x | 1e-12 |
+
+The difference is the largest between the two models' forecasts over
+the last 200 windows, relative to the largest value forecast. With
+four BLAS threads on the same machine `Ridge` was no faster (0.05 to
+3.0 s); the kernel has one thread either way. The moments are
+differences of running sums over the whole series, so `LagRidge` takes
+the series' mean off first (it goes back into the intercept); with
+`fit_intercept=False` and no centring the sums are those of the series
+as given, as X'X of the windows would be.
+
+## Change points: `Pelt`, `Binseg`
+
+Where the level of a series changes. A segment costs the squared
+distance of its samples from their mean (the `"l2"` cost of the
+[ruptures](https://github.com/deepcharles/ruptures) library), and the
+two classes are ruptures' `Pelt` and `Binseg` on that cost, with
+ruptures' interface:
+
+```python
+import numpy as np
+from scm2cpp_learn import Pelt, Binseg
+
+rng = np.random.default_rng(0)
+signal = np.repeat([0.0, 4.0, 1.0, 5.0], 500) + rng.standard_normal(2000)
+Pelt(min_size=2, jump=5).fit(signal).predict(pen=20)       # [500, 1000, 1500, 2000]
+b = Binseg(min_size=2, jump=5).fit(signal)
+b.predict(n_bkps=3)                                        # [500, 1000, 1500, 2000]
+b.cuts_                                                    # [500, 1500, 1000]: the order made
+```
+
+`Pelt` returns the segmentation of least cost plus `pen` a change
+point (PELT, Killick, Fearnhead and Eckley 2012: the dynamic program
+over the segments' ends, without the starts that can no longer win).
+`Binseg` begins with one segment and each round makes the cut that
+lowers the cost most, until `n_bkps` cuts, a gain of `pen` or less, or
+a remaining cost of `epsilon` or less. Both return the ends of the
+segments in order, the last one n, as ruptures does; a (n, d) signal
+has d values a sample; a segment holds at least `min_size` samples and
+a cut sits at a multiple of `jump`. Parameters ruptures refuses
+(`BadSegmentationParameters`) raise `ValueError`.
+
+`examples/kernel-only/changepoint.scm` writes both searches with each
+cost as it is defined, the sums over the segment as loops. Translated
+with `-I y,r`, every sum is the difference of two entries of a running
+sum formed once before the search: a cost is d + 1 subtractions
+whatever the segment's length, where ruptures' `Pelt` and `Binseg` go
+over the segment's samples for each (numpy's `var`, one call a
+candidate). ruptures' `KernelCPD` with the linear kernel is the same
+cost in C over running sums, `jump` fixed at 1.
+
+Against ruptures 1.1.9 (`bench/changepoint-compare.py`; piecewise
+constant signals with noise, penalty 3 d log n; one thread, on a
+machine busy with other work). The segmentation of least penalised
+cost, ruptures' `Pelt` and `Pelt` at `min_size=2, jump=5`, `KernelCPD`
+and `Pelt` at `min_size=2, jump=1`:
+
+| samples x values | change points | ruptures.Pelt | Pelt | ratio | same | KernelCPD | Pelt, jump 1 | ratio | same |
+|---|---|---|---|---|---|---|---|---|---|
+| 2,000 x 1 | 10 | 0.264 s | 0.000164 s | 1611x | yes | 0.00582 s | 0.00194 s | 3.0x | yes |
+| 5,000 x 1 | 25 | 0.909 s | 0.000374 s | 2429x | yes | 0.0194 s | 0.00628 s | 3.1x | yes |
+| 5,000 x 3 | 25 | 1.19 s | 0.00068 s | 1748x | yes | 0.018 s | 0.00696 s | 2.6x | yes |
+| 20,000 x 1 | 100 | 8.06 s | 0.00275 s | 2937x | yes | 0.153 s | 0.0513 s | 3.0x | yes |
+| 20,000 x 1 | 5 | 55.4 s | 0.0177 s | 3124x | yes | 1.16 s | 0.394 s | 2.9x | yes |
+| 20,000 x 3 | 100 | 8.06 s | 0.00396 s | 2037x | yes | 0.145 s | 0.0615 s | 2.4x | yes |
+| 100,000 x 1 | 500 | - | 0.0133 s | - | - | 0.728 s | 0.231 s | 3.1x | yes |
+| 100,000 x 3 | 500 | - | 0.0263 s | - | - | 0.762 s | 0.339 s | 2.2x | yes |
+| 100,000 x 1 | 5 | - | 0.397 s | - | - | 29.2 s | 10.2 s | 2.9x | yes |
+
+Binary segmentation to the true number of change points,
+`min_size=2, jump=5`:
+
+| samples x values | cuts | ruptures.Binseg | Binseg | ratio | same |
+|---|---|---|---|---|---|
+| 2,000 x 1 | 10 | 0.0953 s | 0.000188 s | 508x | yes |
+| 5,000 x 1 | 25 | 0.417 s | 0.000238 s | 1751x | yes |
+| 5,000 x 3 | 25 | 0.763 s | 0.000473 s | 1614x | yes |
+| 20,000 x 1 | 100 | 2.7 s | 0.000894 s | 3016x | yes |
+| 20,000 x 1 | 5 | 1.02 s | 0.000516 s | 1975x | yes |
+| 20,000 x 3 | 100 | 16 s | 0.00183 s | 8752x | yes |
+| 100,000 x 1 | 500 | 40.9 s | 0.00587 s | 6980x | yes |
+| 100,000 x 3 | 500 | 254 s | 0.0142 s | 17907x | yes |
+| 100,000 x 1 | 5 | 11.2 s | 0.00185 s | 6037x | yes |
+
+"same": the two return the same change points. `Pelt` drops a start
+only from the first end at which a cut there has become possible, so
+its result is the optimum for every `min_size` and `jump` (equal to
+the dynamic program without pruning on 1,475 random signals);
+ruptures' `Pelt` drops it at once, and on 1,471 such signals returned
+a segmentation of higher objective in 17, by up to 1.5%. `Binseg`
+makes ruptures' cuts, equal gains included (1,373 of 1,373). The
+running sums are over the whole signal, so `fit` takes each column's
+mean off first; the cost does not see a level.
 
 ## Sparse X
 

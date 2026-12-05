@@ -34,6 +34,7 @@ scikit-learn 1.9）；测量条件见右侧所链接的章节（英文）。
 | LinearRegression，500,000 x 100 | `GramLinearRegression` | 19 倍 | 用 Cholesky 解正规方程，并以条件数估计把关 | [LinearRegression from the Gram matrix](docs/benchmarks.md#linearregression-from-the-gram-matrix) |
 | QuantileRegressor，20,000 x 100 | `FrischNewtonQuantileRegressor` | 515 倍（对 highs-ipm 为 62 倍） | 内点法（每次迭代一个加权 Gram 矩阵和一次 Cholesky），最后移到顶点 | [QuantileRegressor by an interior point method](docs/benchmarks.md#quantileregressor-by-an-interior-point-method) |
 | TruncatedSVD，稀疏 200,000 x 200，5% 非零 | `GramTruncatedSVD` | 8.1 倍（对 arpack 为 15 倍） | 由每行的外积求 X'X（`csr-gram`） | [Sparse X through the Gram matrix](docs/benchmarks.md#sparse-x-through-the-gram-matrix) |
+| 序列滞后窗口上的 Ridge，69,680 个点，720 个滞后，720 步预测 | `LagRidge` | 18 倍（全表为 6 到 18 倍） | 窗口的 X'X 和 X'Y 由每个滞后的一条累积和得到（`--derive`），不构造窗口矩阵 | [Ridge on the lags of a series](docs/benchmarks.md#ridge-on-the-lags-of-a-series) |
 | GraphicalLasso，p = 50 | `CDGraphicalLasso` | 45 倍 | `--blas` | [GraphicalLasso, KMeans and RANSAC](docs/benchmarks.md#graphicallasso-kmeans-and-ransac-measured-against-sklearn) |
 | HuberRegressor / LogisticRegression / PoissonRegressor，200,000 x 100 | `LBFGSHuberRegressor` / `LBFGSLogisticRegression` / `LBFGSPoissonRegressor` | 22 倍 / 15 倍 / 10 倍 | L-BFGS-B，`--cuda` | [GPU kernels from the translator](docs/benchmarks.md#gpu-kernels-from-the-translator---cuda) |
 | LassoLarsIC，200,000 x 100 | `GramLassoLarsIC` | 20 倍 | 由 Gram 矩阵计算信息准则 | [Perceptron, passive-aggressive, ARD, LassoLarsIC](docs/benchmarks.md#perceptron-passive-aggressive-ard-lassolarsic-and-the-l1-linear-svm) |
@@ -65,7 +66,7 @@ clf = LogisticRegression(C=1.0).fit(X, y)   # 与 scikit-learn 相同的迭代�
 **与 scikit-learn 的兼容性。** 从 0.14.0 起，估计器继承 scikit-learn 的
 `BaseEstimator` 和相应的 mixin（scikit-learn 本身仍是可选依赖），因此 `clone`、
 `GridSearchCV`、`Pipeline`、`cross_val_score` 都可以直接使用，带 `fit(X, y)` 的
-44 个估计器全部通过 `check_estimator`。在构造函数里接收数据的类各自配有一个
+55 个估计器全部通过 `check_estimator`。在构造函数里接收数据的类各自配有一个
 `fit(X, y)` 形式（`CovLasso` 对应 `GramLasso`，`DerivedLasso` 对应 `DesignLasso`，等等）。代价是输入检查：每次调用约 10 us，
 大数据时为遍历一次 X 的时间；测量结果见 Python 包 README 的
 [兼容性一节](python/scm2cpp-learn/README.md#scikit-learn-compatibility)。
@@ -76,6 +77,14 @@ clf = LogisticRegression(C=1.0).fit(X, y)   # 与 scikit-learn 相同的迭代�
 334 倍，系数相同）；把 `examples/kernel-only/dtw.scm` 放到 darts 的动态时间规整下面，
 同一个代价矩阵的填充快 57 到 648 倍。见
 [Inside darts](docs/benchmarks.md#inside-darts-dynamic-time-warping-and-the-quantile-linear-model)。
+
+**变点检测。** `Pelt` 和 `Binseg` 是 [ruptures](https://github.com/deepcharles/ruptures)
+库的两种搜索，采用它的最小二乘代价，每个区间的代价按定义写成求和
+（`examples/kernel-only/changepoint.scm`），`-I` 把这些求和变成累积和之差。在 20,000 个样本、
+100 个变点上，它们返回与 ruptures 相同的变点，比 ruptures 的 `Pelt` 和 `Binseg`（每次在 Python 中
+从样本计算代价）分别快 2937 倍和 3016 倍；与 ruptures 中用编译代码计算同一代价的 `KernelCPD` 相比，
+`Pelt` 快 3.0 倍。见
+[Change points of a series](docs/benchmarks.md#change-points-of-a-series)。
 
 ### 安装
 

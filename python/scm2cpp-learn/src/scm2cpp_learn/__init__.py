@@ -44,7 +44,7 @@ for _v in derived_backends():
     except ImportError:
         pass
 
-__all__ = ["GramLasso", "GramElasticNet", "GramRidge", "GramRidgeCV", "CovLasso", "CovRidge", "CovBayesianRidge", "CovLogistic", "CovGroupLasso",
+__all__ = ["GramLasso", "GramElasticNet", "GramRidge", "GramRidgeCV", "CovLasso", "CovLassoCV", "CovRidge", "CovBayesianRidge", "CovLogistic", "CovGroupLasso",
            "LinearSVM", "KernelSVM", "LinearSVR", "KernelSVR", "L1LogisticRegression",
            "CDNMF", "nmf_backend", "CDGraphicalLasso", "LinearRANSAC",
            "SGDLinearClassifier", "SGDLinearRegressor", "SGDPerceptron", "GramOMP", "GramLars", "GramLassoLars", "GramLassoLarsIC",
@@ -57,8 +57,9 @@ __all__ = ["GramLasso", "GramElasticNet", "GramRidge", "GramRidgeCV", "CovLasso"
            "CovMultiTaskLasso", "CovMultiTaskLassoCV", "DerivedLasso",
            "GramLogisticRegression", "GramGroupLasso", "GramMultiTaskLasso",
            "GramMultiTaskElasticNet", "DesignLasso",
+           "LagRidge", "lag_moments", "Pelt", "Binseg",
            "cuda_available", "derived_backend", "kernel"]
-__version__ = "0.23.1"
+__version__ = "0.24.0"
 
 _BATCH = load_batch_lib()
 _DP = ctypes.POINTER(ctypes.c_double)
@@ -462,6 +463,7 @@ class DesignLasso(Tagged, RegressorMixin, BaseEstimator):
         m = DerivedLasso(Xc, yc, backend=self.backend)
         self.coef_ = m.fit(float(self.alpha), tol=float(self.tol), max_sweeps=int(self.max_iter))
         self.n_iter_ = m.n_iter_
+        _warn_at_cap(self.n_iter_, self.max_iter, _CD_CAP)
         self.intercept_ = float(ym - xm @ self.coef_)
         return self
 
@@ -1142,6 +1144,9 @@ class GramElasticNet(Tagged, RegressorMixin, BaseEstimator):
             swept += chunk
             if np.max(np.abs(beta - prev)) < tol * _scale(beta):
                 break
+        else:
+            if cap > 0:
+                warnings.warn(_CD_CAP, _convergence_warning(), stacklevel=2)
         self.coef_, self.n_iter_ = beta, swept
         self.intercept_ = float(ym - xm @ self.coef_)
         return self
@@ -1487,6 +1492,7 @@ class LinearSVM(Tagged, ClassifierMixin, BaseEstimator):
         self.n_iter_ = _classifier_kernels().svm_liblinear(
             X, ys, w, alpha, xnorm, float(self.C), int(self.max_iter), float(self.tol),
             _seed(self.random_state), n, p)
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         self.coef_, self.dual_coef_ = w, alpha
         return self
 
@@ -1576,6 +1582,9 @@ class KernelSVM(Tagged, ClassifierMixin, _KernelMatrix, BaseEstimator):
         iters = int(self.max_iter) if self.max_iter > 0 else 10_000_000
         self.n_iter_ = _classifier_kernels().svm_smo(
             np.ascontiguousarray(K), ys, alpha, rho, float(self.C), iters, float(self.tol), n)
+        _warn_at_cap(self.n_iter_, self.max_iter, "Solver terminated early (max_iter=%i).  "
+                     "Consider pre-processing your data with StandardScaler or MinMaxScaler."
+                     % self.max_iter)
         self.support_ = np.flatnonzero(alpha > 0)
         self.dual_coef_ = (alpha * ys)[self.support_]
         self.intercept_ = -float(rho[0])
@@ -1622,6 +1631,7 @@ class LinearSVR(Tagged, RegressorMixin, BaseEstimator):
         self.n_iter_ = _classifier_kernels().svr_liblinear(
             X, y, w, beta, xnorm, float(self.C), float(self.epsilon), int(self.max_iter),
             float(self.tol), _seed(self.random_state), n, p)
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         self.coef_, self.dual_coef_ = w, beta
         self.intercept_ = 0.0
         return self
@@ -1659,6 +1669,9 @@ class KernelSVR(Tagged, RegressorMixin, _KernelMatrix, BaseEstimator):
         self.n_iter_ = _classifier_kernels().svr_smo(
             np.ascontiguousarray(K), y, beta, rho, float(self.C), float(self.epsilon), iters,
             float(self.tol), n)
+        _warn_at_cap(self.n_iter_, self.max_iter, "Solver terminated early (max_iter=%i).  "
+                     "Consider pre-processing your data with StandardScaler or MinMaxScaler."
+                     % self.max_iter)
         self.support_ = np.flatnonzero(beta != 0)
         self.dual_coef_ = beta[self.support_]
         self.intercept_ = -float(rho[0])
@@ -1750,6 +1763,9 @@ class CDNMF(Tagged, TransformerMixin, BaseEstimator):
         XT = np.ascontiguousarray(X.T)
         self.n_iter_ = self._lib().nmf(X, XT, W, HT, int(self.max_iter), float(self.tol),
                                        n, p, k)
+        if float(self.tol) > 0:
+            _warn_at_cap(self.n_iter_, self.max_iter, "Maximum number of iterations %d reached. "
+                         "Increase it to improve convergence." % self.max_iter)
         self.components_ = np.ascontiguousarray(HT.T)
         self.n_components_ = k
         self.reconstruction_err_ = float(np.linalg.norm(X - W @ self.components_))
@@ -1824,6 +1840,15 @@ class CDGraphicalLasso(Tagged, BaseEstimator):
         self.n_iter_ = lib.graphical_lasso(emp, self.covariance_, self.precision_,
                                            float(self.alpha), int(self.max_iter),
                                            float(self.tol), float(self.enet_tol), p)
+        if int(self.n_iter_) >= int(self.max_iter) > 0:
+            # scikit-learn's test, on the dual gap at the last iterate: a fit
+            # that met it in its last allowed iteration converged
+            P = self.precision_
+            gap = (float(np.sum(emp * P)) - p
+                   + float(self.alpha) * float(np.abs(P).sum() - np.abs(np.diag(P)).sum()))
+            if not abs(gap) < float(self.tol):
+                warnings.warn("graphical_lasso: did not converge after %i iteration: dual "
+                              "gap: %.3e" % (self.max_iter, gap), _convergence_warning())
         if not np.isfinite(self.precision_).all():
             raise FloatingPointError("the system is too ill-conditioned for this solver")
         return self
@@ -1930,6 +1955,8 @@ class _SGDLinear(BaseEstimator):
             float(self.eta0), float(getattr(self, "power_t", 0.5)),
             float(getattr(self, "epsilon", 0.1)), int(self.max_iter), float(self.tol),
             int(self.n_iter_no_change), 1 if self.fit_intercept else 0, n, p)
+        _warn_at_cap(self.n_iter_, self.max_iter, "Maximum number of iteration reached before "
+                     "convergence. Consider increasing max_iter to improve the fit.")
         self.coef_, self.intercept_ = w, float(out[0])
         return self
 
@@ -2098,6 +2125,7 @@ class LBFGSLogisticRegression(Tagged, ClassifierMixin, BaseEstimator):
         self.coef_ = coef[:k * p].reshape(k, p).copy()
         self.intercept_ = coef[k * p:].copy()
         self.n_iter_ = np.array([min(it, self.max_iter)])
+        _lbfgs_cap(self.n_iter_, self.max_iter)
         return self
 
     def decision_function(self, X):
@@ -2168,6 +2196,7 @@ class _LBFGSGLM(Tagged, RegressorMixin, BaseEstimator):
                                     1 if self.fit_intercept else 0, n, p)
         self.coef_, self.intercept_ = coef[:p].copy(), float(coef[p])
         self.n_iter_ = min(it, self.max_iter)
+        _lbfgs_cap(self.n_iter_, self.max_iter)
         return self
 
     def _linear(self, X):
@@ -2294,6 +2323,8 @@ class LBFGSLogisticRegressionCV(Tagged, ClassifierMixin, BaseEstimator):
         self.intercept_ = c[k * p:].copy()
         self.scores_ = scores
         self.n_iter_ = np.asarray(iters)
+        # every fit of the search, the refit included, as scikit-learn warns
+        _lbfgs_cap(np.max([np.max(self.n_iter_), np.max(it)]), self.max_iter)
         return self
 
     def decision_function(self, X):
@@ -2338,6 +2369,7 @@ class LBFGSHuberRegressor(Tagged, RegressorMixin, BaseEstimator):
         self.intercept_ = float(coef[p])
         self.scale_ = float(coef[p + 1])
         self.n_iter_ = min(it, self.max_iter)
+        _lbfgs_cap(self.n_iter_, self.max_iter)
         self.outliers_ = np.abs(y - X @ self.coef_ - self.intercept_) > self.scale_ * self.epsilon
         return self
 
@@ -2402,6 +2434,10 @@ class EMGaussianMixture(Tagged, DensityMixin, BaseEstimator):
         self.n_iter_ = it
         self.lower_bound_ = float(out[0])
         self.converged_ = bool(out[1] == 1.0)
+        if not self.converged_ and int(self.max_iter) > 0:
+            warnings.warn("Best performing initialization did not converge. Try different init "
+                          "parameters, or increase max_iter, tol, or check for degenerate data.",
+                          _convergence_warning())
         self.precisions_ = np.einsum("kij,klj->kil", self.precisions_cholesky_,
                                      self.precisions_cholesky_)
         self.covariances_ = np.linalg.inv(self.precisions_)
@@ -2664,7 +2700,9 @@ class GramLDA(Tagged, ClassifierMixin, TransformerMixin, BaseEstimator):
     ``"svd"`` (the default) takes its first SVD, of the n x p
     standardised within-class design, as the eigenproblem of
     D^-1 Sw D^-1 (dsyevd); ``"lsqr"`` solves Sw W = M' by Cholesky;
-    ``"eigen"`` is Sb v = lam Sw v (dsygvd).  ``shrinkage`` takes None or a
+    ``"eigen"`` is Sb v = lam Sw v (dsygvd; through scipy's ``eigh``, the
+    call scikit-learn makes, when scipy is installed, so that the columns
+    of ``scalings_`` carry its signs).  ``shrinkage`` takes None or a
     float (not "auto"); no ``covariance_estimator``.
 
     Attributes after fit: classes_, coef_, intercept_, means_, priors_,
@@ -2781,7 +2819,22 @@ class GramLDA(Tagged, ClassifierMixin, TransformerMixin, BaseEstimator):
                 xbar = counts @ means / n
                 St = self._shrunk(Sw_emp + (means - xbar).T @ ((counts / n)[:, None] * (means - xbar)), s)
                 V, ev = np.zeros((p, p)), np.zeros(p)
-                k.lda_eigen(np.ascontiguousarray(St - Sw), np.ascontiguousarray(Sw.copy()), V, ev, p)
+                try:
+                    from scipy.linalg import eigh as scipy_eigh
+                except ImportError:
+                    scipy_eigh = None
+                if scipy_eigh is not None:
+                    # the call scikit-learn makes, so that each vector has its
+                    # sign: dsygvd's signs differ between LAPACK builds (MKL's
+                    # and scipy's disagree on the same matrices), and through
+                    # scipy's they agree with scikit-learn as often as
+                    # scikit-learn agrees with itself on the rows permuted
+                    w, Z = scipy_eigh(St - Sw, Sw)
+                    order = np.argsort(w)[::-1]
+                    ev[:], V[:] = w[order], Z[:, order]
+                else:
+                    k.lda_eigen(np.ascontiguousarray(St - Sw), np.ascontiguousarray(Sw.copy()),
+                                V, ev, p)
                 self.explained_variance_ratio_ = (ev / np.sum(ev))[:self._max_components]
                 self.scalings_ = V
                 self.coef_ = means @ V @ V.T
@@ -2912,6 +2965,29 @@ def _convergence_warning():
         return UserWarning
 
 
+def _lbfgs_cap(it, cap):
+    _warn_at_cap(it, cap, "lbfgs failed to converge after %d iteration(s) (status=1):\n"
+                 "STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT" % int(cap))
+
+
+_LIBLINEAR_CAP = "Liblinear failed to converge, increase the number of iterations."
+_CD_CAP = ("Objective did not converge. You might want to increase the number of "
+           "iterations.")
+
+
+def _warn_at_cap(n_iter, cap, message):
+    """scikit-learn's ConvergenceWarning, with its message, when a fit
+    stopped at its iteration cap: the count (the largest, when there is
+    one per fit) reached CAP.  As liblinear, libsvm and the SGD epochs
+    count, a fit that converges within its last allowed iteration is
+    below the cap; where a kernel counts its last iteration either way
+    the warning can come one iteration early."""
+    if cap is None or int(cap) <= 0 or n_iter is None or np.size(n_iter) == 0:
+        return
+    if int(np.max(n_iter)) >= int(cap):
+        warnings.warn(message, _convergence_warning(), stacklevel=3)
+
+
 def _covariance(X):
     """(Xc'Xc / n, column means) from X'X less n m m', the centred copy
     only when a column's mean dwarfs its spread (_centered_gram's rule)."""
@@ -2958,7 +3034,11 @@ class GramFactorAnalysis(Tagged, TransformerMixin, BaseEstimator):
     ``svd_method="lapack"`` computes (to 1e-13 here, iterations alike);
     the default ``"randomized"`` approximates it, so against that one
     the fit agrees to its approximation.  ``iterated_power`` and
-    ``random_state`` are taken for the interface.
+    ``random_state`` are taken for the interface.  The rows of
+    ``components_`` carry scikit-learn's signs: svd_flip's under
+    ``"randomized"`` (one product with X), and under ``"lapack"`` those
+    of dgesdd, taken by one SVD of the n x p matrix after the last
+    iteration (scikit-learn takes one every iteration).
 
     Attributes after fit: components_, noise_variance_, loglike_,
     n_iter_, mean_, n_features_in_.
@@ -2996,6 +3076,7 @@ class GramFactorAnalysis(Tagged, TransformerMixin, BaseEstimator):
             warnings.warn("FactorAnalysis did not converge. You might want to increase "
                           "the number of iterations.", _convergence_warning())
             it = maxit
+        self._sign_like_sklearn(X, W, psi, n)
         self.components_ = W
         if self.rotation is not None:
             self.components_ = _ortho_rotation(W.T, method=self.rotation)[:c]
@@ -3003,6 +3084,25 @@ class GramFactorAnalysis(Tagged, TransformerMixin, BaseEstimator):
         self.loglike_ = list(ll[:it])
         self.n_iter_ = it
         return self
+
+    def _sign_like_sklearn(self, X, W, psi, n):
+        """Each row of W is defined up to sign; give it scikit-learn's.
+        Row j is a positive multiple of sqrt(psi) v_j, v_j the j-th right
+        singular vector of Xs = Xc / (sqrt(psi) sqrt(n)).  The randomized
+        SVD signs by svd_flip on U = Xs v / s: the entry of Xc (W_j / psi)
+        largest in size is positive.  The lapack one keeps what dgesdd
+        returns, so take that SVD once, here, and follow its v_j."""
+        if not len(W):
+            return
+        sq = np.sqrt(psi) + 1e-12
+        Xc = X - self.mean_
+        if self.svd_method == "randomized":
+            U = Xc @ (W / (sq * sq)).T
+            s = np.sign(U[np.argmax(np.abs(U), axis=0), np.arange(len(W))])
+        else:
+            _, _, Vt = np.linalg.svd(Xc / (sq * np.sqrt(n)), full_matrices=False)
+            s = np.sign(np.sum(Vt[:len(W)] * (W / sq), axis=1))
+        W *= np.where(s < 0, -1.0, 1.0)[:, None]
 
     def transform(self, X):
         check_is_fitted(self)
@@ -3420,7 +3520,7 @@ class _GramPLS(Tagged, TransformerMixin, BaseEstimator):
         self.n_iter_ = [int(t) for t in niter[:found]] if algo == 0 else []
         if algo == 0:
             if any(t == int(self.max_iter) for t in self.n_iter_):
-                warnings.warn("Maximum number of iterations reached", UserWarning)
+                warnings.warn("Maximum number of iterations reached", _convergence_warning())
         self.x_weights_, self.y_weights_ = xw, yw
         self.x_loadings_, self.y_loadings_ = xl, yl
         self.x_rotations_ = xw @ np.linalg.pinv(xl.T @ xw)
@@ -3605,6 +3705,8 @@ class ParallelFastICA(Tagged, TransformerMixin, BaseEstimator):
         self.n_iter_ = _gpu_or_cpu(n * p, getattr(self, "backend", None)).fastica(
             X, w0, self.components_, self.whitening_, self._unmixing, self.mean_,
             int(self.max_iter), float(self.tol), n, p, k)
+        _warn_at_cap(self.n_iter_, self.max_iter, "FastICA did not converge. Consider increasing "
+                     "tolerance or the maximum number of iterations.")
         self.mixing_ = np.linalg.pinv(self.components_)
         return self
 
@@ -4281,6 +4383,8 @@ class WeiszfeldTheilSen(Tagged, RegressorMixin, BaseEstimator):
         c = np.zeros(p + fi)
         self.n_iter_ = _classifier_kernels().theilsen(X, y, idx, w, c, nsub, ns, fi,
                                                       int(self.max_iter), float(self.tol), p)
+        _warn_at_cap(self.n_iter_, self.max_iter, "Maximum number of iterations %d reached in "
+                     "spatial median for TheilSen regressor." % self.max_iter)
         self.intercept_ = float(c[0]) if fi else 0.0
         self.coef_ = c[fi:].copy()
         return self
@@ -4327,6 +4431,7 @@ class L1LinearSVM(Tagged, ClassifierMixin, BaseEstimator):
         self.n_iter_ = _classifier_kernels().svm_l1(
             np.ascontiguousarray(X.T), ys, w, float(self.C), float(self.tol), int(self.max_iter),
             _seed(self.random_state), n, q)
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         self.coef_ = w[:p].copy()
         self.intercept_ = float(w[p] * scaling) if self.fit_intercept else 0.0
         return self
@@ -4374,6 +4479,7 @@ class L1LogisticRegression(Tagged, ClassifierMixin, BaseEstimator):
         self.n_iter_ = _classifier_kernels().logistic_l1(
             np.ascontiguousarray(X.T), ys, w, float(self.C), float(self.tol), int(self.max_iter),
             _seed(self.random_state), n, p)
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         self.coef_ = w
         self.intercept_ = 0.0
         return self
@@ -4511,6 +4617,7 @@ class GramLogisticRegression(Tagged, ClassifierMixin, BaseEstimator):
         lam = 1.0 / (n * float(self.C))
         beta = m._fit_one(np.zeros(m.p), lam, float(self.tol), 200, int(self.max_iter))
         self.n_iter_ = m._rounds
+        _warn_at_cap(self.n_iter_, self.max_iter, _LIBLINEAR_CAP)
         if self.fit_intercept:
             self.coef_, self.intercept_ = beta[:-1].copy(), float(beta[-1]) * s
         else:
@@ -4671,6 +4778,7 @@ class GramGroupLasso(Tagged, RegressorMixin, BaseEstimator):
         beta, _ = m._fit_one(np.zeros(p), m.c0.copy(), float(self.alpha), float(self.tol),
                              int(self.max_iter))
         self.coef_, self.n_iter_ = beta, m._sweeps
+        _warn_at_cap(self.n_iter_, self.max_iter, _CD_CAP)
         self.intercept_ = float(ym - xm @ self.coef_)
         return self
 
@@ -4837,6 +4945,9 @@ class GramMultiTaskElasticNet(Tagged, RegressorMixin, BaseEstimator):
             swept += chunk
             if np.max(np.abs(W - prev)) < tol * _scale(W):
                 break
+        else:
+            if cap > 0:
+                warnings.warn(_CD_CAP, _convergence_warning(), stacklevel=2)
         W = W.reshape(p, t)
         self.coef_, self.n_iter_ = np.ascontiguousarray(W.T), swept
         self.intercept_ = ym - xm @ W
@@ -4962,3 +5073,361 @@ class CovMultiTaskLassoCV(Tagged, RegressorMixin, BaseEstimator):
 
     def predict(self, X):
         return pred_x(self, X) @ self.coef_
+
+
+_LAGOPS = []
+
+
+def _lagops_kernels():
+    if not _LAGOPS:
+        import importlib
+        _LAGOPS.append(importlib.import_module(f"{__name__}._generated._loader_lagops"))
+    return _LAGOPS[0]
+
+
+def lag_moments(a, wj, wk, b=None, n=None):
+    """The moments of two lag designs, without forming either.
+
+    With n windows a[j:j+n] (j < wj) and b[k:k+n] (k < wk):
+
+        G[j, k] = sum_i a[j+i] b[k+i]      sa[j] = sum_i a[j+i]
+                                           sb[k] = sum_i b[k+i]
+
+    Returns (G, sa, sb), shapes (wj, wk), (wj,), (wk,).  b defaults to
+    a; n defaults to the most that fits, min(len(a) - wj, len(b) - wk)
+    + 1.  With b = a, wj = L and wk = L + H, the windows are the rows
+    z_i = a[i:i+L+H] of a forecasting design, G[:, :L] is X'X of its L
+    lags and G[:, L:] is X'Y for all H horizons.
+
+    The kernel is ``examples/kernel-only/lag-gram.scm``, the three sums
+    written as they stand above; ``--derive`` turns them into prefix
+    tables and one running sum a lag, O((n + wj)(wj + wk)) for the
+    n wj wk of the definition and no window matrix.  The sums are
+    differences of running sums over the whole series, so their error
+    is relative to those: take a large common level off the series
+    first.  When the tables would cost more than the loops (few
+    windows), the loops run.
+    """
+    a = np.ascontiguousarray(a, dtype=np.float64)
+    b = a if b is None else np.ascontiguousarray(b, dtype=np.float64)
+    if a.ndim != 1 or b.ndim != 1:
+        raise ValueError("lag_moments: a and b are one-dimensional series")
+    wj, wk = int(wj), int(wk)
+    if wj < 1 or wk < 1:
+        raise ValueError("lag_moments: wj and wk are at least 1")
+    most = min(a.size - wj, b.size - wk) + 1
+    n = most if n is None else int(n)
+    if n < 1 or n > most:
+        raise ValueError(f"lag_moments: n = {n} windows do not fit "
+                         f"(series of {a.size} and {b.size}, wj = {wj}, wk = {wk})")
+    if not (np.isfinite(a).all() and (b is a or np.isfinite(b).all())):
+        raise ValueError("lag_moments: the series contain NaN or infinity")
+    G, sa, sb = np.zeros((wj, wk)), np.zeros(wj), np.zeros(wk)
+    _lagops_kernels().lag_gram(a[:n + wj - 1], b[:n + wk - 1], G, sa, sb, n, wj, wk)
+    return G, sa, sb
+
+
+class LagRidge(BaseEstimator):
+    """Ridge regression of the next ``horizon`` values of a series on its
+    last ``n_lags``, every horizon at once, from the lag moments
+    (``lag_moments``): the windows are never formed.
+
+    The windows of a series y of length T are z_i = y[i:i+L+H], i <
+    T - L - H + 1, with x_i the first L values and the target the last
+    H.  The fit minimises ||Y - X B - b0||^2 + alpha ||B||^2 as
+    scikit-learn's ``Ridge`` does on those rows, so it agrees with
+    ``Ridge(alpha).fit(X, Y)`` on ``sliding_window_view``; what differs
+    is the cost, O(T (2L + H)) a channel for the moments against the
+    O(T L (L + H)) of X'X and X'Y, and no T x L array.
+
+    series is (T,) or (T, C).  channels="pooled" fits one model to the
+    windows of all C channels (each channel a series of its own; no
+    channel is regressed on another), "separate" one model a channel.
+    center takes a level off each window before the regression and
+    puts it back on the forecast: "last" the window's newest value,
+    "mean" the mean of its L values, None nothing.  Both are linear in
+    the window, so they act on the moments and the fitted model is
+    still x -> x @ coef_.T + intercept_ on the window as it is.  With
+    center="last" the newest lag is a column of zeros, and of the
+    "mean" columns one depends on the rest: alpha = 0 then takes the
+    least-squares solution of least norm.
+
+    Attributes after fit: coef_ (H, L), or (C, H, L) for "separate" on a
+    (T, C) series, lag j of a window against horizon h; intercept_ (H,)
+    or (C, H); n_windows_ (a channel), n_channels_.
+    """
+
+    def __init__(self, n_lags, horizon=1, *, alpha=1.0, fit_intercept=True,
+                 channels="pooled", center=None):
+        self.n_lags, self.horizon, self.alpha = n_lags, horizon, alpha
+        self.fit_intercept, self.channels, self.center = fit_intercept, channels, center
+
+    def fit(self, series, y=None):
+        L, H = int(self.n_lags), int(self.horizon)
+        alpha = float(self.alpha)
+        if L < 1 or H < 1:
+            raise ValueError("LagRidge: n_lags and horizon are at least 1")
+        if not alpha >= 0.0:
+            raise ValueError("LagRidge: alpha is not negative")
+        if self.channels not in ("pooled", "separate"):
+            raise ValueError("LagRidge: channels is 'pooled' or 'separate'")
+        if self.center not in (None, "last", "mean"):
+            raise ValueError("LagRidge: center is None, 'last' or 'mean'")
+        Y = np.asarray(series, dtype=np.float64)
+        one = Y.ndim == 1
+        if one:
+            Y = Y[:, None]
+        if Y.ndim != 2:
+            raise ValueError("LagRidge: series is (T,) or (T, channels)")
+        T, C = Y.shape
+        W = L + H
+        n = T - W + 1
+        if n < 1:
+            raise ValueError(f"LagRidge: a series of {T} holds no window of "
+                             f"{L} lags and {H} horizons")
+        if not np.isfinite(Y).all():
+            raise ValueError("LagRidge: the series contain NaN or infinity")
+        pooled = self.channels == "pooled" or one
+        # A common level comes off first, so that the centred moments are
+        # not small differences of large sums; the model is the same one
+        # (the level goes back into the intercept), which takes the
+        # intercept or a window's own level to be there.
+        if self.fit_intercept or self.center is not None:
+            mu = np.full(C, Y.mean()) if pooled else Y.mean(axis=0)
+        else:
+            mu = np.zeros(C)
+        per = []
+        for c in range(C):
+            a = Y[:, c] - mu[c]
+            G, _, s = lag_moments(a[:T - H], L, W, b=a, n=n)
+            per.append((G, s))
+        if pooled:
+            fits = [self._solve(sum(g for g, _ in per), sum(s for _, s in per),
+                                n * C, mu[0], alpha)]
+        else:
+            fits = [self._solve(g, s, n, mu[c], alpha) for c, (g, s) in enumerate(per)]
+        if pooled:
+            self.coef_, self.intercept_ = fits[0]
+        else:
+            self.coef_ = np.stack([f[0] for f in fits])
+            self.intercept_ = np.stack([f[1] for f in fits])
+        self.n_windows_, self.n_channels_ = n, C
+        self._one, self._tail = one, Y[T - L:].copy()
+        return self
+
+    def _solve(self, G, s, m, mu, alpha):
+        L, H = int(self.n_lags), int(self.horizon)
+        e = None
+        if self.center is not None:
+            # z -> z - (e'z) 1 on a whole window: G -> M G T' with T = I -
+            # 1 e' and M its block over the lags, s -> T s
+            e = np.zeros(L + H)
+            if self.center == "last":
+                e[L - 1] = 1.0
+            else:
+                e[:L] = 1.0 / L
+            G = G - (G @ e)[:, None]
+            G = G - (e[:L] @ G)[None, :]
+            s = s - e @ s
+        A, B = np.array(G[:, :L]), np.array(G[:, L:])
+        if self.fit_intercept:
+            A -= np.outer(s[:L], s[:L]) / m
+            B -= np.outer(s[:L], s[L:]) / m
+        coef = _ridge_solve(A, B, alpha)
+        if coef is None:
+            A.flat[::L + 1] += alpha
+            coef = np.linalg.lstsq(A, B, rcond=None)[0]
+        b0 = (s[L:] - s[:L] @ coef) / m if self.fit_intercept else np.zeros(H)
+        if e is not None:
+            # back on the window as it is: the level e'x at every horizon
+            coef = coef + np.outer(e[:L], 1.0 - coef.sum(axis=0))
+        return coef.T.copy(), b0 + mu * (1.0 - coef.sum(axis=0))
+
+    def predict(self, X):
+        """Forecasts from windows of n_lags values, oldest first: X (m, L)
+        gives (m, H); X (m, L, C) gives (m, H, C), each channel by the
+        pooled model or by its own."""
+        check_is_fitted(self, "coef_")
+        X = np.asarray(X, dtype=np.float64)
+        L = int(self.n_lags)
+        if X.ndim not in (2, 3) or X.shape[1] != L:
+            raise ValueError(f"LagRidge: X is (m, {L}) or (m, {L}, channels)")
+        if self.coef_.ndim == 2:
+            if X.ndim == 2:
+                return X @ self.coef_.T + self.intercept_
+            return np.einsum("mlc,hl->mhc", X, self.coef_) + self.intercept_[None, :, None]
+        if X.ndim == 2:
+            X = X[:, :, None]
+        if X.shape[2] != self.n_channels_:
+            raise ValueError(f"LagRidge: fitted on {self.n_channels_} channels, "
+                             f"X has {X.shape[2]}")
+        return np.einsum("mlc,chl->mhc", X, self.coef_) + self.intercept_.T[None]
+
+    def forecast(self, series=None):
+        """The horizon values after the end of series ((T,) or (T, C), T
+        at least n_lags); after the end of the fitted series when None.
+        (H,) for a one-dimensional series, (H, C) otherwise."""
+        check_is_fitted(self, "coef_")
+        L = int(self.n_lags)
+        if series is None:
+            tail, one = self._tail, self._one
+        else:
+            tail = np.asarray(series, dtype=np.float64)
+            one = tail.ndim == 1
+            if one:
+                tail = tail[:, None]
+            if tail.ndim != 2 or tail.shape[0] < L:
+                raise ValueError(f"LagRidge: series is (T,) or (T, channels), T at least {L}")
+            tail = tail[tail.shape[0] - L:]
+        out = self.predict(tail[None])[0]
+        return out[:, 0] if one else out
+
+
+_CHANGEPOINT = []
+
+
+def _changepoint_kernels():
+    if not _CHANGEPOINT:
+        import importlib
+        _CHANGEPOINT.append(importlib.import_module(f"{__name__}._generated._loader_changepoint"))
+    return _CHANGEPOINT[0]
+
+
+class _ChangePoint(BaseEstimator):
+    """What Pelt and Binseg share: the parameters and the signal."""
+
+    def __init__(self, model="l2", min_size=2, jump=5):
+        self.model, self.min_size, self.jump = model, min_size, jump
+
+    def fit(self, signal, y=None):
+        """signal is (n,) or (n, d): n samples in order, d values each."""
+        name = type(self).__name__
+        if self.model != "l2":
+            raise ValueError(f"{name}: the cost is 'l2' (least squares); "
+                             f"{self.model!r} is not there")
+        if int(self.min_size) < 1 or int(self.jump) < 1:
+            raise ValueError(f"{name}: min_size and jump are at least 1")
+        x = np.asarray(signal, dtype=np.float64)
+        if x.ndim == 1:
+            x = x[:, None]
+        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] < 1:
+            raise ValueError(f"{name}: signal is (n,) or (n, d)")
+        if x.shape[0] >= 2 ** 31 - 1:
+            raise ValueError(f"{name}: at most 2^31 - 2 samples")
+        if not np.isfinite(x).all():
+            raise ValueError(f"{name}: the signal contains NaN or infinity")
+        n, d = x.shape
+        # The cost does not see a level, and the tables are running sums:
+        # each column's mean comes off, so that a segment's sum is not a
+        # small difference of two large entries.
+        self._x = np.ascontiguousarray((x - x.mean(axis=0)).T).ravel()
+        self.n_samples_, self.n_features_in_ = n, d
+        return self
+
+    def _admits(self, n_bkps):
+        # scikit-learn's check has no say here; this is the one ruptures
+        # makes before it segments
+        n, ms, jp = self.n_samples_, int(self.min_size), int(self.jump)
+        if n_bkps > n // jp or n_bkps * (-(-ms // jp)) * jp + ms > n:
+            raise ValueError(
+                f"{type(self).__name__}: {n} samples do not hold {n_bkps} "
+                f"change points with min_size={ms} and jump={jp}")
+
+
+class Pelt(_ChangePoint):
+    """The change points that minimise the least-squares cost of the
+    segments plus ``pen`` a change point, exactly (PELT: Killick,
+    Fearnhead and Eckley 2012), with the interface of ``ruptures.Pelt``::
+
+        bkps = Pelt(model="l2", min_size=2, jump=5).fit(signal).predict(pen=10)
+
+    A segment costs the squared distance of its samples from their mean
+    (ruptures' ``"l2"``), holds at least ``min_size`` samples and ends
+    at a multiple of ``jump`` (or at the end of the signal).  predict
+    returns the ends of the segments in order, the last one n, as
+    ruptures does.
+
+    The kernel is ``examples/kernel-only/changepoint.scm``: the search
+    with each cost written as the sums over its segment.  Translated
+    with ``-I y,r`` the sums are differences of two entries of running
+    sums formed once (fit to predict: O(n d) for the tables, then d + 1
+    subtractions a cost), where a cost taken from the samples is as long
+    as its segment.  A start is dropped only from the first end at which
+    a cut there has become possible, so the result is the optimum for
+    any min_size and jump; ruptures drops it at once, which can lose the
+    optimum when a segment may end less than min_size after another.
+
+    Attribute after predict: cost_ (the sum of the segments' costs).
+    """
+
+    def predict(self, pen):
+        check_is_fitted(self, "n_samples_")
+        pen = float(pen)
+        if not np.isfinite(pen):
+            raise ValueError("Pelt: pen is a finite number")
+        self._admits(0)
+        n, d = self.n_samples_, self.n_features_in_
+        f, val = np.zeros(n + 1), np.zeros(n + 1)
+        prev, cand, kill, out = (np.zeros(n + 1, dtype=np.int32) for _ in range(4))
+        c = _changepoint_kernels().cp_pelt(self._x, f, prev, cand, kill, val, out, n, d, pen,
+                                           int(self.min_size), int(self.jump))
+        self.cost_ = float(f[n]) - pen * c
+        return [int(e) for e in out[:c][::-1]]
+
+    def fit_predict(self, signal, pen):
+        return self.fit(signal).predict(pen)
+
+
+class Binseg(_ChangePoint):
+    """Binary segmentation under the least-squares cost, with the
+    interface of ``ruptures.Binseg``::
+
+        bkps = Binseg(model="l2", min_size=2, jump=5).fit(signal).predict(n_bkps=3)
+
+    The signal starts as one segment; each round cuts the segment whose
+    best cut lowers the cost most, at that cut.  A cut is a multiple of
+    ``jump`` after its segment's start and leaves ``min_size`` samples
+    on either side.  predict stops by the first of its arguments that is
+    given: after ``n_bkps`` cuts, when the best cut lowers the cost by
+    ``pen`` or less, or when the cost left is ``epsilon`` or less -- and
+    in any case when no segment can be cut.  It returns the ends of the
+    segments in order, the last one n; the cuts are the ones ruptures
+    makes (the same choice among equal ones).
+
+    The kernel is ``examples/kernel-only/changepoint.scm``; with the
+    sums read off running sums a candidate cut is 3 d subtractions, so a
+    round is as long as the two new segments have candidates, not as
+    long as their samples times their candidates.
+
+    Attributes after predict: cuts_ (the cuts in the order made),
+    gains_ (what each lowered the cost by).
+    """
+
+    def predict(self, n_bkps=None, pen=None, epsilon=None):
+        check_is_fitted(self, "n_samples_")
+        if n_bkps is None and pen is None and epsilon is None:
+            raise ValueError("Binseg: give n_bkps, pen or epsilon")
+        n, d = self.n_samples_, self.n_features_in_
+        most, p, e = n, -np.inf, -np.inf
+        if n_bkps is not None:
+            most = int(n_bkps)
+            if most < 0:
+                raise ValueError("Binseg: n_bkps is not negative")
+        elif pen is not None:
+            p = float(pen)
+        else:
+            e = float(epsilon)
+        if np.isnan(p) or np.isnan(e):
+            raise ValueError("Binseg: pen and epsilon are numbers")
+        self._admits(most if n_bkps is not None else 0)
+        m = min(most, n) + 2
+        sa, sb, sm, out = (np.zeros(m, dtype=np.int32) for _ in range(4))
+        sg, gain = np.zeros(m), np.zeros(m)
+        c = _changepoint_kernels().cp_binseg(self._x, sa, sb, sm, sg, out, gain, n, d, most, p, e,
+                                             int(self.min_size), int(self.jump))
+        self.cuts_ = [int(v) for v in out[:c]]
+        self.gains_ = gain[:c].copy()
+        return sorted(self.cuts_) + [n]
+
+    def fit_predict(self, signal, n_bkps=None, pen=None, epsilon=None):
+        return self.fit(signal).predict(n_bkps=n_bkps, pen=pen, epsilon=epsilon)

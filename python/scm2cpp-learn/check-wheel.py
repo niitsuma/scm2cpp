@@ -8,7 +8,7 @@ import warnings
 
 import numpy as np
 from sklearn.decomposition import PCA
-from sklearn.linear_model import LassoCV, LogisticRegression, QuantileRegressor, lasso_path
+from sklearn.linear_model import LassoCV, LogisticRegression, QuantileRegressor, Ridge, lasso_path
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.svm import SVC
 
@@ -124,6 +124,52 @@ check("KernelSVM", m.KernelSVM().fit(X, yb).decision_function(X[:50]),
 qo = m.FrischNewtonQuantileRegressor(quantile=0.3, alpha=0.01).fit(X + 1.0, y + 3.0)
 qs = QuantileRegressor(quantile=0.3, alpha=0.01).fit(X + 1.0, y + 3.0)
 check("FrischNewtonQuantileRegressor", [qo.intercept_, *qo.coef_], [qs.intercept_, *qs.coef_], 1e-8)
+# the lag moments' ridge is Ridge on the windows of the series: three
+# channels pooled, the window's newest value taken off, 12 lags and 4
+# horizons (the derived branch of the kernel: 584 windows a channel)
+ys = np.cumsum(rl.standard_normal((600, 3)), axis=0) + 10.0
+zs = np.lib.stride_tricks.sliding_window_view(ys, 16, axis=0).transpose(1, 0, 2).reshape(-1, 16)
+zs = zs - zs[:, 11:12]
+lr = m.LagRidge(12, 4, alpha=2.0, center="last").fit(ys)
+check("LagRidge", lr.predict(ys[-12:][None])[0],
+      Ridge(alpha=2.0).fit(zs[:, :12], zs[:, 12:]).predict(ys[-12:].T - ys[-1][:, None]).T + ys[-1], 1e-8)
+# change points: Pelt's segmentation is the one of least cost + pen a
+# change point among all that min_size and jump admit (every one tried
+# by a table over the ends, costs taken from the samples), and Binseg's
+# cuts are the ones made by taking, round after round, the cut of
+# largest gain over all segments (again from the samples)
+rc = np.random.default_rng(5)
+xc = np.repeat(rc.normal(scale=3.0, size=(6, 2)), [17, 9, 31, 12, 22, 14], axis=0) + rc.standard_normal((105, 2)) + 40.0
+
+
+def seg_cost(s, t):
+    return float(((xc[s:t] - xc[s:t].mean(axis=0)) ** 2).sum())
+
+
+ms_c, jp_c, pen_c = 3, 4, 6.0
+ends = [k for k in range(jp_c, 105, jp_c) if k >= ms_c] + [105]
+F, P = {0: 0.0}, {}
+for t in ends:
+    c = [(F[s] + seg_cost(s, t) + pen_c, s) for s in [0] + [e for e in ends if e < t] if t - s >= ms_c and s in F]
+    if c:
+        F[t], P[t] = min(c)
+want, t = [], 105
+while t:
+    want.append(t)
+    t = P[t]
+pe = m.Pelt(min_size=ms_c, jump=jp_c).fit(xc)
+check("Pelt", pe.predict(pen=pen_c), want[::-1], 0)
+check("Pelt cost", [pe.cost_], [F[105] - pen_c * len(want)], 1e-9)
+segs, cuts = [(0, 105)], []
+for _ in range(5):
+    g, a, k, b = max((seg_cost(a, b) - seg_cost(a, k) - seg_cost(k, b), -a, k, b) for a, b in segs
+                     for k in range(a + jp_c * -(-ms_c // jp_c), b - ms_c + 1, jp_c))
+    segs.remove((-a, b))
+    segs += [(-a, k), (k, b)]
+    cuts.append(k)
+bs = m.Binseg(min_size=ms_c, jump=jp_c).fit(xc)
+check("Binseg", bs.predict(n_bkps=5), sorted(cuts) + [105], 0)
+check("Binseg order", bs.cuts_, cuts, 0)
 if bad:
     print("FAILED:", ", ".join(bad))
     sys.exit(1)

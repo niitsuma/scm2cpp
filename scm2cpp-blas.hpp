@@ -126,11 +126,13 @@ inline int lapack_syevr_top(A& a, V& v, E& ev, int m, int k) {
 
 // A v = lam B v as sym-eigen.scm's sym-eigen-gen states it: A and B
 // (m x m) destroyed, V the vectors as columns with V'BV = I, EV the
-// values (increasing).  dsygvd, itype 1, what scipy's eigh(a, b) runs.
-// Returns LAPACK's info.
+// values (increasing).  dsygvd, itype 1, on the lower triangles: what
+// scipy's eigh(a, b) runs (lower=True), so the vectors come out with
+// its signs -- the other triangle gives the same values and vectors of
+// either sign.  Returns LAPACK's info.
 template <class A, class B, class V, class E>
 inline int lapack_sygvd(A& a, B& b, V& v, E& ev, int m) {
-  int info = LAPACKE_dsygvd(LAPACK_ROW_MAJOR, 1, 'V', 'U', m, &a[0], m, &b[0], m, &ev[0]);
+  int info = LAPACKE_dsygvd(LAPACK_ROW_MAJOR, 1, 'V', 'L', m, &a[0], m, &b[0], m, &ev[0]);
   for (std::size_t t = 0; t < (std::size_t)m * m; ++t) v[t] = a[t];
   return info;
 }

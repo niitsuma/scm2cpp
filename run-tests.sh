@@ -77,6 +77,10 @@ probe/capture-const.scm
 probe/array-fold.scm
 probe/matmul.scm
 probe/range-fold.scm
+probe/range-fold-spellings.scm
+probe/let-widen.scm
+probe/row-binding.scm
+probe/row-index.scm
 probe/strings-chars.scm
 probe/case-quasi.scm
 probe/traversals.scm
@@ -254,6 +258,55 @@ if [ -f "$work/range-fold.log" ] && [ -f "$work/range-fold-plain.log" ]; then
         echo "FAIL(range-fold-tables) $rf folds rewritten (expected 6), $rp under --plain" | tee -a "$OUT"; fail=$((fail+1))
     fi
 fi
+# probe/range-fold-spellings.scm: the same folds spelled other ways --
+# rows read in place, the loops in the other order with the add's
+# operands swapped, a program's own macro over for*/sum, a hand-written
+# do over a window, sums of sums (nested do loops each with its own
+# accumulator, and a macro of any rank over nested for/sum at rank 2 and
+# 3) -- are raised to the one sum form and become table reads (seven
+# "range-fold: " lines), none under --plain; DIAGONAL, one counter for two axes, and TRIANGLE, an
+# inner range that depends on the outer counter, stay loops.  Both
+# outputs must be the oracle's.
+run_case probe/range-fold-spellings.scm "-plain" "--plain"
+# The same two under -P omp (compiled without -fopenmp, so the
+# directives are inert): the tables' nested fills must take the table's
+# element type there too -- a double table's rows came out as
+# std::vector<std::int64_t>, which does not convert.
+run_case probe/range-fold.scm "-omp" "-P omp"
+# probe/shared-rows.scm writes into rows that (make-vector n row) made
+# one vector in Scheme and copies in C++: not an oracle case (the outputs
+# differ by design), but the translator must say so.
+cp probe/shared-rows.scm "$work/shared-rows.scm"
+if racket scm2cpp-file.scm -t scm2c.typ "$work/shared-rows.scm" >"$work/shared-rows.log" 2>&1 \
+   && grep -q 'warning: the rows of g come from (make-vector n' "$work/shared-rows.log"; then
+    echo "PASS shared-rows-warning" | tee -a "$OUT"; pass=$((pass+1))
+else
+    echo "FAIL(shared-rows-warning) no warning for rows shared by make-vector" | tee -a "$OUT"; fail=$((fail+1))
+fi
+run_case probe/range-fold-spellings.scm "-omp" "-P omp"
+if [ -f "$work/range-fold-spellings.log" ] && [ -f "$work/range-fold-spellings-plain.log" ]; then
+    rf=$(grep -c '^range-fold: ' "$work/range-fold-spellings.log")
+    rp=$(grep -c '^range-fold: ' "$work/range-fold-spellings-plain.log")
+    if [ "$rf" = 7 ] && [ "$rp" = 0 ]; then
+        echo "PASS range-fold-spellings" | tee -a "$OUT"; pass=$((pass+1))
+    else
+        echo "FAIL(range-fold-spellings) $rf folds rewritten (expected 7), $rp under --plain" | tee -a "$OUT"; fail=$((fail+1))
+    fi
+fi
+# A form the macro expander refuses stops the expansion; the translator
+# must stop with the expander's message, not go on with the part of the
+# program that came before it (an if with one arm, after a for/sum that
+# brings the macro layer in).
+printf '%s\n' '(define (f v n) (for/sum ((e (in-vector v 0 n))) e))' \
+               '(define (g a) (if (> a 0) (display "pos")))' \
+               '(define (main) (display (f (vector 1 2 3) 3)) (newline))' >"$work/one-arm.scm"
+if ! timeout "$TIMEOUT" racket scm2cpp-file.scm -t scm2c.typ "$work/one-arm.scm" >"$work/one-arm.log" 2>&1 \
+   && grep -q 'macro expansion failed: .*if: missing an "else" expression' "$work/one-arm.log" \
+   && [ ! -f "$work/one-arm.hpp" ]; then
+    echo "PASS expansion-error" | tee -a "$OUT"; pass=$((pass+1))
+else
+    echo "FAIL(expansion-error)   a refused form did not stop the translation" | tee -a "$OUT"; fail=$((fail+1))
+fi
 # The derivation (--derive): the derive-* probes include the plain
 # residual-form kernels (lasso, elastic net, multi-task), whose bodies
 # declare their array shapes.  Translated as is and translated with
@@ -378,6 +431,12 @@ fi
 # probe/dtw.scm (dynamic time warping: the cost matrix whole and packed
 # over a window, the warp path, the window of the multi-grid solver;
 # each line is what the dtw of the darts library gives) is plain.
+# probe/changepoint.scm (change points under the least-squares cost:
+# the segmentation of least penalised cost and binary segmentation, the
+# cost written as sums over the segment) is plain and "tables": -I y,r
+# must turn the five sums into reads of running-sum tables formed
+# before the searches ("range-fold: " five times, none without -I: the
+# searches' loops do not count their trips), and print the same.
 mkdir -p "$work/dl/examples/kernel-only" "$work/dl/probe"
 cp examples/kernel-only/lasso-kernel.scm examples/kernel-only/enet-kernel.scm \
    examples/kernel-only/mt-kernel.scm examples/kernel-only/soft-threshold.scm \
@@ -401,6 +460,7 @@ cp examples/kernel-only/lasso-kernel.scm examples/kernel-only/enet-kernel.scm \
    examples/kernel-only/truncated-svd.scm examples/kernel-only/pls.scm \
    examples/kernel-only/fa.scm examples/kernel-only/linreg.scm examples/kernel-only/sparse.scm \
    examples/kernel-only/quantile.scm examples/kernel-only/dtw.scm \
+   examples/kernel-only/lag-gram.scm examples/kernel-only/changepoint.scm \
    "$work/dl/examples/kernel-only/"
 DERIVE_MODES="plain derive"; BLAS_LIBS=
 if echo '#include <cblas.h>' | g++ -x c++ -E - >/dev/null 2>&1; then
@@ -436,8 +496,10 @@ fi
 # probe/derive-tfs-moments.scm has no sweep: its moving averages are
 # for/sum windows, and --derive must read them off prefix sums, lower
 # the Gram to lag tables and guard the body by the two cost polynomials
-# (both branches run: plain and derive only).
-for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt mt-col mt3 mt-mixed invariant svm svm-wide svm-dual svm-liblinear svm-smo logistic-l1 svr-liblinear svr-smo nmf-half dbscan graphical-lasso kmeans ransac sgd omp lars lbfgs gmm fastica pca ard svm-l1 theilsen select svd ridge-gcv kernel-pca lda truncated-svd pls fa linreg quantile sparse dtw omp-template matmul auto tfs-moments; do
+# (both branches run: plain and derive only).  probe/derive-lag-gram.scm
+# is the same for a Gram written as sums of slice products from the
+# start, with no design array: two prefix tables, then the lag table.
+for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt mt-col mt3 mt-mixed invariant svm svm-wide svm-dual svm-liblinear svm-smo logistic-l1 svr-liblinear svr-smo nmf-half dbscan graphical-lasso kmeans ransac sgd omp lars lbfgs gmm fastica pca ard svm-l1 theilsen select svd ridge-gcv kernel-pca lda truncated-svd pls fa linreg quantile sparse dtw changepoint omp-template matmul auto tfs-moments lag-gram; do
     if [ $dk = matmul ]; then
         # already a plain case above; only the lowering rounds here
         dbase=matmul; modes=$(echo "$DERIVE_MODES" | tr ' ' '\n' | grep -E '^(blas|cublas)$' | tr '\n' ' ')
@@ -455,6 +517,9 @@ for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt m
     elif [ $dk = omp-template ]; then
         # a directive inside a function template (probe/omp-template.scm)
         dbase=$dk; modes="plain $OMP_MODE"
+    elif [ $dk = changepoint ]; then
+        # the sums as loops, and as table reads under -I
+        dbase=$dk; modes="plain tables"
     elif [ $dk = cuda-loops ]; then
         # the kernels alone: plain, and --cuda where a device is
         dbase=$dk; modes="plain $CUDA_MODE"
@@ -471,7 +536,7 @@ for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt m
     else
         dbase=derive-$dk; modes=$DERIVE_MODES
         # no sweep: prefix sums and lag tables under a run-time cost guard
-        case $dk in tfs-moments) modes="plain derive";; esac
+        case $dk in tfs-moments|lag-gram) modes="plain derive";; esac
     fi
     cp "probe/$dbase.scm" "$work/dl/probe/"
     if ! timeout "$TIMEOUT" racket test-oracle.rkt run "probe/$dbase.scm" \
@@ -489,19 +554,22 @@ for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt m
             cublas) dflag=--cublas; dlibs=$CUBLAS_LIBS; dinc=$CUBLAS_INC;;
             cuda) dflag=--cuda; dlibs=-lcublas; dinc=;;
             omp) dflag="-P omp"; dlibs=; dinc=-fopenmp;;
+            tables) dflag="-I y,r"; dlibs=; dinc=;;
         esac
-        nodrv=0; case $dk in cuda-loops|matmul|auto|graphical-lasso|kmeans|omp|lbfgs|gmm|fastica|pca|ard|select|svd|ridge-gcv|kernel-pca|lda|truncated-svd|pls|fa|linreg|quantile|omp-template) nodrv=1;; esac
+        nodrv=0; case $dk in cuda-loops|matmul|auto|graphical-lasso|kmeans|omp|lbfgs|gmm|fastica|pca|ard|select|svd|ridge-gcv|kernel-pca|lda|truncated-svd|pls|fa|linreg|quantile|omp-template|changepoint) nodrv=1;; esac
         [ $nodrv = 1 ] || [ $mode = plain ] || [ $mode = derive ] || [ $mode = omp ] || dflag="--derive $dflag"
         dlog=$work/dl/$dbase.$mode.log; why=
         want="^derive: ${dk%-wide}: .*differencing.*guard"
         case $dk in invariant) want='^derive: subsets: invariant$';; ard) want='^derive: ard: invariant$';;
-                    tfs-moments) want='^derive: tfs-moments: raise prefix lower .*cost-guard$';; esac
+                    tfs-moments) want='^derive: tfs-moments: raise prefix lower .*cost-guard$';;
+                    lag-gram) want='^derive: lag-gram: prefix prefix lower cost-guard$';; esac
         if SCM2CPP_OMP_MIN=1 timeout "$TIMEOUT" racket scm2cpp-file.scm -t scm2c.typ $dflag \
                "$work/dl/probe/$dbase.scm" >"$dlog" 2>&1 \
            && { { [ $nodrv = 1 ] && [ $mode != derive ]; } || [ $mode = plain ] || [ $mode = omp ] || [ $dk = svm-liblinear ] || grep -q "$want" "$dlog"; } \
            && { [ $dk != svm-liblinear ] || ! grep -q "^derive: " "$dlog"; } \
            && { [ $dk != invariant ] || { ! grep -q "^derive: drift" "$dlog" && { [ $mode = plain ] || grep -q '^derive: memo-rounds: memo$' "$dlog"; }; }; } \
-           && { [ $mode = plain ] || [ $mode = derive ] || [ $mode = cuda ] || [ $mode = omp ] || grep -q "scm2cpp::blas_syrk\|scm2cpp::blas_gem\|scm2cpp::lapack_" "$work/dl/probe/$dbase.hpp"; } \
+           && { [ $dk != changepoint ] || { why="the sums are not table reads under -I alone"; [ "$(grep -c '^range-fold: ' "$dlog")" = "$([ $mode = tables ] && echo 5 || echo 0)" ] && why=; }; } \
+           && { [ $mode = plain ] || [ $mode = derive ] || [ $mode = cuda ] || [ $mode = omp ] || [ $mode = tables ] || grep -q "scm2cpp::blas_syrk\|scm2cpp::blas_gem\|scm2cpp::lapack_" "$work/dl/probe/$dbase.hpp"; } \
            && { [ $mode != plain ] || { dmin=0; ! grep -q '^#define SCM2CPP_MINIMAL' "$work/dl/probe/$dbase.hpp" || dmin=1; }; } \
            && { [ $mode != omp ] || { why="an omp directive without the runtime's team"; grep -q "#pragma omp parallel for num_threads(scm2cpp::omp_team())" "$work/dl/probe/$dbase.hpp" && ! grep "#pragma omp parallel for" "$work/dl/probe/$dbase.hpp" | grep -qv "num_threads(scm2cpp::omp_team())" && why=; }; } \
            && { [ $mode != omp ] || [ $dmin != 1 ] || { why="-P omp lost the minimal runtime"; grep -q '^#define SCM2CPP_MINIMAL' "$work/dl/probe/$dbase.hpp" && why=; }; } \

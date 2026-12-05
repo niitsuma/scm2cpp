@@ -224,7 +224,13 @@
     (let* ([a-name (car rebuild)]
            [others (filter (lambda (d) (not (eq? (car d) a-name))) ds)]
            [norm (inline-normalize elem others)])
-      (and norm (not (equal? norm elem))
+      ;; A rank-two fill is lowered whether or not inlining changed
+      ;; its element: one written as sums of slice products from the
+      ;; start (lag-gram.scm, no design array at all) is as much a lag
+      ;; table as one that reads a design.  The speculative site (a
+      ;; vector fill) keeps the old test, which is what stops it from
+      ;; lowering its own result again.
+      (and norm (or (not speculative?) (not (equal? norm elem)))
            (let ([low (lag-lower norm base-exts coord-exts)])
              (and low
                   (let* ([fill ((cdr rebuild) (caddr low))]

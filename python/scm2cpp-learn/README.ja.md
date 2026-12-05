@@ -105,7 +105,7 @@ print("GPU:", cuda_available())
 
 0.14.0 から、`fit(X, y)`(または `fit(X)`)を持つ推定器はすべて scikit-learn の
 `BaseEstimator` と対応する mixin を継承します。`clone`、`get_params` / `set_params`、
-`GridSearchCV`、`Pipeline`、`cross_val_score` がそのまま使え、44 本すべてが
+`GridSearchCV`、`Pipeline`、`cross_val_score` がそのまま使え、55 本すべてが
 `sklearn.utils.estimator_checks.check_estimator` を通ります(`check-sklearn.py` で
 走らせます。想定内の失敗は 1 件で、`LBFGSLogisticRegressionCV` の
 `n_iter_` が、温かい出発点で既に収束している C について 0 になることで、scikit-learn 自身の
@@ -182,6 +182,9 @@ X そのものを要るので約 55% です。`GramLogisticRegression` はアル
 | `GramRidge` | Ridge、切片付きの fit(X, y)、目的変数は 1 本でも複数でも、X は密でも疎でも | `gram.scm`(Cholesky、dposv) | loops / BLAS | Ridge |
 | `GramLinearRegression` | LinearRegression、X は密でも疎でも、sample_weight | `linreg.scm`(Cholesky、dposv、dpocon) | loops / BLAS | なし |
 | `FrischNewtonQuantileRegressor` | QuantileRegressor、L1 罰則と sample_weight も、X は密 | `quantile.scm`(Frisch-Newton 内点法、dsyrk、dposv) | loops / BLAS | なし |
+| `LagRidge` | 系列の窓の上の Ridge(n_lags 個からその先の horizon 個)、fit(series)、窓は作らない | `lag-gram.scm`(`--derive`: 累積和とラグ表)、`gram.scm` | CPU | なし |
+| `Pelt` | (なし。ruptures の `Pelt`、最小二乗コスト)、fit(signal) のあと predict(pen)、min_size と jump によらず最適 | `changepoint.scm`(`-I`: 累積和) | CPU | - |
+| `Binseg` | (なし。ruptures の `Binseg`、最小二乗コスト)、fit(signal) のあと predict(n_bkps / pen / epsilon) | `changepoint.scm`(`-I`: 累積和) | CPU | - |
 | `GramRidgeCV` | RidgeCV(cv=None)、固有分解 1 回から全 alpha の 1 個抜き誤差 | `ridge-gcv.scm` | loops / BLAS | なし |
 | `GramMultiTaskLasso` | MultiTaskLasso、切片付きの fit(X, Y) | `lasso-cov.scm` | CPU | なし |
 | `GramMultiTaskElasticNet` | MultiTaskElasticNet、切片付きの fit(X, Y) | `lasso-cov.scm` | CPU | なし |
@@ -801,6 +804,140 @@ scikit-learn の既定のソルバとの比較:
 scikit-learn の時間はコア数でほとんど変わりません(20,000 x 100、分位 0.5 で 225 秒と 28 秒)。
 20 コアの比はパッケージの dsyrk がスレッドで走る分です。どの行でも目的関数値は相対 4e-16、
 係数は 5e-14 まで一致します。
+
+## ラグからの予測: `LagRidge`、`lag_moments`
+
+系列をその過去から線形に予測するのは、窓の上のリッジ回帰です。設計行列の行 i は
+`y[i:i+L]`、目的はその先の H 個 `y[i+L:i+L+H]`。行列として作る
+(`sliding_window_view`)と、T 行について X'X と X'Y に O(T L (L + H))
+かかり、行列そのものが T x L になります。しかしどちらの要素も、t の区間に
+わたる積 `y[t] * y[t+d]` の和であり、同じラグ d の区間は始点が違うだけです。
+つまりそのラグの累積和の 2 点の差です。
+
+`examples/kernel-only/lag-gram.scm` は積率を定義どおり
+(`g[j][k] = sum_i a[j+i] * b[k+i]`、3 つのループ)に書き、`--derive` が
+それをこの形にします。2 つの列和は累積和の表、Gram はラグごとに 1 本の累積和、
+O((n + wj)(wj + wk)) で窓はどこにも作りません。窓が少なくて表のほうが高く
+つく場合は、実行時のコスト比較が元のループを選びます。
+`lag_moments(a, wj, wk, b=None, n=None)` がその関数、`LagRidge` が
+その上のリッジです。
+
+```python
+import numpy as np
+from scm2cpp_learn import LagRidge
+
+y = np.cumsum(np.random.default_rng(0).standard_normal(20000))
+model = LagRidge(n_lags=336, horizon=96, alpha=1.0).fit(y)
+model.forecast()             # y の終わりの先の 96 個
+model.predict(windows)       # (m, 336) -> (m, 96)
+model.coef_                  # (96, 336): ホライズン x ラグ
+```
+
+フィットは窓の上の scikit-learn の `Ridge(alpha)` と同じもの(同じ目的関数、
+切片には罰則なし、ホライズンごとに 1 つの目的)で、丸め誤差まで一致します。
+(T, C) の系列は C チャネルです。`channels="pooled"` は全チャネルの窓に 1 つの
+モデルを当て(あるチャネルを別のチャネルに回帰することはしません)、
+`"separate"` はチャネルごとに 1 つ。`center="last"` は窓の最新の値を窓と目的
+から引いて回帰し、予測に戻します。`center="mean"` は窓の平均で同じことを
+します。どちらも窓について線形なので積率の上で行い、`coef_` / `intercept_`
+は元のままの窓からの写像の係数です。
+
+窓の行列の上の `Ridge(alpha=1)`(行列を作る時間を含む)と、同じ行列の上の
+このパッケージの `GramRidge` との比較です(`bench/lag-ridge-compare.py`。
+ETT の 1 時間値と 15 分値の長さの合成系列。両側 1 スレッド、他の仕事で
+混んでいる機械)。
+
+| 系列 x チャネル | ラグ | ホライズン | 窓 | Ridge | GramRidge | LagRidge | 比 | 差 |
+|---|---|---|---|---|---|---|---|---|
+| 17,420 x 1 | 96 | 96 | 17,229 | 0.0355 秒 | 0.0251 秒 | 0.0055 秒 | 6 倍 | 5e-14 |
+| 17,420 x 1 | 336 | 96 | 16,989 | 0.116 秒 | 0.105 秒 | 0.0157 秒 | 7 倍 | 1e-13 |
+| 17,420 x 1 | 720 | 720 | 15,981 | 0.525 秒 | 0.426 秒 | 0.0681 秒 | 8 倍 | 2e-13 |
+| 17,420 x 7 | 336 | 96 | 118,923 | 0.931 秒 | 0.875 秒 | 0.0982 秒 | 9 倍 | 1e-12 |
+| 69,680 x 1 | 96 | 96 | 69,489 | 0.133 秒 | 0.108 秒 | 0.0201 秒 | 7 倍 | 4e-13 |
+| 69,680 x 1 | 336 | 96 | 69,249 | 0.46 秒 | 0.429 秒 | 0.0544 秒 | 8 倍 | 8e-13 |
+| 69,680 x 1 | 720 | 96 | 68,865 | 1.18 秒 | 1.21 秒 | 0.117 秒 | 10 倍 | 1e-12 |
+| 69,680 x 1 | 720 | 720 | 68,241 | 3.14 秒 | 1.99 秒 | 0.178 秒 | 18 倍 | 1e-12 |
+
+差は、系列の最後の 200 窓での 2 つのモデルの予測の差の最大を、予測値の最大で
+割ったものです。同じ機械で BLAS を 4 スレッドにしても `Ridge` は速くなりません
+でした(0.05〜3.0 秒)。カーネルはどちらでも 1 スレッドです。積率は系列全体の
+累積和の差なので、`LagRidge` は先に系列の平均を引きます(切片に戻します)。
+`fit_intercept=False` で中心化もしない場合は、窓の X'X と同じく与えられた
+系列そのままの和になります。
+
+## 変化点: `Pelt`、`Binseg`
+
+系列の水準が変わる位置を探します。区間のコストは標本とその平均との距離の二乗和
+([ruptures](https://github.com/deepcharles/ruptures) ライブラリの `"l2"` コスト)で、
+2 つのクラスはそのコストの上の ruptures の `Pelt` と `Binseg` です。インターフェースも
+ruptures と同じです。
+
+```python
+import numpy as np
+from scm2cpp_learn import Pelt, Binseg
+
+rng = np.random.default_rng(0)
+signal = np.repeat([0.0, 4.0, 1.0, 5.0], 500) + rng.standard_normal(2000)
+Pelt(min_size=2, jump=5).fit(signal).predict(pen=20)       # [500, 1000, 1500, 2000]
+b = Binseg(min_size=2, jump=5).fit(signal)
+b.predict(n_bkps=3)                                        # [500, 1000, 1500, 2000]
+b.cuts_                                                    # [500, 1500, 1000]: 切った順
+```
+
+`Pelt` は「コスト + 変化点ごとの `pen`」が最小の分割を返します(PELT、Killick・
+Fearnhead・Eckley 2012。区間の終点についての動的計画法から、もう勝てない始点を
+除いたもの)。`Binseg` は 1 区間から始めて、各回、コストを最も下げる切れ目を入れます。
+`n_bkps` 個切る、利得が `pen` 以下になる、残りのコストが `epsilon` 以下になる、の
+どれかで止まります。どちらも ruptures と同じく区間の終点を順に返し、最後は n です。
+(n, d) の信号は 1 標本が d 個の値。区間は `min_size` 標本以上、切れ目は `jump` の
+倍数の位置です。ruptures が拒むパラメータ(`BadSegmentationParameters`)は
+`ValueError` になります。
+
+`examples/kernel-only/changepoint.scm` は 2 つの探索を、コストを定義どおり(区間に
+わたる和をループとして)書いたものです。`-I y,r` を付けて翻訳すると、和はどれも探索の
+前に 1 回作る累積和の 2 点の差になり、コスト 1 つが区間の長さによらず d + 1 回の
+引き算です。ruptures の `Pelt` と `Binseg` はコストのたびに区間の標本をなめます
+(numpy の `var`、候補ごとに 1 回)。線形カーネルの `KernelCPD` は同じコストを累積和の
+上で C で計算するもので、`jump` は 1 に固定です。
+
+ruptures 1.1.9 との比較です(`bench/changepoint-compare.py`。雑音を載せた区分的に
+一定の信号、罰則 3 d log n。1 スレッド、他の仕事で混んでいる機械)。罰則付きコスト
+最小の分割で、ruptures の `Pelt` と `Pelt` は `min_size=2, jump=5`、`KernelCPD` と
+`Pelt` は `min_size=2, jump=1`。
+
+| 標本 x 値 | 変化点 | ruptures.Pelt | Pelt | 比 | 変化点 | KernelCPD | Pelt、jump 1 | 比 | 変化点 |
+|---|---|---|---|---|---|---|---|---|---|
+| 2,000 x 1 | 10 | 0.264 秒 | 0.000164 秒 | 1611 倍 | 同じ | 0.00582 秒 | 0.00194 秒 | 3.0 倍 | 同じ |
+| 5,000 x 1 | 25 | 0.909 秒 | 0.000374 秒 | 2429 倍 | 同じ | 0.0194 秒 | 0.00628 秒 | 3.1 倍 | 同じ |
+| 5,000 x 3 | 25 | 1.19 秒 | 0.00068 秒 | 1748 倍 | 同じ | 0.018 秒 | 0.00696 秒 | 2.6 倍 | 同じ |
+| 20,000 x 1 | 100 | 8.06 秒 | 0.00275 秒 | 2937 倍 | 同じ | 0.153 秒 | 0.0513 秒 | 3.0 倍 | 同じ |
+| 20,000 x 1 | 5 | 55.4 秒 | 0.0177 秒 | 3124 倍 | 同じ | 1.16 秒 | 0.394 秒 | 2.9 倍 | 同じ |
+| 20,000 x 3 | 100 | 8.06 秒 | 0.00396 秒 | 2037 倍 | 同じ | 0.145 秒 | 0.0615 秒 | 2.4 倍 | 同じ |
+| 100,000 x 1 | 500 | - | 0.0133 秒 | - | - | 0.728 秒 | 0.231 秒 | 3.1 倍 | 同じ |
+| 100,000 x 3 | 500 | - | 0.0263 秒 | - | - | 0.762 秒 | 0.339 秒 | 2.2 倍 | 同じ |
+| 100,000 x 1 | 5 | - | 0.397 秒 | - | - | 29.2 秒 | 10.2 秒 | 2.9 倍 | 同じ |
+
+真の変化点の数までの二分分割、`min_size=2, jump=5`。
+
+| 標本 x 値 | 切れ目 | ruptures.Binseg | Binseg | 比 | 切れ目 |
+|---|---|---|---|---|---|
+| 2,000 x 1 | 10 | 0.0953 秒 | 0.000188 秒 | 508 倍 | 同じ |
+| 5,000 x 1 | 25 | 0.417 秒 | 0.000238 秒 | 1751 倍 | 同じ |
+| 5,000 x 3 | 25 | 0.763 秒 | 0.000473 秒 | 1614 倍 | 同じ |
+| 20,000 x 1 | 100 | 2.7 秒 | 0.000894 秒 | 3016 倍 | 同じ |
+| 20,000 x 1 | 5 | 1.02 秒 | 0.000516 秒 | 1975 倍 | 同じ |
+| 20,000 x 3 | 100 | 16 秒 | 0.00183 秒 | 8752 倍 | 同じ |
+| 100,000 x 1 | 500 | 40.9 秒 | 0.00587 秒 | 6980 倍 | 同じ |
+| 100,000 x 3 | 500 | 254 秒 | 0.0142 秒 | 17907 倍 | 同じ |
+| 100,000 x 1 | 5 | 11.2 秒 | 0.00185 秒 | 6037 倍 | 同じ |
+
+「変化点」「切れ目」の列は、両者が同じ変化点を返したかどうかです。`Pelt` は始点を
+「そこで切ることが可能になった最初の終点」からしか外さないので、`min_size` と
+`jump` が何であっても最適です(乱数の信号 1,475 通りで枝刈りなしの動的計画法と一致)。
+ruptures の `Pelt` はすぐに外すので、同じ種類の信号 1,471 通りのうち 17 通りで
+目的関数値の高い分割を返しました(最大 1.5%)。`Binseg` の切れ目は ruptures と同じです
+(利得が等しい場合を含め 1,373 通りすべて)。累積和は信号全体にわたるので、`fit` は
+先に列ごとの平均を引きます(コストは水準によりません)。
 
 ## 疎な X
 

@@ -78,9 +78,9 @@
    [("-P" "--parallel") mode ; omp / gpu / acc / thrust
                           "Emit parallel code: omp, gpu, acc or thrust"
                           (putenv "SCM2CPP_PARALLEL" mode)]
-   [("-I" "--integral-image") names ; "auto", or space-separated NAME/NAME:RANK tokens
+   [("-I" "--integral-image") names ; "auto", or NAME/NAME:RANK tokens, spaces or commas between
                           "Rewrite box-sum nests over the named arrays (or: auto)"
-                          (putenv "SCM2CPP_INTEG" names)]
+                          (putenv "SCM2CPP_INTEG" (string-replace names "," " "))]
    [("--derive")          "Derive the covariance form of a coordinate descent from its with-arrays shapes"
                           (putenv "SCM2CPP_DERIVE" "1")]
    [("--cost") obj        ; what the derivation drivers optimise for

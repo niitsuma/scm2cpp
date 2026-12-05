@@ -34,6 +34,7 @@ Scm2Cpp は Scheme の部分集合を、人が読んで編集できる C++ へ�
 | LinearRegression、500,000 x 100 | `GramLinearRegression` | 19 倍 | 正規方程式を Cholesky で、条件数の推定で守る | [Gram 行列からの LinearRegression](docs/benchmarks.ja.md#gram-行列からの-linearregression) |
 | QuantileRegressor、20,000 x 100 | `FrischNewtonQuantileRegressor` | 515 倍(highs-ipm 比 62 倍) | 内点法(反復ごとに重み付き Gram と Cholesky)、最後に頂点へ移す | [内点法の QuantileRegressor](docs/benchmarks.ja.md#内点法の-quantileregressor) |
 | TruncatedSVD、疎な 200,000 x 200、5% が非零 | `GramTruncatedSVD` | 8.1 倍(arpack 比 15 倍) | X'X を各行の外積から(`csr-gram`) | [疎な X を Gram 行列で](docs/benchmarks.ja.md#疎な-x-を-gram-行列で) |
+| 系列のラグ窓の上の Ridge、69,680 点、ラグ 720、ホライズン 720 | `LagRidge` | 18 倍(表全体では 6〜18 倍) | 窓の X'X と X'Y をラグごとに 1 本の累積和から(`--derive`)、窓の行列は作らない | [系列のラグの上の Ridge](docs/benchmarks.ja.md#系列のラグの上の-ridge) |
 | GraphicalLasso、p = 50 | `CDGraphicalLasso` | 45 倍 | `--blas` | [GraphicalLasso、KMeans、RANSAC](docs/benchmarks.ja.md#graphicallassokmeansransac-と-sklearn-の比較) |
 | HuberRegressor / LogisticRegression / PoissonRegressor、200,000 x 100 | `LBFGSHuberRegressor` / `LBFGSLogisticRegression` / `LBFGSPoissonRegressor` | 22 倍 / 15 倍 / 10 倍 | L-BFGS-B、`--cuda` | [翻訳器が出す GPU カーネル](docs/benchmarks.ja.md#翻訳器が出す-gpu-カーネル--cuda) |
 | LassoLarsIC、200,000 x 100 | `GramLassoLarsIC` | 20 倍 | 規準を Gram から | [Perceptron、passive-aggressive、ARD、LassoLarsIC](docs/benchmarks.ja.md#perceptronpassive-aggressiveardlassolarsicl1-の線形-svm) |
@@ -66,7 +67,7 @@ n_features_to_select=20)` に対して `GramRFE(1.0, n_features_to_select=20)`�
 
 **scikit-learn との互換性。** 0.14.0 から推定器は scikit-learn の `BaseEstimator` と
 mixin を継承します(scikit-learn 自体は任意の依存のまま)。`clone`、`GridSearchCV`、
-`Pipeline`、`cross_val_score` がそのまま使え、`fit(X, y)` を持つ 44 本すべてが
+`Pipeline`、`cross_val_score` がそのまま使え、`fit(X, y)`(または `fit(X)`)を持つ 55 本すべてが
 `check_estimator` を通ります。データをコンストラクタで受け取るクラスには、それぞれ
 `fit(X, y)` 形が並んでいます(`CovLasso` には `GramLasso`、`DerivedLasso` には
 `DesignLasso` など)。代償は入力の検査で、1 呼び出しあたり約 10 us から
@@ -79,6 +80,14 @@ X を 1 回なめる分までです。測定はパッケージの README の
 23〜334 倍速く、係数は同じ)。`examples/kernel-only/dtw.scm` を darts の動的時間伸縮の下に
 入れると、同じコスト行列を 57〜648 倍速く埋めます。
 [darts の中で](docs/benchmarks.ja.md#darts-の中で-動的時間伸縮と分位点の線形モデル)にあります。
+
+**変化点。** `Pelt` と `Binseg` は、[ruptures](https://github.com/deepcharles/ruptures)
+ライブラリの 2 つの探索を、その最小二乗コストで、区間のコストを定義どおりの和として書いたものです
+(`examples/kernel-only/changepoint.scm`)。`-I` がその和を累積和の差に変えます。20,000 標本・
+変化点 100 個で、ruptures と同じ変化点を、コストを毎回 Python で標本から取る ruptures の `Pelt` と
+`Binseg` より 2937 倍と 3016 倍速く返し、同じコストをコンパイルされたコードで計算する ruptures の
+`KernelCPD` に対しても `Pelt` は 3.0 倍速い。[系列の変化点](docs/benchmarks.ja.md#系列の変化点)に
+あります。
 
 ### インストール(Python パッケージ)
 

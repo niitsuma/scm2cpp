@@ -4607,3 +4607,423 @@ R7RS の構文と手続きのうち、書き換えかランタイムの関数で
   `scm2cpp-lasso` も 0.23.1(`scm2cpp-learn>=0.23.1`)。
 - 検査:パッケージを入れ直して `check-wheel.py`(`SCM2CPP_EXPECT_BLAS=1`)と
   `check-sklearn.py`、gcc 16 でも同じビルドと `check-wheel.py`、`run-tests.sh` は PASS=251。
+
+### 178. ラグ窓の積率を累積和から:`lag-gram.scm`、`lag_moments`、`LagRidge`
+
+- 系列を自分の過去から線形に予測する回帰(行 i が `y[i:i+L]`、目的がその先の H 個)では、
+  X'X と X'Y の要素はどれも「t の区間にわたる積 `y[t] * y[t+d]` の和」で、同じラグ d の
+  区間は始点が違うだけである。窓の行列を作らずに、ラグごとの累積和 1 本から全部が出る。
+  これを定義どおりに書いたカーネルから `--derive` で導出し、パッケージに入れた。
+- `examples/kernel-only/lag-gram.scm`(新規、推定器ではない):
+  `(lag-gram a b g sa sb n wj wk)`。`g[j][k] = sum_{i<n} a[j+i] b[k+i]`、
+  `sa[j] = sum a[j+i]`、`sb[k] = sum b[k+i]` を `array-sum` と `slice` の 3 つの
+  ループで書いたもの。配列の長さは a が n+wj-1、b が n+wk-1。
+  - `--derive` のログは `prefix prefix lower cost-guard`:列和 2 本は累積和の表の差、
+    Gram はラグごとの累積和 1 本(`rewrite-lagsum.scm` のラグ表)。O(n wj wk) が
+    O((n + wj)(wj + wk)) になる。窓が少なくて表のほうが高い場合は、実行時のコスト比較が
+    元のループを選ぶ。
+  - b = a のとき表はビット単位で対称(g[j][k] と g[k][j] は同じ累積和の同じ 2 点の差)。
+- 翻訳器の変更 1(`rewrite-driver.scm` の `try-lower`):階数 2 の充填は、インライン展開で
+  要素が変わらなくてもラグ表に下げる。これまでは「設計行列を読む充填を展開したら
+  スライス積の和になった」場合だけを下げていたので、最初からスライス積の和で書いた
+  充填(設計行列がない)は下がらなかった。投機的な箇所(ベクトルの充填)は従来の判定の
+  まま(自分の結果をもう一度下げないための判定)。
+  - 既存の出力への影響:`probe/derive-*.scm`、`probe/range*.scm`、`probe/for-sum*.scm`、
+    `examples/kernel-only/*.scm` の 76 本を、変更前と変更後の翻訳器で `--derive` 翻訳して
+    比べた。ログの `derive:` 行は全部同じ、出力の違いは 4 本(glm、huber、lbfgs、
+    logistic-lbfgs)のテンプレート型変数の番号だけ(もともと実行ごとに変わる)。
+- 翻訳器の変更 2(`scheme-macro-parser.rkt`、不具合の修正):マクロ展開用の小さな
+  プログラムを固定名 `/tmp/code-expanded.scm` に書いて走らせていたので、同じ機械で
+  2 つの翻訳が同時に走ると相手のプログラムを読むことがあった。`--derive` では生存解析が
+  別のソースを見ることになり、出力の充填が消えた C++ が出た(エラーにはならない)。
+  `make-temporary-file` でその実行だけのファイルにし、読み終えたら消す。上の 76 本の
+  比較を 2 系統同時に回して見つけた。スイートは 1 本ずつ翻訳するので当たっていなかった。
+- `probe/derive-lag-gram.scm`(新規)と `run-tests.sh`:plain と `--derive` の 2 モード
+  (BLAS に下げる積はない)。`(run 30 4 6)` が導出側、`(run 2 2 1)` が元のループ側を通る。
+  ログの期待は `^derive: lag-gram: prefix prefix lower cost-guard$`。スイートは
+  251 → 253 件(CUDA なし 231、cblas.h もなし 196、OpenMP なしはさらに 19 少ない)。
+- パッケージ(`python/scm2cpp-learn`):
+  - `regenerate.sh` に `lag-gram.scm` を `--derive -M` で翻訳する段を足した。生成物は
+    `_generated/lagops.hpp`、`lagops.cpp`、`lagops_capi.cpp`、`_loader_lagops.py`。
+    `setup.py` に拡張 `_lagops`(分類器と同じフラグ、OpenMP なし)、`_libfind.py` に
+    `load_lagops_lib()`。
+  - `lag_moments(a, wj, wk, b=None, n=None)`:`(G, sa, sb)` を返す。
+  - `LagRidge(n_lags, horizon=1, *, alpha=1.0, fit_intercept=True, channels="pooled",
+    center=None)`:`fit(series)`、`predict(windows)`、`forecast(series=None)`。
+    窓の上の scikit-learn の `Ridge(alpha)` と同じ目的関数(切片に罰則なし、ホライズン
+    ごとに 1 つの目的)。(T, C) の系列は `"pooled"`(全チャネルの窓に 1 モデル)か
+    `"separate"`(チャネルごと)。`center="last"` / `"mean"` は窓の最新値 / 平均を窓と
+    目的から引く。どちらも窓について線形なので積率の上で階数 1 の更新 2 回で済ませ、
+    `coef_` / `intercept_` は元の窓からの写像の係数にして返す。累積和の差の桁落ちを
+    避けるため、先に系列の平均を引く(切片に戻す。`fit_intercept=False` で中心化なしの
+    ときは引かない)。
+  - 予測器であって `fit(X, y)` の推定器ではないので `check-sklearn.py` には入れない。
+    `check-wheel.py` に 1 件足した(3 チャネル、600 点、ラグ 12、ホライズン 4、
+    `center="last"`、`Ridge` と 1e-8 以内。実測 2.9e-13)。
+  - `regenerate.sh` 全体を回した。既存の生成物 10 本の差は一時変数と型変数の番号だけ
+    だったので元のまま、取り込んだのは `lagops` の 4 本だけ。
+  - 版番号は 0.23.1 のまま(次の版に入る)。
+- 検査と計測:
+  - scikit-learn の `Ridge` を明示的な窓の行列に当てたものと、pooled / separate、切片の
+    有無、中心化 3 種、alpha 0(最小ノルム解)を含む 96 通りで比べ、1e-13 以内
+    (切片なし・中心化なしで水準 1000 の系列は 1e-10、正規方程式の条件数の分)。
+  - `bench/lag-ridge-compare.py`(新規):ETT の 1 時間値(17,420 点)と 15 分値
+    (69,680 点)の長さの合成系列。両側 1 スレッド、負荷平均は約 8。窓の行列の上の
+    `Ridge`(行列を作る時間を含む)に対して 6〜18 倍(69,680 点、ラグ 720、ホライズン
+    720 で 3.14 秒 → 0.178 秒)、予測の差は 5e-14〜1e-12。同じ行列の上の `GramRidge` は
+    `Ridge` とほぼ同じ時間(どちらも T x L の行列から積率を作る)。4 スレッドにしても
+    混んだ機械では `Ridge` は速くならなかった(0.05〜3.0 秒)。
+- 文書:パッケージの `README.md`・`.ja.md`(節と一覧表の行)、`docs/benchmarks.md`・
+  `.ja.md`(「系列のラグの上の Ridge」)、`README.md`・`.ja.md`・`.zh.md`(表の行)、
+  `FILES.md`・`FILES.ja.md`、`CLAUDE.md`(件数、ライブラリ、ベンチ)。
+
+### 179. 変化点検出を累積和の表から:`changepoint.scm`、`Pelt`、`Binseg`
+
+- 最小二乗コスト(区間の標本とその平均との距離の二乗和)の変化点検出を、コストを定義どおり
+  「区間にわたる和」のループとして書き、`-I` で累積和の表の差に変えた。区間のコストが
+  区間長によらず d + 1 回の引き算になる。相手は ruptures ライブラリ(1.1.9)の `Pelt` と
+  `Binseg`、および同じコストを C で計算する `KernelCPD`(線形カーネル)。
+- `examples/kernel-only/changepoint.scm`(新規、推定器ではない)。系列は n 行 d 値で
+  列優先(`x[k n + i]`)。
+  - `(cp-sum v lo hi)`:`v` の `[lo, hi)` の和。関数本体が引数の配列の上の範囲畳み込み
+    1 つなので、`rewrite-rangefold.scm` がその呼び出しを表の読み出しに変える。
+    累算器は `0.0` と明示(`for/sum` の 0 は正確な整数で、`-M` で配列が int になる)。
+  - `(cp-load x y r n d)`:`y = x`、`r[i]` = 行 i の二乗和。
+    `(cp-whole y r n d)`:全行を 1 区間としたコスト(1 回しか要らないので手書きのループ)。
+  - `(cp-pelt x f prev cand kill val out n d pen minsize jump)`:終点についての動的計画法に
+    枝刈りを付けたもの(PELT)。終点は `jump` の倍数で `minsize` 以上のものと n。
+    始点 s は `f[s] + C(s,t) > f[t]` になっても、その先 `minsize` 以上離れた終点からしか
+    外さない(`kill`)ので、`minsize` と `jump` が何であっても厳密。戻り値は区間の数、
+    `out` に終点(後ろから)、`f[n]` が「コスト + 区間ごとの pen」。
+  - `(cp-binseg x sa sb sm sg out gain n d nbkps pen eps minsize jump)`:二分分割。
+    最初は 1 区間で、各回、いまある区間のうち最良の切れ目の利得が最大のものをその位置で切る。
+    切れ目の数が `nbkps` に達する、利得が `pen` 以下、残りのコストが `eps` 以下、
+    切れる区間がない、のどれかで止まる。同じ利得のときの選び方まで ruptures に合わせた
+    (区間の中では後ろの位置、区間どうしでは始点が小さいほう)。
+  - 探索のループは回数を数えない形なので、名前を渡さなければ書き換えは起きない。
+    `-I y,r` で `range-fold:` が 5 件(y、r、y、y、y)。
+- `-M` と配列の長さ(今回の発見):生成される C インターフェース(`<base>_capi.cpp`)では
+  配列は長さを持たないポインタで届き、`scm2cpp::span(T* p)` の大きさは 0 になる。
+  範囲畳み込みの表は `(vector-length 配列)` の長さで作るので、引数の配列に対する表は
+  空になり、実行時のガードが毎回もとのループを選ぶ(結果は正しいが速くならない)。
+  最初は `x` と `r` を引数のまま `-I x,r` にしていて、パッケージ越しの 1 評価の時間が n に
+  比例して伸びた(n = 500 / 1000 / 2000 で 368 / 732 / 1400 ns)ことで気付いた。
+  C++ の probe は長さを持つ配列を渡すので表を通っていた。
+  - 対処:探索が自分の配列 `y`(x の写し)と `r` を `make-vector` で持つ。長さが付くので
+    表が効く。1 評価が約 10 ns(n = 2000、枝刈りなしで 2.8 秒 → 0.021 秒)。
+  - 翻訳器の側の一般的な対処(C の ABI に長さを通す)は、全ライブラリのラッパーの
+    引数が変わるので今回は見送った。`-M` のライブラリで引数の配列に `vector-length` を
+    使うと 0 が返る、という制限として残る。
+- 翻訳器の変更 1(`scm2cpp-file.scm`):`-I` の名前をコンマでも区切れるようにした
+  (`-I y,r`。これまでは `-I "y r"` と引用符が要った)。
+- 翻訳器の変更 2(`scheme-macro-parser.rkt`、不具合の修正):マクロ展開器が受け付けない形
+  (腕が 1 本の `if` など)があると、展開用のプログラムはそこで止まり、それまでに書いた分
+  だけが「展開結果」として翻訳されていた。後ろの定義が何も言わずに消える。
+  終了状態を見て、展開器の文言を付けたエラー
+  (`scm2cpp: macro expansion failed: ...`)にした。マクロ層を通るプログラム
+  (`for/sum` などを使うもの)でだけ起きる。カーネルを書いている途中に当たった。
+- `probe/changepoint.scm`(新規)と `run-tests.sh`:
+  - `changepoint` を plain と tables(`-I y,r`)の 2 モードで。出力は同じ oracle
+    (PELT 7 通り、二分分割 5 通り、2 進有理数のデータ)。`range-fold:` の行数が
+    tables で 5、plain で 0 であることも見る。
+  - `expansion-error`:腕が 1 本の `if` を含むプログラムの翻訳が、展開器の文言で止まり、
+    `.hpp` を書かないこと。
+  - スイートは 253 → 256 件(CUDA なし 234、cblas.h もなし 199、OpenMP なしはさらに
+    19 少ない)。
+- パッケージ(`python/scm2cpp-learn`):
+  - `regenerate.sh` に `changepoint.scm` を `-I y,r -M` で翻訳する段を足した
+    (`--derive` なし、`-P omp` なし。`range-fold:` が 5 件でなければ止まる)。生成物は
+    `_generated/changepoint.hpp`、`changepoint.cpp`、`changepoint_capi.cpp`、
+    `_loader_changepoint.py`。`setup.py` に拡張 `_changepoint`(分類器と同じフラグ)、
+    `_libfind.py` に `load_changepoint_lib()`。
+  - `Pelt(model="l2", min_size=2, jump=5)`:`fit(signal)`、`predict(pen)`、
+    `fit_predict(signal, pen)`。属性 `cost_`。
+  - `Binseg(model="l2", min_size=2, jump=5)`:`fit(signal)`、
+    `predict(n_bkps=None, pen=None, epsilon=None)`(与えられた最初のもので止まる。
+    優先順は ruptures と同じ)。属性 `cuts_`(切った順)、`gains_`。
+  - どちらも ruptures と同じインターフェースで、戻り値は区間の終点(最後は n)。
+    ruptures が `BadSegmentationParameters` を出す条件では `ValueError`。
+    `signal` は (n,) か (n, d)。累積和の差の桁落ちを避けるため、Python 側で列ごとの平均を
+    先に引く(コストは水準によらない)。カーネルは引かない(probe の 2 進有理数の出力を
+    そのままにするため)。
+  - `fit(X, y)` の推定器ではないので `check-sklearn.py` には入れない。`check-wheel.py` に
+    足した:105 行 x 2 列の信号で、`Pelt` を numpy で書いた枝刈りなしの動的計画法と
+    (変化点と `cost_`、1e-9)、`Binseg` を利得最大の切れ目を 5 回取るループと比べる。
+    実測は 0 と 1.1e-13。
+  - `regenerate.sh` 全体を回した(約 21 分)。`scm2cpp-file.scm` と
+    `scheme-macro-parser.rkt` を変えたので `compiled/*.zo` が古くなり、gensym の番号が
+    ずれて、既存の生成物 10 本の一時変数と構造体の名前の番号が変わった。番号を除いて
+    比べると全部同じだったので元のまま、取り込んだのは `changepoint` の 4 本だけ。
+  - 版番号は 0.23.1 のまま(次の版に入る)。
+- 検査(入れ直したパッケージ越し、表を実際に通っている状態で):n が 3〜119、d が 1〜3、
+  `min_size` 1〜8、`jump` 1〜7 の乱数の信号 1500 通り。
+  - `Pelt`:ruptures がパラメータを拒む 25 通りでは同じく拒み、残り 1475 通りすべてで
+    枝刈りなしの動的計画法と同じ変化点・同じ目的関数値。
+  - `Binseg`:ruptures が拒む 127 通りでは同じく拒み、残り 1373 通りすべてで ruptures と
+    同じ切れ目(`n_bkps`、`pen`、`epsilon` の 3 種の止め方を順に)。
+  - ruptures の `Pelt` は、同じ種類の信号 1471 通りのうち 17 通りで目的関数値が高い分割を
+    返した(最大 1.5%)。低かったことはない。始点を外すのが早いためで、`min_size` が
+    `jump` より大きいときに多い(17 のうち 13)。
+- 計測(`bench/changepoint-compare.py`、新規。1 スレッド、負荷平均は約 17。区分的に一定の
+  合成信号、罰則 3 d log n):
+  - ruptures の `Pelt` に対して 1,611〜3,124 倍(`min_size=2, jump=5`。20,000 標本・
+    変化点 100 個で 8.06 秒 → 0.00275 秒)。
+    ruptures の `Binseg` に対して 508〜17,907 倍(100,000 x 3、切れ目 500 個で
+    254 秒 → 0.0142 秒)。ruptures のこの 2 つは
+    コストを候補ごとに Python から標本の上で計算するので、比の大半はその分。
+  - 同じコストを C で累積和から計算する `KernelCPD`(線形カーネル、`jump` は 1 固定)に対して、
+    `jump=1` の `Pelt` は 2.2〜3.1 倍(100,000 x 3、変化点 500 個で
+    0.762 秒 → 0.339 秒)。条件の揃った比較はこちら。
+  - 表の全行で変化点は相手と同じ。
+- 文書:パッケージの `README.md`・`.ja.md`(節と一覧表の行)、`docs/benchmarks.md`・
+  `.ja.md`(「系列の変化点」)、`README.md`・`.ja.md`・`.zh.md`(段落)、
+  `docs/translator.md`・`.ja.md`(`-I` のコンマ)、`FILES.md`・`FILES.ja.md`、
+  `CLAUDE.md`(件数、ライブラリ、ベンチ)。
+
+### 180. scikit-learn との比較で見つかった 4 点:符号、収束の警告、`__all__`、適合検査の件数
+
+パッケージの全クラスを scikit-learn の対応物と並べて当てはめた比較(論文用、リポジトリの外)で
+見つかったもの。
+
+- 符号。符号を除いてしか決まらない量で、scikit-learn と逆の符号を返していた。
+  - `GramFactorAnalysis` の `components_`。scikit-learn の符号は SVD のやり方で決まる。
+    既定の `"randomized"` は svd_flip(U 基準)なので、最後の W から U の向きを
+    Xc (W_j / psi) として、その絶対値最大の要素が正になるよう行を反転する(X との積 1 回)。
+    `"lapack"` は dgesdd が返したままなので、最後の反復のあとで n x p の行列
+    Xc / (sqrt(psi) sqrt(n)) の SVD を 1 回だけ取り、その v_j の向きに合わせる
+    (scikit-learn は反復ごとに取る)。乱数の問題 40 + 6 通りで、両方の方法とも全行が
+    scikit-learn と同じ符号。
+  - `GramLDA(solver="eigen")` の `scalings_`(と `transform`)。scikit-learn は
+    `scipy.linalg.eigh(Sb, Sw)`(dsygvd、下三角)の返したままで、規則はない(1,050 列で、
+    最初の要素・最後の要素・絶対値最大の要素・和、どの規則でも正は 45〜51%)。しかも
+    LAPACK の実装で変わる(同じ行列で MKL の dsygvd と scipy のものが違う向きを返す)。
+    そこで scipy がある環境では p x p の固有値問題を scikit-learn と同じ `scipy.linalg.eigh`
+    で解き、ないときはこれまでのカーネル。1,050 列のうち scikit-learn と同じ向きは
+    674 → 1,038(scikit-learn 自身、行を並べ替えたデータで 1,033)。
+    `scm2cpp-blas.hpp` の `lapack_sygvd` も scipy と同じ下三角('L')にした
+    (固有値と固有ベクトルは同じで、向きだけが変わりうる。`probe/lda.scm` と
+    バインディングの検査は 2 乗を出すので影響しない)。
+- 収束の警告。scikit-learn が `ConvergenceWarning` を出す反復上限で、パッケージは
+  `GramFactorAnalysis` 以外黙っていた。scikit-learn と同じ文面で出すようにした:
+  座標降下(`GramLasso`、`GramElasticNet`、マルチタスクの 2 つ、`DesignLasso`、
+  `GramGroupLasso`)、liblinear の 4 つと `GramLogisticRegression`、`KernelSVM`・
+  `KernelSVR`(`max_iter > 0` のとき)、L-BFGS の 6 つ(`LBFGSLogisticRegressionCV` は
+  探索と最後の当てはめのどれか)、SGD の 3 つ、`CDNMF`(`tol > 0`)、`CDGraphicalLasso`
+  (scikit-learn と同じく最後の反復の双対ギャップで判定)、`ParallelFastICA`、
+  `EMGaussianMixture`(`converged_` が偽)、`WeiszfeldTheilSen`。PLS の 3 つは
+  `UserWarning` だったのを `ConvergenceWarning` に。判定は反復回数が上限に届いたこと
+  (`_warn_at_cap`)で、liblinear・libsvm・SGD の数え方では上限内で収束した当てはめは
+  上限未満になる。上限 1〜1000 の 8 通りで scikit-learn と出る・出ないを比べ、
+  違うのは止め方そのものが違うクラスだけだった(座標降下は既定の判定が違い、
+  `GramLogisticRegression` は優関数法で回数が多く、liblinear は乱数の並べ替えが違う)。
+  `CovBayesianRidge`・`CovARDRegression`・LARS 系・OMP は scikit-learn も出さないので
+  出さない。分位点回帰は内点法が収束しなければ厳密な単体法に回るので出さない。
+- `CovLassoCV` が `__all__` に抜けていた。足した。
+- 適合検査の件数。`check_estimator` を通る推定器は 55(`check-sklearn.py`)だが、
+  README 5 本が 44 のままだった。
+
+### 181. fast-anything との比較(`bench/fast-anything/`)
+fast-anything 0.9.0(https://github.com/EL4CTEO/fast-anything)は、アプリの一番重い
+関数をエージェントに Rust へ移させ、記録した呼び出し(最大 500 件)を移植版に再生して
+全部一致したら差し替える道具。移すのはアプリ自身のコードだけで、site-packages の
+scikit-learn は対象外。そこで Lasso(Gram 上の座標降下、20 罰則それぞれ 0 から、
+3,000 x 300、相関のある列)と NMF(scikit-learn の solver="cd" と同じ更新、50 反復、
+600 x 200、10 成分)を素朴な numpy で `bench/fast-anything/{lasso,nmf}/app.py` に書き、
+Claude Code をエージェントにして移させた(どちらも 1 回目で検査を通った)。
+`bench/fast-anything/compare.py` が素の Python・移植版・scikit-learn・パッケージを
+別々のプロセスで測る(1 コア、未計測 1 回の後の 3 回の最良)。
+
+- Lasso: 素の Python 1,738 ms、移植版 41 ms、`Lasso` 503 ms(tol 1e-4)、Gram を
+  渡すと 173 ms、`CovLasso.fit_path_batch` 50 ms、`GramLasso` 161 ms(当てはめごとに
+  X'X)。移植版とパッケージは測るたびに 40〜58 ms と 38〜51 ms で、差は負荷(負荷平均
+  5〜10)の揺れの中。目的関数は `CovLasso` と相対 4e-16 で一致。
+- NMF: 素の Python 702 ms、移植版 164 ms、scikit-learn 20 ms、`CDNMF` 15 ms。
+  移植版は X H' と X' W を自前のループで作る(scikit-learn とパッケージは BLAS)ので
+  scikit-learn の 8 分の 1 の速さ。因子は scikit-learn と 8e-14 で一致。
+- 記録できる引数は 1 MiB 未満。5,000 x 500(Gram 2 MB)では呼び出しを 1 件も記録
+  できず移植しなかった。scikit-learn の `Lasso` を直接呼ぶアプリ(同じ X)も同じ。
+
+README に「Against fast-anything」の節と表を足した。
+
+### 182. 範囲畳み込みを 1 つの和の形にまとめてから書き換える(入れ子の和も)
+§161 の範囲畳み込みの書き換え(`rewrite-rangefold.scm`)は、`for*/sum` などを素の
+`do` に展開したあと、そのループを決まった形で照合していた。行を `let` で取らずに
+`(vector-ref (vector-ref m r) c)` と読む形、ループの順が逆の形、`(+ x acc)` の形、
+和の和(`for/sum` の入れ子や、段ごとに累積の変数を持つ `do` の入れ子)は照合に合わず、
+黙って素のループのままだった。2026-11-03 の指示(ループを `for*/sum` の形にまとめ、
+まとめた結果が積分画像として処理できるなら変換する)のとおりに作り直した。
+
+- 持ち上げ(`raise-range-folds`):展開後のプログラムの範囲畳み込みを、どう書かれて
+  いても 1 つの和の形 `(%range-fold ADD Z V ((LO HI) ..) ORIG)` にする。受け付けるのは
+  `(let ((ACC Z)) 入れ子 ACC)` で、入れ子は数えるループ(K を LO から 1 ずつ、`>=`・
+  `=`・`>` で HI まで、刻みは `(+ K 1)` か `(+ 1 K)`)、1 文の `begin`、要素の読み出しを
+  束縛する `let`、最後に `(set! ACC (ADD ACC E))` か `(set! ACC (+ E ACC))`。束縛を戻した
+  E が `(vector-ref .. (vector-ref V I1) .. Ik)` の鎖で、各 Ij がちょうど 1 つのループの
+  カウンタ ± 定数(ループの順は問わない)、どの上下限・ずれ・Z もループ自身の名前を
+  見ないこと。
+- 和の和:E がそれ自身同じ加算・同じ零(+ なら 0 と 0.0 は同じ)の範囲畳み込みなら
+  (`for/sum` の書く `(let () ..)` の中でもよい)、内側の入れ子を同じループの列に続けて
+  集め、全体を 1 つの和にする(Σ_r Σ_c e = Σ_(r,c) e)。内側の上下限が外側のカウンタを
+  見る三角形の和は箱ではないので、まとめない。
+- 書き換え(`lower-range-folds`)はこの形だけを見る。書き換えなかった形と表の外の箱の
+  予備は `ORIG`。ただし和の和の `ORIG` は文として出し直す(`flat-nest`):式の位置に
+  `let` の入れ子があると翻訳器の型推論が止まる(以前からの不具合、`--plain` でも同じ)
+  ので、`let` 1 つの中のループにする。零が `0.0` などなら段ごとの部分和(元と同じ足す順)、
+  `for/sum` の整数の 0 なら累積の変数 1 つ(部分和を 0 に戻してから double を足す形は
+  型推論が通らない)。行を `let` で取らず鎖で読む(C++ では `let` の行はベクタのコピー
+  になり、`--plain` の `for*/sum` で 4 倍遅い)。`--plain` でも和の和はこの形にする。
+  和の和を含まないプログラムは書き換えがなければ元のまま。
+- マクロ展開(`scheme-macro-parser.rkt` の `seed-builtins`):組み込みマクロを読み込むか
+  どうかを、プログラムのマクロ定義の本体でも調べる。これまでは、自分のマクロの展開先に
+  だけ `for*/sum` が出てくると組み込みマクロが読み込まれず、`for*/sum` が関数呼び出し
+  として残って C++ のコンパイルに失敗していた。
+- 試験:`probe/range-fold-spellings.scm`。行を直接読む形、列が外のループで加算の順が
+  逆の形、自分のマクロから `for*/sum`、手書きの `do` の窓、段ごとに累積する `do` の
+  入れ子、任意の次元の再帰マクロ `box-sum`(入れ子の `for/sum` に展開)の 2 次元と
+  3 次元で、既定で `range-fold:` 7 件、`--plain` で 0 件。1 つのカウンタで 2 軸を読む
+  対角線と三角形の和は書き換えない。
+- 速度(`-O2`、3 回の最良。2 次元は 600 x 600 の画像の 31 x 31 の箱をすべての位置で、
+  3 次元は 100^3 の 11^3 の箱、作り直す前 → 後):
+  - 行を `let` で取る形 11 → 11 ms、`for*/sum` 10 → 10 ms(どちらも従来から表)
+  - 行を直接読む形 288 → 10 ms、列が外で加算が逆の形 292 → 10 ms
+  - 自分のマクロから `for*/sum`:コンパイル失敗 → 11 ms
+  - 手書きの `do` の窓(40 万点、幅 201)71 → 10 ms
+  - 入れ子の `for/sum` 1,110 → 13 ms、`do` の入れ子 111 → 11 ms
+  - 再帰マクロ `box-sum` 2 次元:コンパイル失敗 → 11 ms、3 次元:コンパイル失敗 → 33 ms
+  - `--plain`(表なし)では入れ子の `for/sum` 284 ms、`do` の入れ子 113 ms、`box-sum`
+    2 次元 287 ms・3 次元 894 ms。
+  出力はどれも Racket と一致。翻訳時間は変わらない(0.5〜1.5 秒)。
+- 影響を受けるパッケージのカーネル:なし。`examples/kernel-only/` の 62 本と試験 29 本で、
+  生成コードは gensym の番号を除いて同じ(生成コードは作り直していない)。
+
+### 183. 式の位置の let で double と整数を代入すると翻訳が止まる不具合
+式の位置の `let`(C++ では関数オブジェクトになり、型は関係による推論で決める)の変数に
+double と整数の両方を代入すると(`(let ((s 0.0)) (set! s 0) s)`、`for/sum` の整数の 0 から
+double を足す和の入れ子など)、翻訳器が `mzerog: arity mismatch` で止まっていた。
+`rel-util.scm` の `=<=force` が、単一化も拡幅もできない場合の失敗の値を `(mzerog a)` と
+引数つきで呼んでいた(`mzerog` は引数を取らない)。2013 年の元のコードから引き継いだ行。
+`(mzerog)` に直し、その分岐をただの推論の失敗(解なし)として扱う。
+
+- §182 の回避策を外した:和の和を文として出し直すとき、零が整数の 0 なら累積の変数を
+  1 つにしていたのをやめ、いつも段ごとの部分和(元と同じ足す順)にする。表を使う場合
+  (9〜28 ms)は変わらない。
+- `--plain` は書いたとおりに戻した:§182 では `--plain` でも和の和を文として出し直して
+  いた(`flatten-sums-of-sums`)。この不具合を避けるためだったので外した。既定の翻訳では、
+  表にならなかった和の和も引き続き文として出し直す(同じ足す順)。`--plain` の時間は
+  書いたとおりの翻訳のもの:入れ子の `for/sum` 1,102 ms、`box-sum` 2 次元 1,102 ms・
+  3 次元 33.8 s(`in-vector` が束縛する行は C++ ではベクタのコピー。以前からの遅さ)、
+  `do` の入れ子 111 ms。
+- 試験:`probe/let-widen.scm`(double に 0 を代入する、部分和を 0 に戻して double を
+  足す、内側の範囲が外側のカウンタによる double の `for/sum` の入れ子)。修正前は
+  3 つとも翻訳が止まる。
+- 生成コード:これまで翻訳できていたプログラムはこの分岐に入らない(入れば止まって
+  いた)ので変わらない。
+
+### 184. let で取り出した読むだけの行を const 参照で束縛する
+`(let ((row (vector-ref m i))) ..)` の行は、値で宣言されていた
+(`std::vector<double> row = m[i];`)。`let` を通るたびに行がまるごとコピーされ、`for/sum`
+の `in-vector` が行をこう束縛するので、`--plain` の箱の和が 4〜100 倍遅かった。
+
+- `clet-binding`(`scm2cpp-match.scm`):初期値が配列名から始まる `vector-ref` の鎖で、
+  束縛する名前の型がコンテナのとき、`let` の本体が行も元の配列も読むだけなら
+  `const T & row = m[i];` にする。読むだけとは:どちらの名前も `vector-ref` /
+  `vector-length` の配列の位置にしか現れない(`vector-set!` / `vector-fill!` の対象にしない、
+  関数に渡さない、`set!` しない、`lambda` で捕まえない)。本体の `let` / `do` で行の一部を
+  束縛したコンテナの名前も同じ条件で調べる。この場合、コピーと参照の結果は同じ。
+- 速度(`--plain`、`-O2`、3 回の最良):`for*/sum` の 2 次元の箱 1,089 → 284 ms、
+  入れ子の `for/sum` 1,100 → 113 ms、`box-sum` 2 次元 1,087 → 108 ms・3 次元
+  33.8 s → 328 ms。表を使う既定の翻訳は変わらない。
+- 影響を受けるパッケージのカーネル:なし。`examples/kernel-only/` の 62 本の生成コードは
+  gensym の番号を除いて同じで、生成済みのパッケージのコードにも行をコピーする箇所はない。
+- 試験:`probe/row-binding.scm`(読むだけの行と 2 段の行は参照、関数に渡す行と書く行は
+  コピーのまま)。
+- 残る食い違い(以前から):行に書く場合や、行を取り出したあと元の配列に書く場合、
+  Scheme では行と配列の行は同じベクタだが、C++ はコピーなので結果が違う(例:行を
+  取り出して `(vector-set! (vector-ref m i) 0 ..)` したあと行を読む、行を書く関数に渡す)。
+  参照にするには、行を通じた書き込みを元の配列への書き込みと見なすよう、変更の要約
+  (引数の const 性)も直す必要がある。今回は直していない。
+
+### 185. let で取り出した行を書いても Scheme と同じ結果に(行は配列の行への参照)
+§184 で残した食い違いを直した。Scheme では `(let ((row (vector-ref m i))) ..)` の行は
+m の行そのものだが、C++ はコピーだったので、行に書く、行を書く関数に渡す、行を取り出した
+あとで配列に書いて行を読む、といった場合に結果が違った(試験の例で Racket 16 に対し C++ 12、
+行を書く関数に渡したあと 168 に対し 84 など)。
+
+- 別名の表 `row-alias-root`(`collect-row-aliases!`、変更の要約を計算するときに作る):
+  `let` / `let*` が `vector-ref` の鎖で束縛し、その有効範囲で参照と共有の違いが見えない
+  名前から、元の変数への表。違いが見えないとは:名前を `set!` で付け替えない、`lambda` で
+  捕まえない、元の配列を `set!` しない・まるごと関数に渡さない、行やその上の段を差し替える
+  `vector-set!`(対象の深さ + 1 ≤ 行の深さ)がない。そのうえで本体がその名前をベクタとして
+  使う(`vector-ref` などの配列の位置か、仮引数をベクタとして使う関数に渡す)ものだけを入れる
+  (配列から読んだスカラーは別名ではない)。
+- 行を通じた書き込みを元の配列への書き込みとして数える:変更の要約(引数の const 性)、
+  `stmt-writes?`、並列ループの依存判定(ループが別名に書くか、別名で行を読む配列に書くなら
+  並列にしない)。同じ名前が別の配列に束縛されていれば、そのすべてに数える。途中の段の名前
+  (2 段の別名の 1 段目)も数える。
+- `clet-binding`:表の条件を満たす行は参照。本体が行に書けば `T &`、書かなければ
+  `const T &`。満たさない行はコピーのままで、警告を出す。
+- 試験 `probe/row-binding.scm` に、配列に書いてから行を読む、行を書く関数に渡す、行に書く、
+  2 段下の行に書く、名前を付け替える(コピーのまま)を足した。どれも Racket と一致
+  (`-P omp` でも)。
+- 出力器は変数の名前を付け替える(`row` → `row1`)ので、表は書かれたとおりの名前で
+  引き、比べる両側を付け替えの逆(`orgn`、`alias-name-fn`)でそろえる。
+- `stmt-writes?` で未知の呼び出し先に渡した引数を数えるのは、従来どおり名前の引数だけ
+  (`let` の束縛の組 `(x (vector-ref row k))` が呼び出しに見え、行への書き込みと誤る)。
+- 影響を受けるパッケージのカーネル:なし(行を `let` で束縛するカーネルがない。62 本の
+  生成コードは gensym の番号を除いて同じ)。
+- 見つけた別の不具合(以前から、47618a4 でも同じ、未修正):`probe/range-fold.scm` と
+  `probe/range-fold-spellings.scm` を `-P omp` で翻訳すると、表の宣言が
+  `std::vector<std::vector<std::vector<double>>>(n, std::vector<std::vector<long>>)` の
+  形になり C++ のコンパイルに失敗する。
+
+### 186. -P omp で範囲畳み込みの表がコンパイルできない
+`probe/range-fold.scm` と `probe/range-fold-spellings.scm` を `-P omp` で翻訳すると、double の
+表の宣言が `std::vector<std::vector<std::vector<double>>>(n, std::vector<std::vector<std::int64_t>>(..))`
+になり、C++ のコンパイルに失敗していた(47618a4 でも同じ)。入れ子の `make-vector` の
+埋め込みを宣言する変数の要素型で出す `cexp-typed` が、並列のモードではすべて無効
+(`(not (getenv "SCM2CPP_PARALLEL"))`)で、埋め込みがリテラル 0 の型になっていた。
+
+- `cexp-typed` を thrust・gpu・acc(ベクタの表現が別)以外で有効にする(`serial-vectors?`)。
+  omp は逐次と同じ表現。
+- 試験:2 本を `-P omp` で翻訳する回を足した(`-fopenmp` なしでコンパイルするので指示は
+  効かないが、型の不一致は検出できる)。
+- 影響を受けるパッケージのカーネル:なし。`regenerate.sh` で作り直すと 11 ファイルが変わるが、
+  どれも gensym の番号だけ(生成コードは作り直していない)。
+
+### 187. 付け替える行・捕まえる行は添字に、共有される行への書き込みは警告
+§185 でコピーのまま残した行のうち 2 つを直し、直せないものに警告を足した。
+
+- 添字への書き換え(`index-repointed-rows`、`rewrite-named-let` と `assign-convert` の
+  あいだ):`let` / `let*` で `(vector-ref P e0)` に束縛した名前を、本体が `set!` で付け
+  替えるか `lambda` で捕まえるなら(C++ の参照は付け替えられず、捕まえるとコピーになる)、
+  その名前を添字の変数にする。`(let ((row (vector-ref P e0))) ..)` は
+  `(let ((row-index e0)) ..)`、`(set! row (vector-ref P e))` は `(set! row-index e)`、ほかの
+  `row` はすべて `(vector-ref P row-index)`。条件:付け替えがすべて同じ `P` の行、`P` の
+  名前を本体で代入・再束縛しない、名前を再束縛しない、配列を付け替えない・まるごと関数に
+  渡さない・その行かその上の段を差し替えない、そして本体がその名前をベクタとして使う
+  (配列から読んだスカラー、たとえば gmm の `amax` は対象外。最初の版はこれを書き換えて
+  しまい、カーネル比較で見つけた)。書き込みは配列への鎖になるので、const 性や並列化の
+  判定は既存の解析がそのまま扱う。
+- 共有される行への書き込みの警告(`warn-shared-rows`):`(let ((g (make-vector n 行の式))) ..)`
+  の本体が `g` の行の要素に書き(`(vector-set! (vector-ref g i) ..)` や行の別名を通じて)、
+  どこでも行を差し替えていない(`(vector-set! g ..)` も `(vector-fill! g ..)` もない)とき、
+  「Scheme では 1 つの共有ベクタ、C++ では行ごとのコピー」と警告する。表現を変えずには
+  直せないので警告に留める。`let` の束縛だけが対象(関数本体の内側の `define` は見ない)。
+- 試験:`probe/row-index.scm`(付け替えてから書く、`lambda` から書く。以前は元の配列に
+  届かなかった)、`probe/shared-rows.scm`(出力が違うのが正しいので oracle の比較ではなく、
+  警告が出ることを確かめる検査 `shared-rows-warning`)。`probe/row-binding.scm` の
+  `repoint` は添字に書き換わり、警告が消えた。
+- 影響を受けるパッケージのカーネル:なし(62 本の生成コードは gensym の番号を除いて同じ、
+  `regenerate.sh` で作り直しても番号だけ)。
+
+### 188. scm2cpp-learn 0.24.0
+
+- 版番号だけの変更。§178(`lag_moments`、`LagRidge`)、§179(`Pelt`、`Binseg`)、
+  §180(因子分析と判別分析の符号、`ConvergenceWarning`、`CovLassoCV` を `__all__` に)を出す。
+- §181(fast-anything との比較)と §182〜§187(範囲畳み込みを和の形にまとめてから表に、
+  関係による推論の修正、行の束縛を参照や添字に)は翻訳器とリポジトリの変更で、パッケージの
+  生成コードは変わらない(作り直しても gensym の番号だけ)。
+- `python/scm2cpp-learn/pyproject.toml` と `__version__` を 0.24.0 に、中継パッケージ
+  `scm2cpp-lasso` も 0.24.0(`scm2cpp-learn>=0.24.0`)。
+- 検査:パッケージを入れ直して `check-wheel.py`(`SCM2CPP_EXPECT_BLAS=1`)と
+  `check-sklearn.py`、`run-tests.sh` は PASS=269。
