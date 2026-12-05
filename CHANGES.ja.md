@@ -5015,3 +5015,15 @@ m の行そのものだが、C++ はコピーだったので、行に書く、�
   `repoint` は添字に書き換わり、警告が消えた。
 - 影響を受けるパッケージのカーネル:なし(62 本の生成コードは gensym の番号を除いて同じ、
   `regenerate.sh` で作り直しても番号だけ)。
+
+### 188. scm2cpp-learn 0.24.0
+
+- 版番号だけの変更。§178(`lag_moments`、`LagRidge`)、§179(`Pelt`、`Binseg`)、
+  §180(因子分析と判別分析の符号、`ConvergenceWarning`、`CovLassoCV` を `__all__` に)を出す。
+- §181(fast-anything との比較)と §182〜§187(範囲畳み込みを和の形にまとめてから表に、
+  関係による推論の修正、行の束縛を参照や添字に)は翻訳器とリポジトリの変更で、パッケージの
+  生成コードは変わらない(作り直しても gensym の番号だけ)。
+- `python/scm2cpp-learn/pyproject.toml` と `__version__` を 0.24.0 に、中継パッケージ
+  `scm2cpp-lasso` も 0.24.0(`scm2cpp-learn>=0.24.0`)。
+- 検査:パッケージを入れ直して `check-wheel.py`(`SCM2CPP_EXPECT_BLAS=1`)と
+  `check-sklearn.py`、`run-tests.sh` は PASS=269。
