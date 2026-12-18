@@ -1,6 +1,6 @@
 # Scm2Cpp
 
-[![tests](https://github.com/niitsuma/scm2cpp/actions/workflows/tests.yml/badge.svg)](https://github.com/niitsuma/scm2cpp/actions/workflows/tests.yml) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/niitsuma/scm2cpp/blob/master/notebooks/compare-sklearn.ipynb)
+[![tests](https://github.com/niitsuma/scm2cpp/actions/workflows/tests.yml/badge.svg)](https://github.com/niitsuma/scm2cpp/actions/workflows/tests.yml) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/niitsuma/scm2cpp/blob/master/notebooks/compare-sklearn.ipynb) [![PyPI](https://img.shields.io/pypi/v/scm2cpp-learn)](https://pypi.org/project/scm2cpp-learn/) [![Downloads](https://img.shields.io/pypi/dm/scm2cpp-learn)](https://pypistats.org/packages/scm2cpp-learn)
 
 *[English version](https://github.com/niitsuma/scm2cpp/blob/master/README.md) · [中文](https://github.com/niitsuma/scm2cpp/blob/master/README.zh.md)*
 
