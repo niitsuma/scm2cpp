@@ -35,8 +35,14 @@ OUT=${1:-/tmp/scm2cpp-testresult.txt}
 # sit in scm2cpp.hpp unnoticed -- std::auto_ptr did exactly that,
 # compiling only because libstdc++ still ships it as an extension.
 # Override to check another level:  CXXSTD=c++20 ./run-tests.sh
+#
+# No fused multiply-add: Racket rounds after the product and again after
+# the sum, and g++ contracts the two wherever the target has FMA.  Where
+# that is the compiler's default (the x86-64-v3 packages of Ubuntu 26.04)
+# an iteration stops at another count -- svr-smo at 45 instead of 51 --
+# with nothing wrong in the translation.
 : "${CXXSTD:=c++17}"
-CXXFLAGS="-O2 -std=$CXXSTD -Werror=deprecated-declarations -I. -include boost/operators.hpp -include boost/optional.hpp"
+CXXFLAGS="-O2 -ffp-contract=off -std=$CXXSTD -Werror=deprecated-declarations -I. -include boost/operators.hpp -include boost/optional.hpp"
 
 CASES="
 test-scm-code/car-test.scm
