@@ -5027,3 +5027,12 @@ m の行そのものだが、C++ はコピーだったので、行に書く、�
   `scm2cpp-lasso` も 0.24.0(`scm2cpp-learn>=0.24.0`)。
 - 検査:パッケージを入れ直して `check-wheel.py`(`SCM2CPP_EXPECT_BLAS=1`)と
   `check-sklearn.py`、`run-tests.sh` は PASS=269。
+
+### 189. 回帰テストは積和を融合させない(`-ffp-contract=off`)
+
+- GitHub の `ubuntu-latest` が 24.04 から 26.04 に変わり、12-05 の push から `svr-smo` の
+  2 件(plain、omp)が落ちていた。反復回数が Racket の 51 に対して C++ は 45。
+- 手元の g++ 14 と 16 でも `-O2 -march=x86-64-v3` で 45 になり、`-ffp-contract=off` を足すと
+  51 に戻る。g++ が積と和を FMA 1 命令にまとめ、丸めが 1 回減って収束の判定がずれる。
+  Racket は積と和で 2 回丸めるので、比べる側もそろえる。
+- 変えたのは `run-tests.sh` の `CXXFLAGS` だけ。生成コードとパッケージは変わらない。
