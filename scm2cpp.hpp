@@ -103,6 +103,13 @@ SCM2CPP_FN inline typename std::common_type<A, B>::type min2(A a, B b)
 template <class A, class B>
 SCM2CPP_FN inline typename std::common_type<A, B>::type max2(A a, B b)
 { typedef typename std::common_type<A, B>::type T; return T(a) < T(b) ? T(b) : T(a); }
+// Scheme's modulo: the result has the sign of the divisor (% gives the
+// sign of the dividend).  The same value as % when the signs agree.
+template <class A, class B>
+SCM2CPP_FN inline typename std::common_type<A, B>::type modulo(A a, B b)
+{ typedef typename std::common_type<A, B>::type T;
+  T r = T(a) % T(b);
+  return (r != 0 && ((r < 0) != (T(b) < 0))) ? r + T(b) : r; }
 }
 
 // Under SCM2CPP_MINIMAL (a numeric kernel's header) none of this is
