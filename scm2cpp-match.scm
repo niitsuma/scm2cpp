@@ -3434,9 +3434,52 @@
       ;(display (list 'do-cpp bindings pred E))(newline)	(format "for( ~a ;;~a )" (str-j cvarsinit ",") (str-j cvarsnext ","))
       (let* ((ii (integ-boxsum-nest expr))
 	    (thr (and (not ii) (thrust-loop bindings pred E)))
-	    (pplan (parallel-pragma bindings pred E))
+	    ;; More than one variable: C++ declares one type in the head of
+	    ;; a for, and steps one variable after another where Scheme
+	    ;; steps them all from the old values.  Such a loop declares
+	    ;; its variables in a block around the for, and where a step
+	    ;; reads another of the variables, every new value goes
+	    ;; through a temporary first.  An init that reads the outer
+	    ;; variable of a loop variable's name is likewise evaluated
+	    ;; before any of them is declared.  No directive on these.
+	    (multi (and (pair? bindings) (pair? (cdr bindings))))
+	    (stepped (filter (lambda (e) (pair? (cddr e))) bindings))
+	    (cross (and multi
+			(ormap (lambda (e)
+				 (sexp-mentions? (caddr e) (remq (car e) (map car bindings))))
+			       stepped)))
+	    (pplan (if multi (cons "" #f) (parallel-pragma bindings pred E)))
 	    (prag (car pplan))
 	    (cvarsinit (map (lambda (e) (cexp `(define ,(car e) ,(cadr e)))) bindings))
+	    (do-tmp (lambda (e) (format "~a_do_next" (cexp (car e)))))
+	    (shadow (and multi
+			 (ormap (lambda (e) (sexp-mentions? (cadr e) (map car bindings)))
+				bindings)))
+	    (do-pre (if multi
+			(str-a (if shadow
+				   (apply str-a
+					  (map (lambda (e)
+						 (format "auto ~a_do_init = ~a;" (cexp (car e)) (cexp (cadr e))))
+					       bindings))
+				   "")
+			       (if shadow "{" "")
+			       (apply str-a
+				      (map (lambda (e c)
+					     (if shadow
+						 ;; "type name = init" with the init replaced
+						 (format "~a = ~a_do_init;"
+							 (car (string-split c " = " #:trim? #f))
+							 (cexp (car e)))
+						 (str-a c ";")))
+					   bindings cvarsinit))
+			       (if cross
+				   (apply str-a (map (lambda (e)
+						       (format "decltype(~a) ~a = ~a;"
+							       (cexp (car e)) (do-tmp e) (cexp (car e))))
+						     stepped))
+				   ""))
+			#f))
+	    (do-head (if multi "" (str-j cvarsinit ",")))
 	    ;; under a directive the step is OpenMP's canonical v += s: g++
 	    ;; refuses v = (v+s), the plain form, inside a function template
 	    (cvarsnext (map (lambda (e)
@@ -3444,7 +3487,13 @@
 				[(list (not "") `(+ ,(== (car e)) ,s))
 				 (format "~a += ~a" (cexp (car e)) (cexp s))]
 				[_ (cexp `(set! ,(car e) ,(caddr e)))]))
-			    bindings))
+			    stepped))
+	    (cvarsnext (if cross
+			   (append (map (lambda (e) (format "~a = ~a" (do-tmp e) (cexp (caddr e))))
+					stepped)
+				   (map (lambda (e) (format "~a = ~a" (cexp (car e)) (do-tmp e)))
+					stepped))
+			   cvarsnext))
 	    ;; under a directive the test is OpenMP's canonical form (i < n,
 	    ;; i <= n), which MSVC requires and which the counts the
 	    ;; directive was granted on (loop-trip-count) imply
@@ -3468,9 +3517,17 @@
 		    r))))
 	(if ii ii
 	(if thr thr
+	(if multi
+	    (str-a "{" do-pre
+		   (if (or (equal? cterm-stat cstat-semi) ( <  (length pred) 2))
+		       (str-a (format "for( ; ~a ; ~a )" cend (str-j cvarsnext ",")) cb)
+		       (str-a
+			(format "for( ;; ~a )" (str-j cvarsnext ","))
+			(format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (cterm-stat (cadr pred)) (begin-inc-dev-lv (cstat-semi `(begin . ,E))))))
+		   (if shadow "}}" "}"))
 	(if (or (equal? cterm-stat cstat-semi) ( <  (length pred) 2))
 	    (let ([loop (lambda (test)
-			  (format "for( ~a ; ~a ; ~a )" (str-j cvarsinit ",") test (str-j cvarsnext ",")))])
+			  (format "for( ~a ; ~a ; ~a )" do-head test (str-j cvarsnext ",")))])
 	      (if (cdr pplan)
 		  ;; the directive only where it pays; the else branch is
 		  ;; the plain loop the compiler optimises as serial code
@@ -3478,8 +3535,8 @@
 			 (loop cend) cb "}")
 		  (str-a prag (loop cend) cb)))
 	    (str-a 
-	     (format "for( ~a ;; ~a )" (str-j cvarsinit ",") (str-j cvarsnext ","))
-	     (format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (cterm-stat (cadr pred)) (begin-inc-dev-lv (cstat-semi `(begin . ,E)))))))))]
+	     (format "for( ~a ;; ~a )" do-head (str-j cvarsnext ","))
+	     (format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (cterm-stat (cadr pred)) (begin-inc-dev-lv (cstat-semi `(begin . ,E))))))))))]
      [_ (cterm-exp  expr)]
      ))
   ;; Set around each function body: a void function must not return a
