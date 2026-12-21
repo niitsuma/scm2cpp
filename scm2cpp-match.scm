@@ -3813,7 +3813,16 @@
 	    ;; through a temporary first.  An init that reads the outer
 	    ;; variable of a loop variable's name is likewise evaluated
 	    ;; before any of them is declared.  No directive on these.
-	    (multi (and (pair? bindings) (pair? (cdr bindings))))
+	    ;; A loop that is a statement and whose result expression does
+	    ;; something (a set!, a call) runs that expression once after
+	    ;; the loop, where the variables are still in scope: the same
+	    ;; block.
+	    (tail-stat (and (equal? cterm-stat cstat-semi)
+			    (pair? (cdr pred))
+			    (pair? (cadr pred))
+			    (not (equal? (cadr pred) '(void)))))
+	    (multi (or tail-stat
+		       (and (pair? bindings) (pair? (cdr bindings)))))
 	    (stepped (filter (lambda (e) (pair? (cddr e))) bindings))
 	    (cross (and multi
 			(ormap (lambda (e)
@@ -3823,26 +3832,32 @@
 	    (prag (car pplan))
 	    (cvarsinit (map (lambda (e) (cexp `(define ,(car e) ,(cadr e)))) bindings))
 	    (do-tmp (lambda (e) (format "~a_do_next" (cexp (car e)))))
-	    (shadow (and multi
-			 (ormap (lambda (e) (sexp-mentions? (cadr e) (map car bindings)))
-				bindings)))
+	    ;; by the C++ name: alpha conversion may have renamed the inner
+	    ;; variable (a -> a1), and both are emitted as a
+	    (shadow (let ([cn (map (lambda (e) (cname (car e))) bindings)])
+		      (let mentions ([x (map cadr bindings)])
+			(cond [(symbol? x) (and (member (cname x) cn) #t)]
+			      [(pair? x) (or (mentions (car x)) (mentions (cdr x)))]
+			      [else #f]))))
+	    (do-shadow-pre
+	     (if shadow
+		 (apply str-a
+			(map (lambda (e)
+			       (format "auto ~a_do_init = ~a;" (cexp (car e)) (cexp (cadr e))))
+			     bindings))
+		 ""))
+	    ;; "type name = init" with the init replaced
+	    (cvarsinit (if shadow
+			   (map (lambda (e c)
+				  (format "~a = ~a_do_init"
+					  (car (string-split c " = " #:trim? #f))
+					  (cexp (car e))))
+				bindings cvarsinit)
+			   cvarsinit))
 	    (do-pre (if multi
-			(str-a (if shadow
-				   (apply str-a
-					  (map (lambda (e)
-						 (format "auto ~a_do_init = ~a;" (cexp (car e)) (cexp (cadr e))))
-					       bindings))
-				   "")
+			(str-a do-shadow-pre
 			       (if shadow "{" "")
-			       (apply str-a
-				      (map (lambda (e c)
-					     (if shadow
-						 ;; "type name = init" with the init replaced
-						 (format "~a = ~a_do_init;"
-							 (car (string-split c " = " #:trim? #f))
-							 (cexp (car e)))
-						 (str-a c ";")))
-					   bindings cvarsinit))
+			       (apply str-a (map (lambda (c) (str-a c ";")) cvarsinit))
 			       (if cross
 				   (apply str-a (map (lambda (e)
 						       (format "decltype(~a) ~a = ~a;"
@@ -3891,11 +3906,15 @@
 	(if multi
 	    (str-a "{" do-pre
 		   (if (or (equal? cterm-stat cstat-semi) ( <  (length pred) 2))
-		       (str-a (format "for( ; ~a ; ~a )" cend (str-j cvarsnext ",")) cb)
+		       (str-a (format "for( ; ~a ; ~a )" cend (str-j cvarsnext ","))
+			      (if (equal? cb "") "{}" cb)
+			      (if tail-stat (cstat-semi (cadr pred)) ""))
 		       (str-a
 			(format "for( ;; ~a )" (str-j cvarsnext ","))
 			(format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (cterm-stat (cadr pred)) (begin-inc-dev-lv (cstat-semi `(begin . ,E))))))
 		   (if shadow "}}" "}"))
+	(str-a
+	 (if shadow (str-a "{" do-shadow-pre) "")
 	(if (or (equal? cterm-stat cstat-semi) ( <  (length pred) 2))
 	    (let ([loop (lambda (test)
 			  (format "for( ~a ; ~a ; ~a )" do-head test (str-j cvarsnext ",")))])
@@ -3907,7 +3926,8 @@
 		  (str-a prag (loop cend) cb)))
 	    (str-a 
 	     (format "for( ~a ;; ~a )" do-head (str-j cvarsnext ","))
-	     (format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (cterm-stat (cadr pred)) (begin-inc-dev-lv (cstat-semi `(begin . ,E))))))))))]
+	     (format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (cterm-stat (cadr pred)) (begin-inc-dev-lv (cstat-semi `(begin . ,E))))))
+	 (if shadow "}" ""))))))]
      [_ (cterm-exp  expr)]
      ))
   ;; Set around each function body: a void function must not return a
