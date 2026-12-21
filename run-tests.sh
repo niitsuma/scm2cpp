@@ -88,6 +88,9 @@ probe/let-widen.scm
 probe/row-binding.scm
 probe/row-index.scm
 probe/do-multi.scm
+probe/do-nest.scm
+probe/let-rebind.scm
+probe/forms-misc.scm
 probe/strings-chars.scm
 probe/case-quasi.scm
 probe/traversals.scm

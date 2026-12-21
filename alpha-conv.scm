@@ -662,6 +662,9 @@ f64vector	;inexact real
      (`(if     ,E1 ,E2)	    `(when ,(aca E1) ,(ac E2)))
      (`(when   ,E1 ,E2)	    `(when ,(aca E1) ,(ac E2)))
      (`(unless ,E1 ,E2)	    `(unless ,(aca E1) ,(ac E2)))
+     ;; more than one body form: the forms as one begin
+     (`(when   ,E1 ,E2 ,E3 ...)  `(when ,(aca E1) ,(ac `(begin ,E2 ,@E3))))
+     (`(unless ,E1 ,E2 ,E3 ...)  `(unless ,(aca E1) ,(ac `(begin ,E2 ,@E3))))
      [`(cond ,E ...)
       (let* ([clauses (drop-right E 1)][last-clause (last E)] )
 	 `(cond ,@(map 
@@ -671,7 +674,7 @@ f64vector	;inexact real
 		      [`(,T => ,B)
 		       `(,(aca T) => ,(if (scheme-primitive? B) B (aca B)))]
 		      [`(,T) `(,(aca T))]
-		      [`(else ,B ...) `(else ,(car (cdr (aca `(begin . ,B)))))]
+		      [`(else ,B ...) `(else ,@(cdr (aca `(begin . ,B))))]
 		      [ _
 		       (cdr (aca `(begin . ,x)))
 		       ]

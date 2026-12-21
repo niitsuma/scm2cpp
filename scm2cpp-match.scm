@@ -665,6 +665,10 @@
 ;;;; terminates because the sets only grow.
 
 (define mutation-summary (make-hasheq))
+;; A closure does not capture a top-level function: the function is in
+;; scope wherever the closure's struct is, and a capture would be a
+;; std::function member bound to a temporary.
+(define (captured-name? v) (not (hash-has-key? mutation-summary v)))
 
 ;; Heads that never write to their arguments. Anything absent from this
 ;; list and without a summary is assumed to write every argument, so an
@@ -2574,7 +2578,7 @@
 			       (if (and (pair? ht) (eq? (car ht) 'lambda) (settled? (last ht)))
 				   (values ht ht '())
 				   (values t lt u)))))]))])
-      (let* ((freevars (sexp-free-var expr )) 
+      (let* ((freevars (filter captured-name? (sexp-free-var expr ))) 
 	     (lambda-ret-type (last lambda-type1)) 
 	     ( cdef-lambda-obj "")
 	     ;; A struct whose name equals the object's clashes with the member,
@@ -2663,7 +2667,7 @@
 		(begin-inc-dev-lv
 		 (let ([was current-fn-ret-void])
 		   (set! current-fn-ret-void (equal? (cpptype lambda-ret-type) "void"))
-		   (let ([body (cstat-ret (cons 'begin E))])
+		   (let ([body (with-fn-declared params (lambda () (cstat-ret (cons 'begin E))))])
 		     (set! current-fn-ret-void was)
 		     body))) cdef-lambda-obj )
 	]
@@ -2677,13 +2681,22 @@
       (let* ((alpha1env  (envinvert env-alpha-loc)) 
 	    (free1env (envinvert env-free-loc))
 	    (vars1 (map car alpha1env))
-	    (freevars1 (map car free1env)))
+	    (freevars1 (filter captured-name? (map car free1env))))
 	;(display (list alpha1env type1))
 	;(display (list "cexp-with-local-analysis " vars1 freevars1  expr-local))(newline)
 	(match 
 	 expr-local
 	 [`(cond ,E ...)
 	  (let ((lambda-name  (gensym 'cond) ))
+	    (add-pre-cexp-semi
+	     (clambda `(lambda () ,expr-local) lambda-name #false #true))
+	    (str-a (cname lambda-name)
+	 	   "(" (str-j (map cname freevars1) ",")")"
+	 	   "()"))]
+	 ;; A do where a value is wanted: the loop in a closure called on
+	 ;; the spot, where it is a function's tail and returns its result.
+	 [`(do ,(? list? _) ,(? pair? _) ,_ ...)
+	  (let ((lambda-name  (gensym 'do) ))
 	    (add-pre-cexp-semi
 	     (clambda `(lambda () ,expr-local) lambda-name #false #true))
 	    (str-a (cname lambda-name)
@@ -2699,7 +2712,7 @@
 		 ;; superset the two disagreed and the constructor call had
 		 ;; the wrong arity; every case that compiled before is one
 		 ;; where the two computations coincided.
-		 (own-frees (sexp-free-var as-lambda)))
+		 (own-frees (filter captured-name? (sexp-free-var as-lambda))))
 	    (add-pre-cexp-semi
 	     (clambda as-lambda lambda-name #false #true)
 	     )
@@ -2767,9 +2780,19 @@
 		 [tmps (map (lambda (v) (gensym (string->symbol (format "~a_next" (cname v))))) VS)])
 	    (string-append
 	     (format "([&]() -> ~a { " ret-c)
-	     (apply string-append
-		    (map (lambda (v i) (format "~a ~a = ~a; " (sexp->cpptype v) (cname v) (cexp i)))
-			 VS IS))
+	     ;; an init may read the outer variable of a loop variable's
+	     ;; name: every init is evaluated before any is declared
+	     (if (mentions-cname? IS (map cname VS))
+		 (string-append
+		  (apply string-append
+			 (map (lambda (v i) (format "auto ~a_nl_init = ~a; " (cname v) (cexp i)))
+			      VS IS))
+		  (apply string-append
+			 (map (lambda (v) (format "~a ~a = ~a_nl_init; " (sexp->cpptype v) (cname v) (cname v)))
+			      VS)))
+		 (apply string-append
+			(map (lambda (v i) (format "~a ~a = ~a; " (sexp->cpptype v) (cname v) (cexp i)))
+			     VS IS)))
 	     (format "while (~a) { " (cexp TEST))
 	     (apply string-append
 		    (map (lambda (tmp v stp) (format "~a ~a = ~a; " (sexp->cpptype v) (cname tmp) (cexp stp)))
@@ -2930,6 +2953,12 @@
 
   ;; the declaration or a vector-set! of an int64-elements array: its
   ;; integer elements, at every depth, are std::int64_t
+  ;; an integer literal, or a variable whose type is an integer's
+  (define (exact-int-operand? e)
+    (cond [(exact-integer? e) #t]
+	  [(symbol? e) (let ([t (vtype e)])
+			 (and (symbol? t) (regexp-match? #rx"^Int" (symbol->string t))))]
+	  [else #f]))
   (define (cexp expr [t-ref NoType])
     (if (and (not (int64-now))
              (match expr
@@ -2995,10 +3024,13 @@
      [`(quotient ,N ,M) (format "(~a / ~a)"  (cexp-num  N) (cexp-num  M))  ]
      ;; remainder had no rule and fell through to the binary default.
      [`(remainder ,N ,M) (format "(~a % ~a)" (cexp-num  N) (cexp-num  M))  ]
-     [`(modulo ,N ,M) (format "(~a % ~a)" (cexp-num  N) (cexp-num  M))  ]
+     ;; modulo takes the sign of the divisor, where % takes the
+     ;; dividend's: (modulo -17 5) is 3 and -17 % 5 is -2.
+     [`(modulo ,N ,M) (format "scm2cpp::modulo(~a, ~a)" (cexp-num  N) (cexp-num  M))  ]
      [`(atan ,X ,Y) (c-includes-add "<math.h>") (format "atan2(~a , ~a)"  (cexp-num  X) (cexp-num Y))  ]
      [`(abs ,X) (c-includes-add "<cmath>") (format "std::abs(~a)" (cexp-num  X)) ]
      [`(floor ,X) (c-includes-add "<cmath>") (format "std::floor(~a)" (cexp-num X)) ]
+     [`(ceiling ,X) (c-includes-add "<cmath>") (format "std::ceil(~a)" (cexp-num X)) ]
      ;; (expt x y) is the C library's pow, as numerical code written in C
      ;; calls it (scikit-learn's invscaling step, eta0 / pow(t, power_t))
      [`(expt ,X ,Y) (c-includes-add "<cmath>") (format "std::pow(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
@@ -3012,6 +3044,9 @@
      [`(vector-copy ,X) (format "(~a)" (cexp X)) ]
      [`(max ,X ,Y) (format "scm2cpp::max2( ~a , ~a )" (cexp-num X) (cexp-num Y)) ]
      [`(min ,X ,Y) (format "scm2cpp::min2( ~a , ~a )" (cexp-num X) (cexp-num Y)) ]
+     ;; three or more: folded from the left
+     [`(max ,X ,Y ,Z ,R ...) (cexp `(max (max ,X ,Y) ,Z ,@R))]
+     [`(min ,X ,Y ,Z ,R ...) (cexp `(min (min ,X ,Y) ,Z ,@R))]
      [ (list (? op-float->float? Op) X) (c-includes-add "<math.h>") (format "~a(~a)" Op (cexp X ))  ]
      [`(not ,X) (format "!(~a)" (cexp X)) ]
      ;; and and or become the C++ short-circuit operators, so the operands are
@@ -3022,11 +3057,34 @@
      [`(and ,E ...) (format "(~a)" (string-join (map cexp E) " && "))]
      [`(or  ,E ...) (format "(~a)" (string-join (map cexp E) " || "))]
      [`(zero? ,X) (format "(~a == 0 )" (cexp-num  X)) ]
+     [`(positive? ,X) (format "(~a > 0 )" (cexp-num  X)) ]
+     [`(negative? ,X) (format "(~a < 0 )" (cexp-num  X)) ]
+     [`(even? ,X) (format "(~a % 2 == 0 )" (cexp-num  X)) ]
+     [`(odd? ,X) (format "(~a % 2 != 0 )" (cexp-num  X)) ]
+     ;; (< a b c): every neighbouring pair.  The middle operands are
+     ;; written twice, so only names and constants; anything else is left
+     ;; to fail as before rather than be evaluated twice.
+     [`( ,(? op-num-num-bool? Op) ,X ,Y ,Z ,R ...)
+      #:when (andmap (lambda (e) (not (pair? e))) (cons Y (cons Z R)))
+      (let ([xs (cons X (cons Y (cons Z R)))])
+	(cexp `(and ,@(map (lambda (a b) (list Op a b)) (drop-right xs 1) (cdr xs)))))]
+     ;; begin where a value is wanted: the forms in order, the last
+     ;; form's value, by value (a closure called on the spot)
+     [`(begin ,E) (cexp E)]
+     [`(begin ,E1 ,E2 ,R ...)
+      (let ([es (cons E1 (cons E2 R))])
+	(format "([&]{ ~a; return ~a; }())"
+		(string-join (map cexp (drop-right es 1)) "; ") (cexp (last es))))]
      ;; One argument is a separate case.  The variadic clause below joins the
      ;; operands with the operator, and string-join emits no separator when the
      ;; list holds a single element, so (- x) came out as (x): the negation was
      ;; dropped and no error was reported.  A one-argument + or * is indeed the
      ;; argument itself, but - negates and / takes the reciprocal.
+     ;; Two exact integers: Scheme's quotient is the exact rational, C++'s
+     ;; the truncated integer.  Said, not changed: the types are settled.
+     [`(/ ,(? exact-int-operand? X) ,(? exact-int-operand? Y))
+      (eprintf "warning: (/ ~s ~s) divides two integers: C++ truncates where Scheme gives the exact fraction; write (quotient ..) or make an operand inexact~n" X Y)
+      (format "(~a/~a)" (cexp-num X) (cexp-num Y))]
      [`(- ,X) (format "(-(~a))" (cexp-num X))]
      [`(/ ,X) (format "(1.0/(~a))" (cexp-num X))]
      [`( ,(? op-num-num-num? Op) ,V-list ...)
@@ -3318,6 +3376,60 @@
          (eprintf "warning: the rows of ~a come from (make-vector n ~s), one shared vector in Scheme but a copy per row in C++, and are written without being replaced: the results can differ~n"
                   (cname v) row))]
       [_ (void)]))
+  ;; The C++ names declared so far in the function being emitted: its
+  ;; parameters, then every let and do variable as it is reached.  A
+  ;; renamed variable (alpha conversion: a -> a1) is emitted under its
+  ;; original name, and a let is emitted into the block it stands in, so
+  ;; a let that binds a name of this list again would redeclare it; such
+  ;; a let gets a block of its own.  Branches and loop bodies start a
+  ;; list of their own (in-c-block); elsewhere a name of a block that
+  ;; has since closed costs a pair of braces and nothing else.
+  ;; Run thunk with no pre-statements pending and put the pending ones
+  ;; back afterwards: for a statement emitted inside another whose own
+  ;; pre-statements (closures of its header's expressions) are still
+  ;; waiting to go before it.
+  (define (keep-pre-cexp thunk)
+    (let ([pending (stack-top pre-cexp)])
+      (stack-set! pre-cexp 0 "")
+      (let ([r (thunk)])
+	(stack-set! pre-cexp 0 (str-a pending (stack-top pre-cexp)))
+	r)))
+  (define fn-declared '())
+  ;; thunk emits the inside of a C++ block of its own ({ .. } of a
+  ;; branch or of a loop body): names declared outside may be declared
+  ;; again there, except the ones in keep (a for's own variables), and
+  ;; what it declares is gone when it closes.
+  (define (in-c-block thunk [keep '()])
+    (let ([saved fn-declared])
+      (set! fn-declared keep)
+      (let ([r (thunk)])
+	(set! fn-declared saved)
+	r)))
+  (define (with-fn-declared params thunk)
+    (let ([saved fn-declared])
+      (set! fn-declared
+	    (let loop ([p params])
+	      (cond [(pair? p) (cons (cname (car p)) (loop (cdr p)))]
+		    [(symbol? p) (list (cname p))]
+		    [else '()])))
+      (let ([r (thunk)])
+	(set! fn-declared saved)
+	r)))
+  ;; does e mention a variable that is emitted under one of these names
+  (define (mentions-cname? e cnames)
+    (cond [(symbol? e) (and (member (cname e) cnames) #t)]
+	  [(pair? e) (or (mentions-cname? (car e) cnames) (mentions-cname? (cdr e) cnames))]
+	  [else #f]))
+  ;; "type name = init" (the text of a declaration) with the init moved
+  ;; into a temporary declared before every variable of the group: the
+  ;; pair (temporary's declaration . the declaration reading it).  A
+  ;; text of another shape is left as it is.
+  (define (init-through-temp decl name sfx)
+    (let ([m (regexp-match #rx"^(.*?) = (.*)$" decl)])
+      (if (and m (not (regexp-match? #rx";" decl)))
+	  (cons (format "auto && ~a~a = ~a;" name sfx (caddr m))
+		(format "~a = ~a~a" (cadr m) name sfx))
+	  (cons "" decl))))
   (define (clet-binding v init body)
     (warn-shared-rows v init body)
     (cond
@@ -3370,10 +3482,10 @@
 	       last-clause
 	       [`(else ,E1 ... ) 
 		(begin-inc-lv
-		 (str-a "{"(cterm-stat `(begin . ,E1)) "}"))]
+		 (str-a "{"(in-c-block (lambda () (cterm-stat `(begin . ,E1)))) "}"))]
 	       [ _ (format "if(~a){~a}" (cexp (car last-clause))
 			   (begin-inc-lv
-			    (cterm-stat `(begin . ,(cdr last-clause)))
+			    (in-c-block (lambda () (cterm-stat `(begin . ,(cdr last-clause)))))
 			    )
 			   )
 		   ])))
@@ -3381,16 +3493,16 @@
 	 ;(display (list "cstat-cond " cconds ))(newline)
 	 (str-j 
 	  (append
-	   (map (lambda (c x)(format "if(~a){~a}" c (cterm-stat `(begin . ,(cdr x))))) cconds clauses)
+	   (map (lambda (c x)(format "if(~a){~a}" c (in-c-block (lambda () (cterm-stat `(begin . ,(cdr x))))))) cconds clauses)
 	   (list clast))
 	  " else ")))]
      [(or `(if ,E1 ,E2 ,E3) `(begin (if ,E1 ,E2 ,E3)))	
       (format "if( ~a ) { ~a } else { ~a }" 
-	      (cexp E1) (begin-inc-dev-lv (cterm-stat E2))  (begin-inc-dev-lv (cterm-stat E3)) )]
+	      (cexp E1) (begin-inc-dev-lv (in-c-block (lambda () (cterm-stat E2))))  (begin-inc-dev-lv (in-c-block (lambda () (cterm-stat E3)))) )]
      [(or `(if ,E1 ,E2)  `(begin (if ,E1 ,E2)) `(when ,E1 ,E2) `(begin (when ,E1 ,E2)))
-      (format "if( ~a ){~a}" (cexp E1) (begin-inc-dev-lv (cterm-stat E2)) ) ]
+      (format "if( ~a ){~a}" (cexp E1) (begin-inc-dev-lv (in-c-block (lambda () (cterm-stat E2)))) ) ]
      [(or `(unless ,E1 ,E2) `(begin (unless ,E1 ,E2)))
-      (format "if( ~a ){}else{~a}" (cexp E1) (begin-inc-dev-lv (cterm-stat E2) )) ]
+      (format "if( ~a ){}else{~a}" (cexp E1) (begin-inc-dev-lv (in-c-block (lambda () (cterm-stat E2))) )) ]
      [`(begin ,E ...)
       ;(begin-inc-dev-lv
       (let* ([saved integ-share-plan]
@@ -3413,10 +3525,28 @@
      [`(let ((,L (lambda ,params ,E ... ))),L)
       (cterm-exp expr)]
      [`(let (,V ... ) ,E ...)
-      (let* ((cvarsinit (map (lambda (e) (clet-binding (car e) (cadr e) E)) V)))
-	(str-a (str-j cvarsinit ";") ";"
-	       (begin-inc-dev-lv 	       
-		(cterm-stat `(begin . ,E)))))]
+      (let* ((cn (map (lambda (e) (cname (car e))) V))
+	     ;; an init reads the outer variable of a name bound here
+	     (self (mentions-cname? (map cadr V) cn))
+	     (wrap (or self (ormap (lambda (c) (member c fn-declared)) cn)))
+	     (cvarsinit (map (lambda (e) (clet-binding (car e) (cadr e) E)) V))
+	     (temps (if self
+			(map (lambda (c n) (init-through-temp c n "_let_init")) cvarsinit cn)
+			'()))
+	     (cvarsinit (if self (map cdr temps) cvarsinit)))
+	(if wrap
+	    (str-a "{"
+		   (if self (str-a (apply str-a (map car temps)) "{") "")
+		   (str-j cvarsinit ";") ";"
+		   (begin-inc-dev-lv
+		    (in-c-block (lambda () (cterm-stat `(begin . ,E))) cn))
+		   (if self "}" "")
+		   "}")
+	    (begin
+	      (set! fn-declared (append cn fn-declared))
+	      (str-a (str-j cvarsinit ";") ";"
+		     (begin-inc-dev-lv 	       
+		      (cterm-stat `(begin . ,E)))))))]
      [`(do  ,bindings ,pred ,E ... )
       #:when (cuda-kernel-plan bindings pred E)
       (cuda-kernel-code (cuda-kernel-plan bindings pred E) bindings pred E
@@ -3442,7 +3572,22 @@
 	    ;; through a temporary first.  An init that reads the outer
 	    ;; variable of a loop variable's name is likewise evaluated
 	    ;; before any of them is declared.  No directive on these.
-	    (multi (and (pair? bindings) (pair? (cdr bindings))))
+	    ;; A loop that is a statement and whose result expression does
+	    ;; something (a set!, a call) runs that expression once after
+	    ;; the loop, where the variables are still in scope: the same
+	    ;; block.
+	    (tail-stat (and (equal? cterm-stat cstat-semi)
+			    (pair? (cdr pred))
+			    (pair? (cadr pred))
+			    (not (equal? (cadr pred) '(void)))))
+	    ;; With one variable that the result expression does not read,
+	    ;; the loop keeps its usual form (and its directive) and the
+	    ;; expression simply follows it.
+	    (tail-after (and tail-stat
+			     (pair? bindings) (null? (cdr bindings))
+			     (not (mentions-cname? (cadr pred) (list (cname (caar bindings)))))))
+	    (multi (or (and tail-stat (not tail-after))
+		       (and (pair? bindings) (pair? (cdr bindings)))))
 	    (stepped (filter (lambda (e) (pair? (cddr e))) bindings))
 	    (cross (and multi
 			(ormap (lambda (e)
@@ -3452,26 +3597,21 @@
 	    (prag (car pplan))
 	    (cvarsinit (map (lambda (e) (cexp `(define ,(car e) ,(cadr e)))) bindings))
 	    (do-tmp (lambda (e) (format "~a_do_next" (cexp (car e)))))
-	    (shadow (and multi
-			 (ormap (lambda (e) (sexp-mentions? (cadr e) (map car bindings)))
-				bindings)))
+	    ;; by the C++ name: alpha conversion may have renamed the inner
+	    ;; variable (a -> a1), and both are emitted as a
+	    (shadow (mentions-cname? (map cadr bindings)
+				     (map (lambda (e) (cname (car e))) bindings)))
+	    (do-temps (if shadow
+			  (map (lambda (c e) (init-through-temp c (cname (car e)) "_do_init"))
+			       cvarsinit bindings)
+			  '()))
+	    (do-shadow-pre (apply str-a (map car do-temps)))
+	    (cvarsinit (if shadow (map cdr do-temps) cvarsinit))
+	    (do-cn (map (lambda (e) (cname (car e))) bindings))
 	    (do-pre (if multi
-			(str-a (if shadow
-				   (apply str-a
-					  (map (lambda (e)
-						 (format "auto ~a_do_init = ~a;" (cexp (car e)) (cexp (cadr e))))
-					       bindings))
-				   "")
+			(str-a do-shadow-pre
 			       (if shadow "{" "")
-			       (apply str-a
-				      (map (lambda (e c)
-					     (if shadow
-						 ;; "type name = init" with the init replaced
-						 (format "~a = ~a_do_init;"
-							 (car (string-split c " = " #:trim? #f))
-							 (cexp (car e)))
-						 (str-a c ";")))
-					   bindings cvarsinit))
+			       (apply str-a (map (lambda (c) (str-a c ";")) cvarsinit))
 			       (if cross
 				   (apply str-a (map (lambda (e)
 						       (format "decltype(~a) ~a = ~a;"
@@ -3482,18 +3622,17 @@
 	    (do-head (if multi "" (str-j cvarsinit ",")))
 	    ;; under a directive the step is OpenMP's canonical v += s: g++
 	    ;; refuses v = (v+s), the plain form, inside a function template
-	    (cvarsnext (map (lambda (e)
-			      (match (list prag (caddr e))
-				[(list (not "") `(+ ,(== (car e)) ,s))
-				 (format "~a += ~a" (cexp (car e)) (cexp s))]
-				[_ (cexp `(set! ,(car e) ,(caddr e)))]))
-			    stepped))
 	    (cvarsnext (if cross
 			   (append (map (lambda (e) (format "~a = ~a" (do-tmp e) (cexp (caddr e))))
 					stepped)
 				   (map (lambda (e) (format "~a = ~a" (cexp (car e)) (do-tmp e)))
 					stepped))
-			   cvarsnext))
+			   (map (lambda (e)
+				  (match (list prag (caddr e))
+				    [(list (not "") `(+ ,(== (car e)) ,s))
+				     (format "~a += ~a" (cexp (car e)) (cexp s))]
+				    [_ (cexp `(set! ,(car e) ,(caddr e)))]))
+				stepped)))
 	    ;; under a directive the test is OpenMP's canonical form (i < n,
 	    ;; i <= n), which MSVC requires and which the counts the
 	    ;; directive was granted on (loop-trip-count) imply
@@ -3512,7 +3651,7 @@
 		  (set! in-parallel-loop (or outer (not (equal? prag ""))))
 		  (let ([r (if (null? E) ""
 			       (begin-inc-dev-lv
-				(str-a "{" (cstat-semi `(begin . ,E)) "}")))])
+				(str-a "{" (in-c-block (lambda () (cstat-semi `(begin . ,E))) do-cn) "}")))])
 		    (set! in-parallel-loop outer)
 		    r))))
 	(if ii ii
@@ -3520,11 +3659,15 @@
 	(if multi
 	    (str-a "{" do-pre
 		   (if (or (equal? cterm-stat cstat-semi) ( <  (length pred) 2))
-		       (str-a (format "for( ; ~a ; ~a )" cend (str-j cvarsnext ",")) cb)
+		       (str-a (format "for( ; ~a ; ~a )" cend (str-j cvarsnext ","))
+			      (if (equal? cb "") "{}" cb)
+			      (if tail-stat (cstat-semi (cadr pred)) ""))
 		       (str-a
 			(format "for( ;; ~a )" (str-j cvarsnext ","))
-			(format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (cterm-stat (cadr pred)) (begin-inc-dev-lv (cstat-semi `(begin . ,E))))))
+			(format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (keep-pre-cexp (lambda () (in-c-block (lambda () (cterm-stat (cadr pred)))))) (begin-inc-dev-lv (in-c-block (lambda () (cstat-semi `(begin . ,E))))))))
 		   (if shadow "}}" "}"))
+	(str-a
+	 (if shadow (str-a "{" do-shadow-pre) "")
 	(if (or (equal? cterm-stat cstat-semi) ( <  (length pred) 2))
 	    (let ([loop (lambda (test)
 			  (format "for( ~a ; ~a ; ~a )" do-head test (str-j cvarsnext ",")))])
@@ -3532,11 +3675,14 @@
 		  ;; the directive only where it pays; the else branch is
 		  ;; the plain loop the compiler optimises as serial code
 		  (str-a "if( " (cdr pplan) " ) {" prag (loop cend) cb "} else {"
-			 (loop cend) cb "}")
-		  (str-a prag (loop cend) cb)))
+			 (loop cend) cb "}"
+			 (if tail-after (cstat-semi (cadr pred)) ""))
+		  (str-a prag (loop cend) (if (and tail-after (equal? cb "")) "{}" cb)
+			 (if tail-after (cstat-semi (cadr pred)) ""))))
 	    (str-a 
 	     (format "for( ~a ;; ~a )" do-head (str-j cvarsnext ","))
-	     (format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (cterm-stat (cadr pred)) (begin-inc-dev-lv (cstat-semi `(begin . ,E))))))))))]
+	     (format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (keep-pre-cexp (lambda () (in-c-block (lambda () (cterm-stat (cadr pred)))))) (begin-inc-dev-lv (in-c-block (lambda () (cstat-semi `(begin . ,E))))))))
+	 (if shadow "}" ""))))))]
      [_ (cterm-exp  expr)]
      ))
   ;; Set around each function body: a void function must not return a
@@ -3697,7 +3843,7 @@
 		    (inc-lv)
 		    (set! current-fn-ret-void (equal? (cpptype lambda-ret-type) "void"))
 		    (set! cuda-sync-active (and (cuda-mode?) (memq F (cuda-active-fns)) #t))
-		    (let ([body (cstat-ret (cons 'begin E))]) ;;func body
+		    (let ([body (with-fn-declared params (lambda () (cstat-ret (cons 'begin E))))]) ;;func body
 		      (set! current-fn-ret-void #f)
 		      (set! cuda-sync-active #f)
 		      body)))
