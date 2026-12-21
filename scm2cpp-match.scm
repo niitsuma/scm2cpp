@@ -301,6 +301,68 @@
 ;; Set while a marked array's declaration or vector-set! is emitted, so
 ;; int-elem keeps std::int64_t for its rows too (nested make-vector fills).
 (define int64-now (make-parameter #f))
+;; (letrec ((f (lambda ..)) (g (lambda ..))) body ..) with two or more
+;; lambdas that call each other: a closure's struct cannot name one
+;; defined after it.  When every lambda is closed -- it reads nothing but
+;; the letrec's own names and top-level ones -- they are top-level
+;; functions under another name, and are lifted there (OUTER-f, OUTER-g)
+;; before the function they stood in.  A lambda that reads a local of the
+;; enclosing function is left where it is.
+(define (lift-letrecs prog)
+  (define forms (match prog [`(begin ,fs ...) fs] [_ (list prog)]))
+  (define top-names
+    (append-map (lambda (f)
+		  (match f
+		    [`(define (,n ,_ ...) ,_ ...) (list n)]
+		    [`(define ,(? symbol? n) ,_) (list n)]
+		    [_ '()]))
+		forms))
+  (define taken top-names)
+  (define (fresh outer n)
+    (let loop ([c (string->symbol (format "~a-~a" outer n))] [k 2])
+      (if (memq c taken)
+	  (loop (string->symbol (format "~a-~a~a" outer n k)) (+ k 1))
+	  (begin (set! taken (cons c taken)) c))))
+  (define (subst e al)
+    (cond [(symbol? e) (cond [(assq e al) => cdr] [else e])]
+	  [(and (pair? e) (eq? (car e) 'quote)) e]
+	  [(pair? e) (cons (subst (car e) al) (subst (cdr e) al))]
+	  [else e]))
+  (define lifted '())
+  (define (walk outer e)
+    (match e
+      [`(quote ,_) e]
+      [`(letrec ((,(? symbol? ns) (lambda ,pss ,bodies ...)) ..2) ,body ...)
+       #:when (and (andmap list? pss)
+		   ;; none of the names is bound again inside
+		   (null? (filter (lambda (b) (memq b ns))
+				  (append (append-map bound-names bodies)
+					  (apply append pss)
+					  (append-map bound-names body))))
+		   (andmap (lambda (ps bd)
+			     (andmap (lambda (v) (or (memq v ns) (memq v top-names)))
+				     (sexp-free-var `(lambda ,ps ,@bd))))
+			   pss bodies))
+       (let* ([al (map (lambda (n) (cons n (fresh outer n))) ns)])
+	 (for ([n ns] [ps pss] [bd bodies])
+	   (set! lifted
+		 (cons `(define (,(cdr (assq n al)) ,@ps) ,@(walk outer (subst bd al)))
+		       lifted)))
+	 (let ([b (walk outer (subst body al))])
+	   (if (null? (cdr b)) (car b) `(begin ,@b))))]
+      [(? pair?) (cons (walk outer (car e)) (walk outer (cdr e)))]
+      [_ e]))
+  (define out
+    (append-map
+     (lambda (f)
+       (match f
+	 [`(define (,n ,ps ...) ,body ...)
+	  (set! lifted '())
+	  (let ([b (walk n body)])
+	    (append (reverse lifted) (list `(define (,n ,@ps) ,@b))))]
+	 [_ (list f)]))
+     forms))
+  (match prog [`(begin ,_ ...) `(begin ,@out)] [_ (if (null? (cdr out)) (car out) `(begin ,@out))]))
 (define (take-int64-elements prog)
   (set! int64-elem-names '())
   (let walk ([f prog])
@@ -2597,7 +2659,10 @@
        lambda-obj-name 
        (begin
 	 ;; (set! freevars (lset-difference equal?  freevars (list lambda-obj-name))) 
-	 (set! cdef-lambda-obj (format "~a(~a)" (cname lambda-obj-name) (svars->crefs freevars)))
+	 ;; with nothing captured, "name()" would declare a function
+	 (set! cdef-lambda-obj (if (null? freevars)
+				   (cname lambda-obj-name)
+				   (format "~a(~a)" (cname lambda-obj-name) (svars->crefs freevars))))
 	 (set! c-local-init-args
 	       (map (lambda (x)
 		      (let ([tstr (if (equal? x lambda-obj-name)
@@ -2718,7 +2783,7 @@
 	     )
 	    (str-a (cname lambda-name)
 		   "(" (str-j (map cname own-frees) ",")")"
-		   "(" (str-j (map cexp (map cadr V)) ",")")"))
+		   "(" (str-j (map cexp-arg (map cadr V)) ",")")"))
 	  ]
 	 [`(let ((,L (lambda ,params ,E ... ))),L)
 	  (let ((lambda-name L )
@@ -2867,17 +2932,17 @@
 			     [else E0-cstr])]
 			   [ret
 			;(str-a E0-cstr1 "(" (str-j (map cexp-cond-cast Es Params) ",") ")")
-			    (str-a E0-cstr1 "(" (str-j (map cexp Es) ",") ")")
+			    (str-a E0-cstr1 "(" (str-j (map cexp-arg Es) ",") ")")
 			    ])
 		      (set! env-type-local env-type-local-old)
 		      (set! unknown-type-list unknown-type-list-old )
 		      ret) )]
-		 [ _  (str-a E0-cstr "(" (str-j (map cexp Es) ",") ")")]
+		 [ _  (str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")]
 	  	 ))
 	(let ([E0-cstr (if (symbol? E0) (cname E0) (cexp E0))])
 	    (if (null? Es)
 		(str-a E0-cstr  "()")
-		;(str-a E0-cstr "(" (str-j (map cexp Es) ",") ")")
+		;(str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")
 
 		(let ([E0-type (expr->type E0)])
 		  (match 
@@ -2887,10 +2952,10 @@
 		     E0-cstr
 		     "("
 		     (str-j 
-		      (map cexp-cond-cast Es Params) 
+		      (map (lambda (e p) (if (fresh-container? e) (cexp-arg e) (cexp-cond-cast e p))) Es Params) 
 		      ",") ")" )]
 		   [ _ 
-		    (str-a E0-cstr "(" (str-j (map cexp Es) ",") ")")]
+		    (str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")]
 		   ))
 		))
 	)]
@@ -2900,6 +2965,14 @@
 	  (format " error_in_gen_cexp ~a " expr-local) ]
 	 ))))
 
+  ;; An argument that is a vector or list made on the spot is a
+  ;; temporary, and a parameter that is written through is a non-const
+  ;; reference, which a temporary cannot bind.  scm2cpp::lv hands it
+  ;; over as an lvalue; it lives to the end of the call's expression.
+  (define (fresh-container? e)
+    (and (pair? e) (memq (car e) '(vector make-vector list vector-copy)) #t))
+  (define (cexp-arg e)
+    (if (fresh-container? e) (format "scm2cpp::lv(~a)" (cexp e)) (cexp e)))
   (define (cexp-with-cast expr-local t-cast)
     (cond
      [(eq? t-cast Number)  (format "scm2cpp::get_number(~a)" (cexp expr-local))]
@@ -2959,6 +3032,33 @@
 	  [(symbol? e) (let ([t (vtype e)])
 			 (and (symbol? t) (regexp-match? #rx"^Int" (symbol->string t))))]
 	  [else #f]))
+  ;; and / or over a number: Scheme takes every number as true and gives
+  ;; back the operand, C++ gives a bool and takes 0 as false.  Said at
+  ;; translation, since the types are settled.
+  (define (plainly-number? e)
+    (match e
+      [(? number?) #t]
+      [(? symbol? x) (let ([t (vtype x)])
+		       (and (symbol? t) (regexp-match? #rx"^(Double|Float|Int)" (symbol->string t))))]
+      [`(,(or '+ '- '* '/ 'quotient 'remainder 'modulo 'max 'min 'abs 'expt 'sqrt) ,_ ...) #t]
+      [_ #f]))
+  (define (warn-numeric-truth op es)
+    (when (ormap plainly-number? es)
+      (eprintf "warning: (~a ..) has the number ~s as an operand: Scheme takes every number as true and returns the operand, C++ gives a bool and takes 0 as false~n"
+	       op (let ([e (car (filter plainly-number? es))]) (if (symbol? e) (orgn e) e)))))
+  ;; an expression whose value is a double on the face of it
+  (define (plainly-double? e)
+    (match e
+      [(? real? x) (inexact? x)]
+      [(? symbol? x) (let ([t (vtype x)])
+		       (and (symbol? t) (regexp-match? #rx"^(Double|Float)" (symbol->string t))))]
+      [`(vector-ref ,v ,_)
+       (let ([r (let root ([v v]) (match v [`(vector-ref ,w ,_) (root w)] [_ v]))])
+	 (and (symbol? r)
+	      (regexp-match? #rx"double" (format "~a" (sexp->cpptype r)))))]
+      [`(,(or '/ 'exact->inexact 'sqrt 'exp 'log 'sin 'cos 'tan 'atan 'floor 'ceiling 'round 'truncate) ,_ ...) #t]
+      [`(,(or '+ '- '* 'max 'min 'abs 'expt) ,xs ...) (ormap plainly-double? xs)]
+      [_ #f]))
   (define (cexp expr [t-ref NoType])
     (if (and (not (int64-now))
              (match expr
@@ -3031,8 +3131,18 @@
      [`(abs ,X) (c-includes-add "<cmath>") (format "std::abs(~a)" (cexp-num  X)) ]
      [`(floor ,X) (c-includes-add "<cmath>") (format "std::floor(~a)" (cexp-num X)) ]
      [`(ceiling ,X) (c-includes-add "<cmath>") (format "std::ceil(~a)" (cexp-num X)) ]
+     ;; round is to even on a tie, as Scheme's ((round 2.5) is 2.0):
+     ;; nearbyint in the default rounding mode, not C's round
+     [`(round ,X) (c-includes-add "<cmath>") (format "std::nearbyint(~a)" (cexp-num X)) ]
+     [`(truncate ,X) (c-includes-add "<cmath>") (format "std::trunc(~a)" (cexp-num X)) ]
+     [`(gcd ,X ,Y) (c-includes-add "<numeric>") (format "std::gcd(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
+     [`(lcm ,X ,Y) (c-includes-add "<numeric>") (format "std::lcm(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
+     [`(integer? ,X) (format "scm2cpp::is_integer(~a)" (cexp-num X)) ]
      ;; (expt x y) is the C library's pow, as numerical code written in C
      ;; calls it (scikit-learn's invscaling step, eta0 / pow(t, power_t))
+     ;; Two integers: the exact power, as Scheme's (scm2cpp::expt).
+     [`(expt ,(? exact-int-operand? X) ,(? exact-int-operand? Y))
+      (format "scm2cpp::expt(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
      [`(expt ,X ,Y) (c-includes-add "<cmath>") (format "std::pow(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
      ;; Truncation toward zero matches R5RS only for non-negative values,
      ;; which is what (inexact->exact (floor x)) feeds it.
@@ -3054,8 +3164,12 @@
      ;; Scheme gives #t and #f respectively.
      [`(and) "true"]
      [`(or)  "false"]
-     [`(and ,E ...) (format "(~a)" (string-join (map cexp E) " && "))]
-     [`(or  ,E ...) (format "(~a)" (string-join (map cexp E) " || "))]
+     [`(and ,E ...) (warn-numeric-truth 'and E) (format "(~a)" (string-join (map cexp E) " && "))]
+     [`(or  ,E ...) (warn-numeric-truth 'or E) (format "(~a)" (string-join (map cexp E) " || "))]
+     [`(,(and op (or 'char=? 'char<? 'char>? 'char<=? 'char>=?)) ,X ,Y)
+      (format "(~a ~a ~a)" (cexp X)
+	      (case op [(char=?) "=="] [(char<?) "<"] [(char>?) ">"] [(char<=?) "<="] [else ">="])
+	      (cexp Y))]
      [`(zero? ,X) (format "(~a == 0 )" (cexp-num  X)) ]
      [`(positive? ,X) (format "(~a > 0 )" (cexp-num  X)) ]
      [`(negative? ,X) (format "(~a < 0 )" (cexp-num  X)) ]
@@ -3080,11 +3194,17 @@
      ;; list holds a single element, so (- x) came out as (x): the negation was
      ;; dropped and no error was reported.  A one-argument + or * is indeed the
      ;; argument itself, but - negates and / takes the reciprocal.
-     ;; Two exact integers: Scheme's quotient is the exact rational, C++'s
-     ;; the truncated integer.  Said, not changed: the types are settled.
+     ;; Two integers: the inferencer types (/ a b) as a double, and C++
+     ;; would divide as integers and truncate.  Scheme's value is the
+     ;; exact fraction; the double is its value.
      [`(/ ,(? exact-int-operand? X) ,(? exact-int-operand? Y))
-      (eprintf "warning: (/ ~s ~s) divides two integers: C++ truncates where Scheme gives the exact fraction; write (quotient ..) or make an operand inexact~n" X Y)
-      (format "(~a/~a)" (cexp-num X) (cexp-num Y))]
+      (format "(double(~a)/~a)" (cexp-num X) (cexp-num Y))]
+     ;; Neither operand is plainly a double (a sum of integers over a
+     ;; count, say): scm2cpp::div divides integers as doubles and
+     ;; anything else as / does.
+     [`(/ ,X ,Y)
+      #:when (not (or (plainly-double? X) (plainly-double? Y)))
+      (format "scm2cpp::div(~a, ~a)" (cexp-num X) (cexp-num Y))]
      [`(- ,X) (format "(-(~a))" (cexp-num X))]
      [`(/ ,X) (format "(1.0/(~a))" (cexp-num X))]
      [`( ,(? op-num-num-num? Op) ,V-list ...)
@@ -3450,6 +3570,13 @@
             (container-type? (vtype v)))
        (eprintf "warning: ~a is a copy of a row of ~a: it is re-pointed, captured, or the array is re-pointed, handed whole to a call or has the row replaced in its scope, where Scheme would share the row~n"
                 (cname v) (cexp (vref-root init)))
+       (cexp `(define ,v ,init))]
+      ;; The other name is assigned in the scope -- the swap
+      ;; (let ((t a)) (set! a b) (set! b t)) -- so a reference to it
+      ;; would see the new contents: the copy is what t must keep.
+      [(and (symbol? init)
+	    (container-type? (vtype v))
+	    (set!-repoints? body init (gensym)))
        (cexp `(define ,v ,init))]
       [(and (symbol? init)
 	    (container-type? (vtype v))
@@ -3967,6 +4094,7 @@
     (define minimal-names
       '("make_array" "filled_array" "integral_image" "monoid_table"
         "mt_add" "mt_mul" "mt_min" "mt_max" "span" "cspan" "min" "max"  ; min2 max2, read without the digit
+        "modulo" "div" "expt" "is_integer" "lv"  ; arithmetic helpers beside min2 max2
         "omp_team"))  ; the team size on every omp directive; defined above the gate
     (define (minimal-text? txt)
       (and (not (regexp-match? #rx"boost" txt))
@@ -4151,6 +4279,7 @@
 	 (assign-convert
 	 (index-repointed-rows
 	 (rewrite-named-let
+	  (lift-letrecs
 	  (take-int64-elements
 	  (call-with-input-string 
 	  (string-append 
@@ -4161,7 +4290,7 @@
 	    (lower-blas-maybe
 	     (derive-source-maybe scmcode-pre-expand-macro-str)))
 	  ")")
-	   (lambda (p) (read p))))))))))))
+	   (lambda (p) (read p)))))))))))))
     (lambda (h c)
       (list 
        (cpp-code-string-indent h)

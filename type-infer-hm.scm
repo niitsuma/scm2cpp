@@ -196,10 +196,13 @@
 ;;;; ---------------- operators ----------------
 
 (define numeric-ops '(+ - * max min))
-(define int-ops '(quotient remainder modulo))
-(define compare-ops '(= < > <= >= eq? eqv? equal? char=? string=?))
-(define float-ops '(sqrt sin cos tan exp log asin acos atan exact->inexact floor))
-(define pred-ops '(zero? even? odd? negative? positive? null? pair? number? string? symbol?))
+(define int-ops '(quotient remainder modulo gcd lcm))
+(define compare-ops '(= < > <= >= eq? eqv? equal? char=? string=?
+                      char<? char>? char<=? char>=?))
+(define float-ops '(sqrt sin cos tan exp log asin acos atan exact->inexact floor
+                    ceiling round truncate))
+(define pred-ops '(zero? even? odd? negative? positive? null? pair? number? string? symbol?
+                   integer?))
 ;; (name (argument-type ...) result-type); 'any leaves an argument open.
 (define string-ops
   `((string-length (,String) ,Int)
@@ -481,6 +484,16 @@
                widest)]))]
        [`(,(? (lambda (o) (memq o float-ops)) _) ,args ...)
         (for-each (lambda (a) (infer env a)) args) Double]
+       ;; abs has its argument's type.  expt is a double as soon as one
+       ;; operand is, an integer when both are; with an operand still
+       ;; open the result stays open, as it was before expt had a rule
+       ;; (nothing is forced on the operand).
+       [`(abs ,x) (infer env x)]
+       [`(expt ,a ,b)
+        (let ([ws (list (walk (infer env a)) (walk (infer env b)))])
+          (cond [(memq Double ws) Double]
+                [(andmap (lambda (w) (eq? w Int)) ws) Int]
+                [else (fresh-tvar!)]))]
        ;; Truncation to an integer; the argument may be any numeric.
        [`(inexact->exact ,x) (infer env x) Int]
        ;; A copy has the type of what it copies.

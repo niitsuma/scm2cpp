@@ -110,6 +110,25 @@ SCM2CPP_FN inline typename std::common_type<A, B>::type modulo(A a, B b)
 { typedef typename std::common_type<A, B>::type T;
   T r = T(a) % T(b);
   return (r != 0 && ((r < 0) != (T(b) < 0))) ? r + T(b) : r; }
+// A temporary as an lvalue, for a parameter taken by reference; the
+// temporary lives to the end of the full expression it is made in.
+template <class T>
+SCM2CPP_FN inline T & lv(T && t) { return t; }
+// (/ a b): of two integers the quotient as a double (Scheme's exact
+// fraction, as near as a double holds it); otherwise C++'s own /.
+template <class A, class B>
+SCM2CPP_FN inline typename std::enable_if<std::is_integral<A>::value && std::is_integral<B>::value, double>::type
+div(A a, B b) { return static_cast<double>(a) / static_cast<double>(b); }
+template <class A, class B>
+SCM2CPP_FN inline typename std::enable_if<!(std::is_integral<A>::value && std::is_integral<B>::value), decltype(std::declval<A>() / std::declval<B>())>::type
+div(A a, B b) { return a / b; }
+// (expt a b) of two integers, b >= 0: the exact power, by squaring.
+SCM2CPP_FN inline std::int64_t expt(std::int64_t a, std::int64_t b)
+{ std::int64_t r = 1; while (b > 0) { if (b & 1) r *= a; a *= a; b >>= 1; } return r; }
+// (integer? x): an integer type always is; a double when it has no fraction.
+SCM2CPP_FN inline bool is_integer(std::int64_t) { return true; }
+SCM2CPP_FN inline bool is_integer(int) { return true; }
+SCM2CPP_FN inline bool is_integer(double x) { return x == static_cast<double>(static_cast<long long>(x)); }
 }
 
 // Under SCM2CPP_MINIMAL (a numeric kernel's header) none of this is
