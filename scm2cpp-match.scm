@@ -2768,6 +2768,19 @@
   ;; index arithmetic overflows at 2^31; an element of an integer array
   ;; stays int, so index arrays keep their size and numpy's int32.
   (define (int-elem c) (if (and (equal? c "std::int64_t") (not (int64-now))) "int" c))
+  ;; The C++ type of a run-time length vector of elements E.  A vector of
+  ;; booleans is the runtime's bool_vector, one byte each: std::vector<bool>
+  ;; packs 64 into a word, so two threads writing different elements write
+  ;; the same word, and it has no element pointer to make a view from.
+  ;;[ja] 要素型 E の可変長ベクタの C++ 型。論理値は 1 要素 1 バイトの
+  ;;[ja] bool_vector にする。std::vector<bool> は 64 要素を 1 語に詰めるので、
+  ;;[ja] 別々の要素への書き込みがスレッド間でぶつかり、ビューも作れない。
+  (define (vector-of e)
+    (cond [(equal? e "bool") (c-includes-add "\"scm2cpp.hpp\"") "scm2cpp::bool_vector"]
+          [else (format "std::vector<~a>" e)]))
+  (define (vector-of-match t)
+    (if (equal? t "scm2cpp::bool_vector") (list t "bool")
+        (regexp-match #px"^std::vector<(.+)>$" t)))
   (define (cpptype-elem t) (int-elem (cpptype t)))
   (define (sexp->cpptype-elem e) (int-elem (sexp->cpptype e)))
   (define (cpptype t);;type->cpptype
@@ -2832,13 +2845,13 @@
       (format "std::array<~a,~a>" (cpptype-elem V) N  )]
      [`(make-vector ,N ,V) 
       (c-includes-add "<vector>" )
-      (format "std::vector<~a>" (cpptype-elem V)  )]
+      (vector-of (cpptype-elem V))]
      [`(make-list ,(? number? N) ,V) 
       (c-includes-add "<array>" )
       (format "std::array<~a,~a>" (cpptype-elem V) N  )]
      [`(make-list ,N ,V) 
       (c-includes-add "<vector>" )
-      (format "std::vector<~a>" (cpptype-elem V)  )]
+      (vector-of (cpptype-elem V))]
      [`(vector ,params ... )
       (let ((tps (map cpptype-elem params))) 
 	(if (list-all-equal? tps)
@@ -2996,7 +3009,7 @@
       [`((make-vector ,N ,V2) (make-vector ,_ ,(? settled-elem-type? T2)))
        #:when (serial-vectors?)
        (c-includes-add "<vector>")
-       (format "std::vector<~a>(~a,~a)" (cpptype-elem T2) (cexp N) (cexp-typed V2 T2))]
+       (format "~a(~a,~a)" (vector-of (cpptype-elem T2)) (cexp N) (cexp-typed V2 T2))]
       [_ (cexp V)]))
   (define (elem-type-of X)
     (match (expr->type X) [`(make-vector ,_ ,T) T] [_ #f]))
@@ -3080,7 +3093,7 @@
 	      (map (lambda (t r orig)
 		     (let* ([t (int64-elem (orgn orig) (or (funtype-cpp orig) t))]
 			    [sp (and (not (eq? r 'binding))
-				     (regexp-match #px"^std::vector<(.+)>$" t))])
+				     (vector-of-match t))])
 		       (cond
 			[(and sp r mutated (not (memq orig mutated)))
 			 (c-includes-add "\"scm2cpp.hpp\"")
@@ -3117,7 +3130,7 @@
 		  (let-values ([(t r) (sarg->cpptype/ref v)])
 		    (let* ([t (int64-elem (orgn v) (or (funtype-cpp v) t))]
 			   [sp (and (not (eq? r 'binding))
-			            (regexp-match #px"^std::vector<(.+)>$" t))])
+			            (vector-of-match t))])
 		      (cond
 		       [(and sp r mutated (not (memq v mutated)))
 			(format "scm2cpp::cspan<~a> ~a;~n" (cadr sp) (cname v))]
@@ -3887,7 +3900,7 @@
       (c-includes-add "<vector>")
       ;; N is an expression here, not a literal, and must be translated;
       ;; it reached the output as a raw s-expression before.
-      (format "std::vector<~a> ~a(~a,~a)" (vector-elem-cpptype X V) (cexp X) (cexp N)
+      (format "~a ~a(~a,~a)" (vector-of (vector-elem-cpptype X V)) (cexp X) (cexp N)
 	      (cexp-typed V (elem-type-of X)))]
      [(or `(make-vector ,(? number? N) ,V)
 	  `(make-list ,(? number? N) ,V))
@@ -3900,7 +3913,7 @@
       ;; The extent is an expression -- (* n n) reaches here from a
       ;; make-vector in return position -- so it must go through cexp;
       ;; written raw it comes out as prefix Scheme inside the C++.
-      (format "std::vector<~a>(~a,~a)" (sexp->cpptype-elem V) (cexp N) (cexp V))]
+      (format "~a(~a,~a)" (vector-of (sexp->cpptype-elem V)) (cexp N) (cexp V))]
      ;; A (vector e ...) literal. Inference already types it as a
      ;; fixed-extent array of the first element's type; the runtime's
      ;; make_array builds that boost::array in one expression, casting
@@ -4763,7 +4776,7 @@
     ;;[ja] 最小ランタイムの範囲内で使ってよい scm2cpp:: 名の許可一覧。
     (define minimal-names
       '("make_array" "filled_array" "integral_image" "monoid_table"
-        "mt_add" "mt_mul" "mt_min" "mt_max" "span" "cspan" "min" "max"  ; min2 max2, read without the digit
+        "mt_add" "mt_mul" "mt_min" "mt_max" "span" "cspan" "bool_vector" "min" "max"  ; min2 max2, read without the digit
         "modulo" "div" "expt" "is_integer" "lv"  ; arithmetic helpers beside min2 max2
         "omp_team"))  ; the team size on every omp directive; defined above the gate
     ;;[ja] 生成テキスト txt が最小ランタイムだけで足りるかを返す。

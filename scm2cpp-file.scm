@@ -335,6 +335,7 @@
        => (lambda (m) (list (cadr m) (string->number (caddr m)) #f))]
       [(regexp-match #px"^scm2cpp::c?span<\\s*([a-z:_0-9]+)\\s*>$" t)
        => (lambda (m) (list (cadr m) #f #t))]
+      [(equal? t "scm2cpp::bool_vector") (list "bool" #f #f)]
       [(regexp-match #px"^std::vector<\\s*([a-z:_0-9]+)\\s*>$" t)
        => (lambda (m) (list (cadr m) #f #f))]
       [else #f]))
@@ -383,7 +384,9 @@
                              (for/list ([k dynamic])
                                (match k
                                  [`(array ,n ,et ,_ ,view)
-                                  (format "  std::vector<~a> ~a_v(~a, ~a + ~a_len);\n" et n n n n)])))]
+                                  (format "  ~a ~a_v(~a, ~a + ~a_len);\n"
+                                          (if (equal? et "bool") "scm2cpp::bool_vector" (format "std::vector<~a>" et))
+                                          n n n n)])))]
                  [post (apply string-append
                               (for/list ([k dynamic])
                                 (match k
