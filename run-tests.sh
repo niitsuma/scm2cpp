@@ -27,8 +27,18 @@ TIMEOUT=${TIMEOUT:-300}
 # --quick: the unit checks and the probes of small programs only, the
 # translator's forms without the kernels and the packages.  This is what
 # tools/hooks/pre-commit runs; it does not replace the full suite.
-QUICK=
-if [ "${1:-}" = --quick ]; then QUICK=1; shift; fi
+# --part 1 | --part 2: one half of the full suite, for the two CI jobs
+# that run side by side (.github/workflows/tests.yml).  1 is the unit
+# checks, every case under the default inference, the -P omp round and
+# the range folds (whose checks read the default round's logs); 2 is the
+# relational round, the kernels, the packages and the bindings.  Every
+# check is in exactly one of them; with no option both run.
+QUICK=; PART=
+case "${1:-}" in
+    --quick) QUICK=1; shift;;
+    --part) PART=${2:-}; shift 2
+            case $PART in 1|2) ;; *) echo "run-tests.sh: --part takes 1 or 2" >&2; exit 2;; esac;;
+esac
 OUT=${1:-/tmp/scm2cpp-testresult.txt}
 : > "$OUT"
 
@@ -114,6 +124,7 @@ work=${SCM2CPP_WORK:-/tmp/scm2cpp-t}
 rm -rf "$work"; mkdir -p "$work"
 pass=0; fail=0
 
+if [ "$PART" != 2 ]; then   # the unit checks, to the matching fi
 # Analysis unit checks run before the translation cases: they need no
 # compiler and fail fast if an analysis regressed.
 if racket test-liveness.rkt >"$work/liveness.log" 2>&1; then
@@ -204,6 +215,7 @@ elif raco scribble --dest "$work/doc" scribblings/scm2cpp.scrbl >"$work/doc.log"
 else
     echo "FAIL(doc-unit)   $(grep -m1 -A2 'check failed' "$work/doc.log" | tr '\n' ' ')" | tee -a "$OUT"; fail=$((fail+1))
 fi
+fi   # the unit checks
 # the cases are translated from copies, so what a case includes is
 # copied beside them at the same relative path (tfs-lasso.scm includes
 # kernel-only/soft-threshold.scm; hash-memo.scm and fib.scm include
@@ -250,9 +262,11 @@ run_case() {
     echo "PASS $base   output=$(head -c 40 "$work/$base.out" | tr '\n' ' ')" | tee -a "$OUT"
     pass=$((pass+1))
 }
-for src in $CASES; do
-    run_case "$src" "" ""
-done
+if [ "$PART" != 2 ]; then
+    for src in $CASES; do
+        run_case "$src" "" ""
+    done
+fi
 # The relational inference again on the cases it settles, so that a
 # change to it (or to a form both inferences must type -- memo-call,
 # hash tables, promises, closures) is tested even though the default
@@ -260,11 +274,12 @@ done
 # typed" or refused); a refused program is typed by Hindley-Milner, so
 # the round checks that the route translates every case correctly.
 # Skipped when the whole suite already runs relational.
-if [ -z "${SCM2CPP_RELATIONAL:-}" ] && [ -z "$QUICK" ]; then
+if [ -z "${SCM2CPP_RELATIONAL:-}" ] && [ -z "$QUICK" ] && [ "$PART" != 1 ]; then
     for src in $CASES; do
         run_case "$src" "-rel" "--inference relational"
     done
 fi
+if [ "$PART" != 2 ]; then   # -P omp and the range folds, to the matching fi
 # The same forms under -P omp, on threads.  The loop patterns are the
 # test of the dependence analysis: a loop whose iterations read what
 # others write -- through a call, a second name, a global, an index two
@@ -385,6 +400,12 @@ if ! timeout "$TIMEOUT" racket scm2cpp-file.scm -t scm2c.typ "$work/one-arm.scm"
     echo "PASS expansion-error" | tee -a "$OUT"; pass=$((pass+1))
 else
     echo "FAIL(expansion-error)   a refused form did not stop the translation" | tee -a "$OUT"; fail=$((fail+1))
+fi
+fi   # -P omp and the range folds
+if [ "$PART" = 1 ]; then
+    echo "---- part 1 PASS=$pass FAIL=$fail" | tee -a "$OUT"
+    [ "$fail" -eq 0 ] || exit 1
+    exit 0
 fi
 # The derivation (--derive): the derive-* probes include the plain
 # residual-form kernels (lasso, elastic net, multi-task), whose bodies
@@ -804,5 +825,5 @@ for bind in $BIND_CASES; do
         fail=$((fail+1))
     fi
 done
-echo "---- PASS=$pass FAIL=$fail" | tee -a "$OUT"
+echo "----${PART:+ part $PART} PASS=$pass FAIL=$fail" | tee -a "$OUT"
 [ "$fail" -eq 0 ] || exit 1
