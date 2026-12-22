@@ -1679,6 +1679,28 @@ namespace scm2cpp {
   inline std::array<T, N> filled_array(T v)
   { std::array<T, N> a; a.fill(v); return a; }
 
+  // A run-time length vector of booleans, one byte an element.
+  // std::vector<bool> packs its elements into words: threads writing
+  // different elements would write the same word, and there is no bool*
+  // for a view to hold.
+  struct bool_vector {
+    struct cell { bool v; };
+    typedef bool value_type;
+    std::vector<cell> c;
+    bool_vector() {}
+    explicit bool_vector(std::size_t n, bool v = false) : c(n, cell{v}) {}
+    bool_vector(const bool* b, const bool* e) { for (; b != e; ++b) c.push_back(cell{*b}); }
+    bool& operator[](std::size_t i) { return c[i].v; }
+    const bool& operator[](std::size_t i) const { return c[i].v; }
+    std::size_t size() const { return c.size(); }
+    bool* data() { return reinterpret_cast<bool*>(c.data()); }
+    const bool* data() const { return reinterpret_cast<const bool*>(c.data()); }
+    bool* begin() { return data(); }
+    bool* end() { return data() + size(); }
+    const bool* begin() const { return data(); }
+    const bool* end() const { return data() + size(); }
+  };
+
   // Dynamic-extent array parameters as views.  A span is one pointer:
   // host code converts to it implicitly from std::vector or std::array,
   // device code from a raw device pointer, and the callee indexes it
@@ -1695,6 +1717,7 @@ namespace scm2cpp {
     SCM2CPP_FN span(T* p) : p(p), n(0) {}
     SCM2CPP_FN span(T* p, std::size_t n) : p(p), n(n) {}
     span(std::vector<T>& v) : p(v.data()), n(v.size()) {}
+    span(bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> span(std::array<T, N>& a) : p(a.data()), n(N) {}
     SCM2CPP_FN T& operator[](std::size_t i) const { return p[i]; }
     T* data() const { return p; }
@@ -1707,6 +1730,7 @@ namespace scm2cpp {
     SCM2CPP_FN cspan(const T* p, std::size_t n) : p(p), n(n) {}
     cspan(span<T> s) : p(s.p), n(s.n) {}
     cspan(const std::vector<T>& v) : p(v.data()), n(v.size()) {}
+    cspan(const bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> cspan(const std::array<T, N>& a) : p(a.data()), n(N) {}
     SCM2CPP_FN const T& operator[](std::size_t i) const { return p[i]; }
     const T* data() const { return p; }

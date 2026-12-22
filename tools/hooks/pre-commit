@@ -1,0 +1,38 @@
+#!/bin/sh
+# Run the quick part of the suite (run-tests.sh --quick) on what is being
+# committed, and refuse the commit if it fails.  Enable once per clone:
+#
+#   git config core.hooksPath tools/hooks
+#
+# The index is checked out into a directory of its own and tested there,
+# so changes that are not staged neither help nor hurt, and the tree can
+# be edited meanwhile.  A commit that touches no translator file, test
+# program or suite script is let through.  git commit --no-verify skips
+# the hook.  The full suite (./run-tests.sh) is still to be run before
+# pushing; tools/publish-master.sh runs it.
+set -u
+git diff --cached --name-only --diff-filter=ACDMRT \
+    | grep -v '^\(paper\|joss\|python\|notebooks\|docs\|scribblings\)/' \
+    | grep -Eq '\.(scm|rkt|hpp|typ)$|^run-tests\.sh$' || exit 0
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/scm2cpp-hook.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' INT TERM
+git checkout-index -a --prefix="$tmp/tree/" || exit 1
+# git sets these for a hook; the suite must not act on this repository
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX
+cd "$tmp/tree" || exit 1
+echo "pre-commit: ./run-tests.sh --quick (git commit --no-verify skips it)" >&2
+raco make scm2cpp-file.scm test-oracle.rkt >"$tmp/make.log" 2>&1 || {
+    echo "pre-commit: the translator does not compile" >&2
+    tail -n 5 "$tmp/make.log" >&2
+    exit 1
+}
+if SCM2CPP_WORK="$tmp/work" ./run-tests.sh --quick "$tmp/result" >"$tmp/log" 2>&1; then
+    tail -n 1 "$tmp/log" >&2
+else
+    grep 'FAIL(' "$tmp/log" >&2
+    tail -n 1 "$tmp/log" >&2
+    echo "pre-commit: refused" >&2
+    exit 1
+fi

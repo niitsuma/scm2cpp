@@ -24,6 +24,11 @@ fi
 : "${PLTCOLLECTS:=}"
 export PLTCOLLECTS
 TIMEOUT=${TIMEOUT:-300}
+# --quick: the unit checks and the probes of small programs only, the
+# translator's forms without the kernels and the packages.  This is what
+# tools/hooks/pre-commit runs; it does not replace the full suite.
+QUICK=
+if [ "${1:-}" = --quick ]; then QUICK=1; shift; fi
 OUT=${1:-/tmp/scm2cpp-testresult.txt}
 : > "$OUT"
 
@@ -98,8 +103,14 @@ probe/traversals.scm
 probe/own-builtins.scm
 probe/closure-state.scm
 "
+# Small programs, one form each, gathered into a file per subject; every
+# program prints its name before its values.
+PATTERNS=$(ls probe/patterns-*.scm)
+FORMS="probe/do-multi.scm probe/do-nest.scm probe/let-rebind.scm
+probe/forms-misc.scm probe/forms-more.scm"
+if [ -n "$QUICK" ]; then CASES="$FORMS $PATTERNS"; else CASES="$CASES $PATTERNS"; fi
 
-work=/tmp/scm2cpp-t
+work=${SCM2CPP_WORK:-/tmp/scm2cpp-t}
 rm -rf "$work"; mkdir -p "$work"
 pass=0; fail=0
 
@@ -157,7 +168,10 @@ else
 fi
 # The relational inferencer runs both ways, so the check does too: the types
 # it derives forwards, and the terms it produces from a type backwards.
-if racket test-rel-infer.rkt >"$work/rel-infer.log" 2>&1; then
+# (Minutes of search, so not under --quick.)
+if [ -n "$QUICK" ]; then
+    :
+elif racket test-rel-infer.rkt >"$work/rel-infer.log" 2>&1; then
     echo "PASS rel-infer-unit" | tee -a "$OUT"; pass=$((pass+1))
 else
     echo "FAIL(rel-infer-unit)   $(tail -1 "$work/rel-infer.log")" | tee -a "$OUT"; fail=$((fail+1))
@@ -180,7 +194,9 @@ fi
 # The Racket-interface manual (scribblings/scm2cpp.scrbl) evaluates its
 # examples when it is built, and a checked value that differs fails the
 # build; building it is the test of read-source-forms and friends.
-if ! racket -l racket/base -l scribble/manual -e '(void)' >/dev/null 2>&1; then
+if [ -n "$QUICK" ]; then
+    :
+elif ! racket -l racket/base -l scribble/manual -e '(void)' >/dev/null 2>&1; then
     echo "SKIP doc-unit (no scribble; a minimal Racket)" | tee -a "$OUT"
 elif raco scribble --dest "$work/doc" scribblings/scm2cpp.scrbl >"$work/doc.log" 2>&1 \
    && [ -s "$work/doc/scm2cpp.html" ]; then
@@ -197,9 +213,9 @@ cp examples/kernel-only/soft-threshold.scm "$work/kernel-only/"
 cp probe/define-memo.scm "$work/"
 # One case: translate, compile, run, and compare with the oracle.  $sfx
 # names the round in the labels and work files, $infer is passed to the
-# translator.
+# translator, $ccflags to the compiler.
 run_case() {
-    local src=$1 sfx=$2 infer=$3 base log why
+    local src=$1 sfx=$2 infer=$3 ccflags=${4:-} base log why
     [ -f "$src" ] || return
     base=$(basename "$src" .scm)$sfx
     cp "$src" "$work/$base.scm"
@@ -209,7 +225,7 @@ run_case() {
         why=$(grep -vE 'dconf|^$' "$log" | grep -m1 -E ':|break')
         echo "FAIL(translate) $base   ${why:0:80}" | tee -a "$OUT"; fail=$((fail+1)); return
     fi
-    if ! g++ $CXXFLAGS -o "$work/$base.exe" "$work/$base.cpp" >"$work/$base.cc.log" 2>&1; then
+    if ! g++ $CXXFLAGS $ccflags -o "$work/$base.exe" "$work/$base.cpp" >"$work/$base.cc.log" 2>&1; then
         why=$(grep -m1 'error' "$work/$base.cc.log")
         echo "FAIL(compile) $base   ${why:0:80}" | tee -a "$OUT"; fail=$((fail+1)); return
     fi
@@ -244,10 +260,62 @@ done
 # typed" or refused); a refused program is typed by Hindley-Milner, so
 # the round checks that the route translates every case correctly.
 # Skipped when the whole suite already runs relational.
-if [ -z "${SCM2CPP_RELATIONAL:-}" ]; then
+if [ -z "${SCM2CPP_RELATIONAL:-}" ] && [ -z "$QUICK" ]; then
     for src in $CASES; do
         run_case "$src" "-rel" "--inference relational"
     done
+fi
+# The same forms under -P omp, on threads.  The loop patterns are the
+# test of the dependence analysis: a loop whose iterations read what
+# others write -- through a call, a second name, a global, an index two
+# iterations share -- must stay serial, and SCM2CPP_OMP_MIN=1 puts every
+# loop it accepts on the threads.  The other files keep the default
+# threshold: a parallel sum rounds in another order, and one program
+# compares a sum with ==.
+if echo 'int main(){return 0;}' | g++ -fopenmp -x c++ - -o /dev/null >/dev/null 2>&1; then
+    for src in $FORMS $PATTERNS; do
+        case $src in
+            *patterns-loops*) SCM2CPP_OMP_MIN=1 OMP_NUM_THREADS=4 OMP_DYNAMIC=false \
+                                  run_case "$src" "-omp" "-P omp" "-fopenmp";;
+            *) OMP_NUM_THREADS=4 run_case "$src" "-omp" "-P omp" "-fopenmp";;
+        esac
+    done
+    # and it must not refuse everything: these have a loop to run in parallel
+    np=$(cat "$work"/patterns-loops-*-omp.hpp 2>/dev/null | grep -c '#pragma omp parallel for')
+    if [ "$np" -ge 10 ]; then
+        echo "PASS loops-omp-directives   $np" | tee -a "$OUT"; pass=$((pass+1))
+    else
+        echo "FAIL(loops-omp-directives) $np loops annotated, expected at least 10" | tee -a "$OUT"; fail=$((fail+1))
+    fi
+else
+    echo "SKIP patterns-*-omp (no OpenMP)" | tee -a "$OUT"
+fi
+# and / or over a number differ from Scheme by design (C++ gives a bool,
+# and 0 is false there): the translator must say so.
+printf '%s\n' '(define (g a b) (or (and (> a 5) a) b))' \
+               '(define (main) (display (g 9 3)) (newline) 0)' >"$work/number-truth.scm"
+if racket scm2cpp-file.scm -t scm2c.typ "$work/number-truth.scm" >"$work/number-truth.log" 2>&1 \
+   && grep -q 'warning: (and ..) has the number a as an operand' "$work/number-truth.log" \
+   && grep -q 'warning: (or ..) has the number b as an operand' "$work/number-truth.log"; then
+    echo "PASS number-truth-warning" | tee -a "$OUT"; pass=$((pass+1))
+else
+    echo "FAIL(number-truth-warning) no warning for a number in and / or" | tee -a "$OUT"; fail=$((fail+1))
+fi
+# A program that needs only the small helpers keeps the minimal runtime.
+printf '%s\n' '(define (g v) (vector-ref v 0))' \
+    '(define (f a b) (+ (modulo a b) (expt a b) (if (integer? a) 1 0) (g (vector 1 2)) (/ (+ a b) (* a b))))' \
+    '(define (main) (display (f 7 3)) (newline) 0)' >"$work/helpers.scm"
+if racket scm2cpp-file.scm -t scm2c.typ "$work/helpers.scm" >"$work/helpers.log" 2>&1 \
+   && grep -q '^#define SCM2CPP_MINIMAL' "$work/helpers.hpp" \
+   && [ "$(grep -oE 'scm2cpp::(modulo|div|expt|is_integer|lv)\b' "$work/helpers.hpp" | sort -u | wc -l)" = 5 ]; then
+    echo "PASS helpers-minimal" | tee -a "$OUT"; pass=$((pass+1))
+else
+    echo "FAIL(helpers-minimal) a helper pulled in the full runtime" | tee -a "$OUT"; fail=$((fail+1))
+fi
+if [ -n "$QUICK" ]; then
+    echo "---- quick PASS=$pass FAIL=$fail" | tee -a "$OUT"
+    [ "$fail" -eq 0 ] || exit 1
+    exit 0
 fi
 # The range folds (rewrite-rangefold.scm), on by default: probe/range-
 # fold.scm's folds -- for*/sum over a vector of vectors, for/sum+ under
