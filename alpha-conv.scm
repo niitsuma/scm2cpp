@@ -319,31 +319,19 @@ f64vector	;inexact real
 ;; Gram matrix typed as the local's double).
 (define alpha-reserved (make-hasheq))
 
+;; The name must be free in every environment: a number taken in one of
+;; them starts the search over with the next number.  (Going on with the
+;; remaining environments only gave out a name the earlier ones held, and
+;; two variables of a function shared one name and one type.)
 (define (symbol-envs->gensym v env-list [k 1])
-  ;(display (list v k env-list))(newline)
-  (let ([g
-	 (string->symbol
-	  (string-append
-	   (symbol->string v)
-	   ;; A single character overflows past 9 into ':' ';' '<' -- the
-	   ;; QAP core has eleven loops over a and produced identifiers no
-	   ;; C++ compiler accepts. Decimal keeps every suffix legal.
-	   (number->string k)
-	   ))
-	 ])
-    (if (hash-ref alpha-reserved g #f)
+  ;; Decimal digits: a single character overflowed past 9 into ':' ';'
+  ;; '<' -- the QAP core has eleven loops over a.
+  (let ([g (string->symbol (string-append (symbol->string v) (number->string k)))])
+    (if (or (hash-ref alpha-reserved g #f)
+	    (ormap (lambda (env) (assq g env)) env-list))
 	(symbol-envs->gensym v env-list (+ k 1))
-    (if (null? env-list)
-	g
-	(if (assq g (car env-list))
-	    (begin
-	      (set! k (+ 1 k))
-	      (symbol-envs->gensym v env-list k)
-	      )
-	    (symbol-envs->gensym v (cdr env-list) k)
-	    )))))
-	    
-	
+	g)))
+
 ;; (symbol-envs->gensym 'k '(((x . x ) (y . y) ) ((u . u ) (v . v) )  ((a . a ) (b . b) )   ))
 ;; => k1
 ;; (symbol-envs->gensym 'b '(((x . x ) (y . y) ) ((u . u ) (v . v) )  ((a . a ) (b . b) )   ))

@@ -17,6 +17,11 @@ $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS
 $ ./run-tests.sh                      # full regression suite; expect PASS=269 FAIL=0 (247 without a CUDA device, 212 without cblas.h either; 19 fewer without OpenMP)
 ```
 
+`./run-tests.sh --quick` runs the unit checks and the small programs
+only (`probe/patterns-*.scm` and the loop and form probes, `-P omp`
+included). `git config core.hooksPath tools/hooks` makes it a pre-commit
+hook; it does not replace the full suite.
+
 Translate and run one program (this is also how to run a single test case
 from the suite -- the suite is just this loop over the files listed in
 `CASES=` inside `run-tests.sh`):

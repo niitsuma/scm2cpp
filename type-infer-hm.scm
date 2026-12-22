@@ -238,6 +238,15 @@
       (let ([v (fresh-tvar!)]) (unify! v t) v)
       t))
 
+;; The type of a value that is one of two branches: the wider when both
+;; are numbers.  Unifying two settled numbers leaves each as it is, and
+;; the first branch's Int truncated the other's double.
+(define (join-types a b)
+  (let ([wa (walk a)] [wb (walk b)])
+    (if (and (number-t? wa) (number-t? wb))
+        (wider-number wa wb)
+        (resolve a))))
+
 (define (box-content! bt)
   (let ([w (walk bt)])
     (if (box-type? w)
@@ -263,15 +272,15 @@
           ;; In statement position one branch may not yield a value; do not force a match
           (cond [(eq? (walk tt) Void) (resolve tf)]
                 [(eq? (walk tf) Void) (resolve tt)]
-                [else (unify! tt tf) (resolve tt)]))]
+                [else (unify! tt tf) (join-types tt tf)]))]
        [`(if ,c ,t) (unify! (infer env c) Bool) (infer env t) Void]
        [`(cond) Void]
        [`(cond (else ,body ...)) (infer-body env body)]
        [`(cond (,c ,body ...) ,rest ...)
         (unless (eq? c 'else) (unify! (infer env c) Bool))
         (let ([tt (infer-body env body)] [tr (infer env `(cond ,@rest))])
-          (unless (eq? (walk tr) Void) (unify! tt tr))
-          (resolve tt))]
+          (cond [(eq? (walk tr) Void) (resolve tt)]
+                [else (unify! tt tr) (join-types tt tr)]))]
        [`(when ,c ,body ...) (unify! (infer env c) Bool) (infer-body env body) Void]
        [`(unless ,c ,body ...) (unify! (infer env c) Bool) (infer-body env body) Void]
        
@@ -383,7 +392,13 @@
         (list 'make-vector n (widenable (infer env init)))]
        [`(vector ,es ...)
         (let ([ts (map (lambda (x) (infer env x)) es)])
-          (list 'make-vector (length es) (if (pair? ts) (widenable (car ts)) Double)))]
+          ;; (vector 1 2.5) holds doubles: the widest element decides
+          (list 'make-vector (length es)
+                (cond [(null? ts) Double]
+                      [(andmap (lambda (t) (number-t? (walk t))) ts)
+                       (widenable (for/fold ([w (walk (car ts))]) ([t (cdr ts)])
+                                    (wider-number w (walk t))))]
+                      [else (widenable (car ts))])))]
        [`(vector-length ,v) (infer env v) Int]
        ;; Hash tables. The table's key and value types are whatever its
        ;; uses unify them with; a table only ever created stays open and

@@ -150,6 +150,7 @@ CUDA デバイスなしで 183、`cblas.h` もなければ 156、OpenMP がな�
 |---|---|---|
 | `run-tests.sh` | 上記の suite。 | すべて |
 | `tools/publish-master.sh` | `ja` ブランチから `master` を作る。`ja` の木から `;;[ja]` の注釈行をすべて消し(Markdown と `vendor/` には触れない)、その木で suite を走らせ、通れば `Ja-Commit:` を付けて 1 コミットにする。push はしない。 | |
+| `tools/hooks/pre-commit` | ステージした内容を一時ディレクトリに取り出して `./run-tests.sh --quick` を走らせ、失敗したらコミットを止める。翻訳器・試験プログラム・試験スクリプトを含まないコミットは素通し。`git config core.hooksPath tools/hooks` で有効にする。 | |
 | `tools/run-notebook.py` | ノートブックを新しいカーネル(nbclient)で先頭から最後まで実行し、例外を出したセルで失敗する。`wheels.yml` の notebook ジョブが、GPU の無いランナーで Linux の wheel に対して `notebooks/compare-sklearn.ipynb` をこれで実行する。 |
 | `run-tests-omp.sh` | 同じプログラムを `-P omp` で翻訳し `-fopenmp` でコンパイル、各数回実行; 全実行が oracle と一致すること。OpenMP コンパイラが要り時間が倍になるので別立て。 | |
 | `test-oracle.rkt` | `run PROG.scm` は pre-pass が読むとおりにプログラムを評価(`racket/base` 名前空間、組み込みマクロを種として); `diff A B` は数値許容差付きで出力比較。 | `scm-include.rkt` |
