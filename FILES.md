@@ -31,6 +31,8 @@ scm2cpp-file.scm                          the command line
         |     `-- rewrite-incremental.scm
         |-- rewrite-blas.scm              --blas/--cublas: contractions -> gemm / gemv / syrk
         |-- rewrite-rangefold.scm         range folds (for*/sum) -> table reads
+        |-- rewrite-cxx.scm               what C++ would read differently -> Scheme that means the same
+        |     `-- scope.scm                 which binding a name means
         |-- custom-binding.scm            --binding and the bindings/ files
         |-- type-infer-match.scm          the inference front end (HM by default)
         |     |-- type-infer-hm.scm         algorithm W
@@ -47,7 +49,7 @@ scm2cpp-file.scm                          the command line
 | file | role | requires |
 |---|---|---|
 | `scm2cpp-file.scm` | The command line.  Parses the flags (`-t`, `-M`, `-I`, `-P`, `--derive`, `--blas`, `--cublas`, `--binding`, `--llm-hints`, `-S`, `-N`, `--inference`), turns each into an environment variable (`SCM2CPP_*`), calls `scm2cpp-match-list` once, writes `<base>.hpp` / `<base>.cpp`, and with `-M` also `<base>_capi.cpp` and `<base>.py`.  `-I` takes its names separated by spaces or by commas.  No rewriting happens here: every optimisation runs inside `scm2cpp-match-list` and is selected by the variables. | `scm2cpp-match.scm`, `scm-include.rkt` |
-| `scm2cpp-match.scm` | The pipeline and the emitter, one large scope.  `scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> macro expansion -> `rewrite-named-let` (the pre-pass) -> `assign-convert` (boxes for captured, assigned variables) -> lower-range-folds-maybe -> save-scm-maybe -> `scm2cpp-match-values` (inference, then C++ per top-level form: `cdeffun`, `clambda`, `cstat`, `cexp`).  Also holds the mutation summaries (constness), the integral-image rewrite (`-I`), the parallel back ends (`-P`), the minimal-runtime decision, and a `module+ test` (the suite's `match-unit`). | `alist-util`, `cl-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt` |
+| `scm2cpp-match.scm` | The pipeline and the emitter, one large scope.  `scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> macro expansion -> `same-in-cxx` (`rewrite-cxx.scm`) -> `rewrite-named-let` (the pre-pass) -> `assign-convert` (boxes for captured, assigned variables) -> lower-range-folds-maybe -> save-scm-maybe -> `scm2cpp-match-values` (inference, then C++ per top-level form: `cdeffun`, `clambda`, `cstat`, `cexp`).  Also holds the mutation summaries (constness), the integral-image rewrite (`-I`), the parallel back ends (`-P`), the minimal-runtime decision, and a `module+ test` (the suite's `match-unit`). | `alist-util`, `cl-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt` |
 | `scm-include.rkt` | `read-source-forms` / `read-source-string`: the one reader of a source program.  Splices a top-level `(include "file.scm")` in place, relative to the including file, once per program.  Every consumer of a program (translator, oracle, relational gate, proposers, tests) goes through it. | -- |
 | `scheme-macro-parser.rkt` | Expands a program's own `define-macro`s (and the built-in `array-macros.scm` layer) by writing a small Racket program (to a temporary file of the process's own) and running it; the expansion is textual so the oracle and the translator see the same forms.  A form the expander refuses (a one-armed `if`) is an error, `scm2cpp: macro expansion failed`, not a program cut short at that form. | -- |
 | `array-macros.scm` | The array-and-fold layer: four `define-macro`s (`range-for`, `range-fold`, `range-sum`, `with-arrays`), the last of which expands every form of the algebra inside its body: `array-ref`/`array-set!`/`array-inc!`/`array-dec!`/`array-mul!`/`array-div!` (cell and elementwise; `*=` and `/=` also by a scalar), `array-sum`/`array-reduce`/`array-dot`, `box` and `sub` (prefix and hyperrectangle sums), `row`, `slice`, `scale`, `row-inc!`/`row-dec!`, `array-gather!`/`array-permute!`, and the whole-array products `matmul`/`transpose` (the Gram expands to the upper triangle plus mirror).  Seeded into every expansion and into the oracle; the head comment is the reference. | -- (data; the macro parser expands it) |
@@ -87,6 +89,8 @@ scm2cpp-file.scm                          the command line
 | `rewrite-cost.scm` | The polynomial cost model (`--cost speed` / `memory`) the rule gates compare against; a loop body costing by its own index is summed over it (`sum-over`). | `rewrite-incremental` |
 | `rewrite-blas.scm` | `lower-blas-forms`: each `contract` form (and each `matmul`, desugared to one) becomes one call of `blas-gemm!`, `blas-gemv!`, `blas-syrk!` or `blas-gemm-batched!` (leading labels shared by both operands) with the transposition flags read off where the summed labels sit; under cublas the matrix operands are uploaded once per scope or per call.  `lower-library-calls`: a call of a Scheme function the loaded binding has an op for becomes that op (`sym-eigen` as `lapack-syevd!`, LAPACK's dsyevd), the definition staying for the oracle and the builds without it. | |
 | `rewrite-rangefold.scm` | `lower-range-folds`: on the expanded program, every spelling of a range fold (loops by hand, rows read in place or bound by a let, the loops in any order, sums of sums as nested for/sum or do write them, the macros' expansions) first raised to one sum form `(%range-fold ADD Z V axes ORIG)`, and what is not rewritten put back as `ORIG`; then (by default; `--plain` off, `-I NAME` narrows) a range fold -- a fold under + or a componentwise add (its inverse written as `NAME-inverse`) of a vector, or a vector of vectors to any depth, over one half-open range per axis (the subscript the counter plus or minus an offset), as `for*/sum` and `for/sum+` expand -- inline or as the body of a kernel function, over an array that a loop around it does not write, becomes an inclusion-exclusion read of a table of origin folds formed before that loop, guarded so a box outside the table takes the loops as written.  Only where the loops between fold and table count; the table is formed only when, before the loop, the fold is seen to run 5 times or more and (for a box of fixed size) to cover the array -- else its extents are 0.  Integer tables under + are int64. | |
+| `rewrite-cxx.scm` | `same-in-cxx`: the source-to-source passes that run first on the expanded program, each writing a form C++ would read differently as Scheme that means the same in both -- constant arithmetic beyond 32 bits, a function that hands back its own argument or a top-level vector (`returned-parameters`; what it cannot rewrite and is written through stops the translation, `check-written-results`), `(or A B)` for its value, argument order, names C++ would spell alike, a global defined after its reader -- and `note-big-elements` (64-bit elements).  Has a `module+ test`, run with the suite's `match-unit`. | `scope`, `schlep-name`, `custom-binding` |
+| `scope.scm` | `resolve-scopes` gives every local binding of a program a symbol of its own (uninterned, spelled as written), so that between it and `unresolve-scopes` a table kept by name is kept by variable; the bindings are in a table (`scope-binding`: kind, owning function, parameter index).  `unresolve-scopes` puts the interned names back and checks that every name still means the binding it meant, respelling a binding that has come in the way.  Has a `module+ test`. | -- |
 | `bindings/cblas-binding.scm` | The ops above declared for `<cblas.h>` with their Scheme models; the C++ is `scm2cpp-blas.hpp`. | -- |
 | `bindings/cublas-binding.scm` | The same ops with the matrix operand on the device (`dmat-upload`); the C++ is `scm2cpp-cublas.hpp`. | -- |
 | `bindings/cuda-binding.scm` | The same ops for `--cuda`, on device-resident arrays; the C++ is `scm2cpp-cuda.hpp`. | -- |
@@ -117,8 +121,8 @@ scm2cpp-file.scm                          the command line
 
 ## 3. Tests
 
-`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=348 FAIL=0`;
-287 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
+`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=354 FAIL=0`;
+293 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
 `--part 2` are its two halves).  Its order:
 
 1. Analysis unit checks, no compiler: `test-liveness.rkt`,
@@ -172,7 +176,7 @@ scm2cpp-file.scm                          the command line
 | `test-rel-infer.rkt` | The relational inferencer forwards and backwards. | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | Runs each binding-test program twice, under the Scheme models and translated against the real header, and compares. | `custom-binding.scm` |
 | `verify-tr.rkt` | Turns the inferred types into Typed Racket annotations and type-checks the program there: an independent witness for the HM pass. | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=287 in all). | |
+| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=293 in all). | |
 | `notebooks/compare-sklearn.ipynb` | The Colab notebook behind the README's "Open in Colab" badge: installs the package (the wheel on a CPU runtime, the sdist with its CUDA builds on a GPU runtime) and times it against scikit-learn -- the lasso grid from zero, LassoCV, L-BFGS logistic regression, RFE(Ridge), LassoLarsIC, the estimators inside GridSearchCV and a Pipeline and, on a device, DerivedLasso -- each checked for agreement. | |
 | `.github/workflows/wheels.yml` | The wheels, by hand (`gh workflow run wheels.yml`): cibuildwheel, manylinux x86_64, macOS arm64 and Windows AMD64, one `py3-none` wheel each, OpenBLAS bundled, no CUDA; `check-wheel.py` is the test; the wheels are the run's artifacts. | |
 | `makefile` | Builds the hand-written C++ examples of section 2. | |
@@ -351,6 +355,10 @@ scm2cpp-file.scm                          the command line
   the emission in `scm2cpp-match.scm`, its typing in `type-infer-hm.scm`
   (and a clause in `type-infer-rel.scm` if the relational route should
   keep up).
+- A form whose meaning C++ would change: a pass in `rewrite-cxx.scm`,
+  in `same-in-cxx`, with a case in its `module+ test` and one under
+  `probe/patterns-*.scm`.  Tables there are keyed by the symbols
+  themselves (`scope.scm`), not by spelling.
 - A new rewrite: a `-maybe` function in `scm2cpp-match.scm` next to
   `derive-source-maybe`, a flag in `scm2cpp-file.scm` that sets an
   environment variable, that variable in the `--plain` clearing list,

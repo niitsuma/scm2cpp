@@ -1,0 +1,304 @@
+#lang racket
+;;;; Scopes: which binding a name means.
+;;;;
+;;;; The source-to-source passes that run before type inference used to
+;;;; tell variables apart by spelling, each with its own patch for the
+;;;; case of two functions using one name.  (resolve-scopes PROG) gives
+;;;; every local binding of the expanded program a symbol of its own --
+;;;; uninterned, spelled as in the source -- so that between it and
+;;;; (unresolve-scopes PROG) eq? on two names is "the same variable",
+;;;; and a table kept per name is a table kept per binding.  Top-level
+;;;; names and names bound nowhere keep their interned symbol.
+;;;;
+;;;; unresolve-scopes puts the interned symbols back and checks that
+;;;; every name still means the binding it meant: a rewrite that moved an
+;;;; expression under another binding of the same spelling would have
+;;;; changed the program, and the binding in the way is spelled anew.
+;;;;
+;;;; A form the resolver does not know is read as an application: every
+;;;; symbol in it is looked up.  A binder of such a form is then one
+;;;; variable with the binding of that spelling around it, which renames
+;;;; consistently and loses only precision.
+
+(provide resolve-scopes unresolve-scopes
+         scope-binding scope-local? scope-global scope-spelling scope-respell
+         scope-function-params scope-bindings
+         (struct-out binding))
+
+;; SYM: the symbol the program has between resolve and unresolve.
+;; NAME: the interned symbol of the source.  KIND: global (a top-level
+;; variable), function (a top-level function), param, let (let, let*,
+;; letrec, let-values), loop (the name of a named let), do, define (an
+;; internal one).  OWNER: the top-level function the binding is in, #f
+;; outside any.  FN: for a param, the name of its function -- OWNER's
+;; symbol, the symbol of an inner function, or #f for a lambda -- and
+;; INDEX its position.  SEQ: the order the bindings are met in.
+(struct binding (sym name kind owner fn index seq) #:transparent)
+
+(define table (make-hasheq))		; sym -> binding
+(define spelled (make-hasheq))		; sym -> spelling given later (scope-respell)
+(define fn-params (make-hasheq))	; function symbol -> the symbols of its parameters
+(define counter 0)
+
+(define (scope-binding s) (hash-ref table s #f))
+(define (scope-bindings) (sort (hash-values table) < #:key binding-seq))
+;; a variable bound inside a function or an expression
+(define (scope-local? s)
+  (let ([b (hash-ref table s #f)]) (and b (not (memq (binding-kind b) '(global function))) #t)))
+;; the kind of a top-level name, #f for anything else
+(define (scope-global s)
+  (let ([b (hash-ref table s #f)]) (and b (memq (binding-kind b) '(global function)) (binding-kind b))))
+(define (scope-function-params f) (hash-ref fn-params f #f))
+;; the interned symbol S is written back as
+(define (scope-spelling s)
+  (cond [(hash-ref spelled s #f) => string->symbol]
+        [(hash-ref table s #f) => binding-name]
+        [else s]))
+;; S under another spelling: the symbol to put in its place
+(define (scope-respell s str)
+  (let ([b (hash-ref table s #f)])
+    (cond [(and b (symbol-interned? s))
+           (let ([u (string->symbol str)])
+             (hash-set! table u (struct-copy binding b [sym u] [name u]))
+             u)]
+          [b (let ([u (string->uninterned-symbol str)])
+               (hash-set! table u (struct-copy binding b [sym u] [name (string->symbol str)]))
+               u)]
+          [else (string->symbol str)])))
+
+(define (formals-names ps)
+  (cond [(pair? ps) (append (formals-names (car ps)) (formals-names (cdr ps)))]
+        [(symbol? ps) (list ps)]
+        [else '()]))
+(define (binding-list? bs)
+  (and (list? bs) (andmap (lambda (b) (and (list? b) (= (length b) 2) (symbol? (car b)))) bs)))
+
+;; The resolver proper.  TAB receives the bindings, PARAMS-TAB each
+;; function's parameters.
+(define (resolve prog tab params-tab)
+  (define seq 0)
+  (define (record! u name kind owner fn index)
+    (set! seq (+ seq 1))
+    (hash-set! tab u (binding u name kind owner fn index seq)))
+  ;; a symbol of its own for X; one that is already nobody else's (a
+  ;; pass's gensym) is kept
+  (define (fresh x kind owner [fn #f] [index #f])
+    (let ([u (if (symbol-interned? x) (string->uninterned-symbol (symbol->string x)) x)])
+      (record! u (if (symbol-interned? x) x (string->symbol (symbol->string x))) kind owner fn index)
+      u))
+  (define (extend env xs us) (append (map cons xs us) env))
+  (define (look x env) (cond [(assq x env) => cdr] [else x]))
+  (define (rename-formals ps env)
+    (cond [(pair? ps) (cons (rename-formals (car ps) env) (rename-formals (cdr ps) env))]
+          [(symbol? ps) (look ps env)]
+          [else ps]))
+  (define (bind-formals ps env owner fn)
+    (let* ([xs (formals-names ps)]
+           [us (for/list ([x xs] [k (in-naturals)]) (fresh x 'param owner fn k))])
+      (values (extend env xs us) us)))
+  ;; the names the defines of a body bind, begins spliced
+  (define (defined-names forms)
+    (append-map
+     (lambda (f)
+       (match f
+         [(list* 'define (cons (? symbol? n) _) _) (list n)]
+         [(list* 'define (? symbol? n) _) (list n)]
+         [(list 'define-values (? list? ids) _) (filter symbol? ids)]
+         [(list* 'begin (? list? fs)) (defined-names fs)]
+         [_ '()]))
+     forms))
+  (define (body forms env owner)
+    (let* ([xs (remove-duplicates (defined-names forms))]
+           [env (extend env xs (map (lambda (x) (fresh x 'define owner)) xs))])
+      (map (lambda (f) (in-body f env owner)) forms)))
+  ;; a form of a body whose defines are bound already
+  (define (in-body f env owner)
+    (match f
+      [(list* 'begin (? list? fs)) (cons 'begin (map (lambda (g) (in-body g env owner)) fs))]
+      [_ (res f env owner)]))
+  (define (function header forms env owner)
+    ;; HEADER: (name . formals), NAME already in ENV
+    (let*-values ([(n) (look (car header) env)]
+                  [(env2 us) (bind-formals (cdr header) env owner n)])
+      (hash-set! params-tab n us)
+      (list* 'define (cons n (rename-formals (cdr header) env2)) (body forms env2 owner))))
+  (define (quasi q env owner)
+    (match q
+      [(list (and h (or 'unquote 'unquote-splicing)) e) (list h (res e env owner))]
+      [(? pair?) (cons (quasi (car q) env owner) (quasi (cdr q) env owner))]
+      [_ q]))
+  (define (res e env owner)
+    (define (r x) (res x env owner))
+    (match e
+      [(? symbol?) (look e env)]
+      [(? (lambda (x) (not (pair? x)))) e]
+      [(list* 'quote _) e]
+      [(list 'quasiquote q) (list 'quasiquote (quasi q env owner))]
+      [(list* 'define (cons (? symbol? _) _) (? list? forms)) (function (cadr e) forms env owner)]
+      [(list 'define (? symbol? x) v) (list 'define (look x env) (r v))]
+      [(list 'define-values (? list? ids) v) (list 'define-values (map (lambda (x) (look x env)) ids) (r v))]
+      [(list* 'lambda ps (? list? forms))
+       (let-values ([(env2 us) (bind-formals ps env owner #f)])
+         (list* 'lambda (rename-formals ps env2) (body forms env2 owner)))]
+      [(list* 'let (? symbol? n) (? binding-list? bs) (? list? forms))
+       (let* ([xs (map car bs)]
+              [un (fresh n 'loop owner)]
+              [us (for/list ([x xs] [k (in-naturals)]) (fresh x 'param owner un k))]
+              [env2 (extend (extend env (list n) (list un)) xs us)])
+         (hash-set! params-tab un us)
+         (list* 'let un (map (lambda (u b) (list u (r (cadr b)))) us bs) (body forms env2 owner)))]
+      [(list* 'let (? binding-list? bs) (? list? forms))
+       (let* ([xs (map car bs)] [us (map (lambda (x) (fresh x 'let owner)) xs)])
+         (list* 'let (map (lambda (u b) (list u (r (cadr b)))) us bs) (body forms (extend env xs us) owner)))]
+      [(list* 'let* (? binding-list? bs) (? list? forms))
+       (let loop ([bs bs] [env env] [acc '()])
+         (if (null? bs)
+             (list* 'let* (reverse acc) (body forms env owner))
+             (let ([u (fresh (caar bs) 'let owner)])
+               (loop (cdr bs) (extend env (list (caar bs)) (list u))
+                     (cons (list u (res (cadar bs) env owner)) acc)))))]
+      [(list* (and h (or 'letrec 'letrec*)) (? binding-list? bs) (? list? forms))
+       (let* ([xs (map car bs)] [us (map (lambda (x) (fresh x 'let owner)) xs)] [env2 (extend env xs us)])
+         (list* h (map (lambda (u b) (list u (res (cadr b) env2 owner))) us bs) (body forms env2 owner)))]
+      [(list* (and h (or 'let-values 'let*-values 'let-values*))
+              (? (lambda (bs) (and (list? bs) (andmap (lambda (b) (and (list? b) (= (length b) 2))) bs))) bs)
+              (? list? forms))
+       (let loop ([bs bs] [env2 env] [acc '()])
+         (if (null? bs)
+             (list* h (reverse acc) (body forms env2 owner))
+             (let* ([xs (formals-names (caar bs))]
+                    [us (map (lambda (x) (fresh x 'let owner)) xs)]
+                    [env3 (extend env2 xs us)])
+               (loop (cdr bs) env3
+                     (cons (list (rename-formals (caar bs) env3)
+                                 (res (cadar bs) (if (eq? h 'let-values) env env2) owner))
+                           acc)))))]
+      [(list* 'do (? (lambda (bs) (and (list? bs)
+                                       (andmap (lambda (b) (and (list? b) (pair? b) (pair? (cdr b)) (symbol? (car b)))) bs)))
+                     bs)
+              (? list? test) (? list? forms))
+       (let* ([xs (map car bs)] [us (map (lambda (x) (fresh x 'do owner)) xs)] [env2 (extend env xs us)])
+         (list* 'do
+                (map (lambda (u b) (list* u (r (cadr b)) (map (lambda (s) (res s env2 owner)) (cddr b)))) us bs)
+                (map (lambda (x) (res x env2 owner)) test)
+                (body forms env2 owner)))]
+      [(list* 'case x (? list? cs))
+       (list* 'case (r x)
+              (map (lambda (c) (if (and (pair? c) (list? c)) (cons (car c) (body (cdr c) env owner)) c)) cs))]
+      [(list* 'cond (? list? cs))
+       (cons 'cond
+             (map (lambda (c)
+                    (cond [(not (and (pair? c) (list? c))) c]
+                          [(memq '=> c) (map (lambda (x) (if (eq? x '=>) x (r x))) c)]
+                          [else (cons (if (eq? (car c) 'else) 'else (r (car c))) (body (cdr c) env owner))]))
+                  cs))]
+      [(list* (and h (or 'when 'unless)) c (? list? forms)) (list* h (r c) (body forms env owner))]
+      [(list* 'begin (? list? forms)) (cons 'begin (body forms env owner))]
+      [(? list?) (map r e)]
+      [(cons a d) (cons (r a) (r d))]))
+  ;; the top level: its defines are the globals
+  (define (top-forms f)
+    (match f [(list* 'begin (? list? fs)) (append-map top-forms fs)] [_ (list f)]))
+  (for ([f (top-forms prog)])
+    (match f
+      [(list* 'define (cons (? symbol? n) _) _) (record! n n 'function #f #f #f)]
+      [(list* 'define (? symbol? n) _) (unless (hash-ref tab n #f) (record! n n 'global #f #f #f))]
+      [(list 'define-values (? list? ids) _)
+       (for ([n ids]) (when (symbol? n) (unless (hash-ref tab n #f) (record! n n 'global #f #f #f))))]
+      [_ (void)]))
+  (let top ([f prog])
+    (match f
+      [(list* 'begin (? list? fs)) (cons 'begin (map top fs))]
+      [(list* 'define (cons (? symbol? n) _) (? list? forms)) (function (cadr f) forms '() n)]
+      [_ (res f '() #f)])))
+
+(define (resolve-scopes prog)
+  (hash-clear! table)
+  (hash-clear! spelled)
+  (hash-clear! fn-params)
+  (resolve prog table fn-params))
+
+;; Back to interned symbols.  The result is resolved once more and laid
+;; beside PROG: a symbol of PROG must be one binding of the result and
+;; the other way round.  Where it is not, an expression has come under
+;; another binding of its spelling; that binding gets a spelling no name
+;; of the program has, and the check is made again.
+(define (unresolve-scopes prog)
+  (define (made? s) (and (symbol? s) (not (symbol-interned? s)) (hash-ref table s #f) #t))
+  (define (back e)
+    (cond [(made? e) (scope-spelling e)]
+          [(pair? e) (cons (back (car e)) (back (cdr e)))]
+          [else e]))
+  (define (spellings e)
+    (let ([h (make-hash)])
+      (let walk ([e e])
+        (cond [(symbol? e) (hash-set! h (symbol->string (if (made? e) (scope-spelling e) e)) #t)]
+              [(pair? e) (walk (car e)) (walk (cdr e))]))
+      h))
+  (let loop ([tries 0])
+    (define out (back prog))
+    (define again (resolve out (make-hasheq) (make-hasheq)))
+    (define to (make-hasheq))		; symbol of PROG -> symbol of AGAIN
+    (define from (make-hasheq))
+    (define bad (make-hasheq))
+    (let walk ([a prog] [b again])
+      (cond [(and (pair? a) (pair? b)) (walk (car a) (car b)) (walk (cdr a) (cdr b))]
+            [(and (symbol? a) (symbol? b))
+             (let ([b0 (hash-ref to a b)] [a0 (hash-ref from b a)])
+               (hash-set! to a b0)
+               (hash-set! from b a0)
+               (unless (eq? b0 b) (hash-set! bad a #t))
+               (unless (eq? a0 a) (hash-set! bad a #t) (hash-set! bad a0 #t)))]
+            [else (void)]))
+    (define respellable (filter made? (hash-keys bad)))
+    (cond
+      [(zero? (hash-count bad)) out]
+      [(or (null? respellable) (> tries 20))
+       (error 'scm2cpp "internal: a rewrite moved ~a out of its scope"
+              (sort (map symbol->string (hash-keys bad)) string<?))]
+      [else
+       (let ([used (spellings prog)])
+         (for ([s (sort respellable < #:key (lambda (s) (binding-seq (hash-ref table s))))])
+           (let ([base (symbol->string (scope-spelling s))])
+             (let pick ([k 2])
+               (let ([str (format "~a_~a" base k)])
+                 (if (hash-ref used str #f)
+                     (pick (+ k 1))
+                     (begin (hash-set! used str #t) (hash-set! spelled s str))))))))
+       (loop (+ tries 1))])))
+
+(module+ test
+  (require rackunit)
+  (define (same-spelling? a b)
+    (cond [(and (pair? a) (pair? b)) (and (same-spelling? (car a) (car b)) (same-spelling? (cdr a) (cdr b)))]
+          [(and (symbol? a) (symbol? b)) (equal? (symbol->string a) (symbol->string b))]
+          [else (equal? a b)]))
+  ;; two functions' x are two symbols, each bound once
+  (let* ([p '(begin (define (f x) (+ x 1)) (define (g x) (let ((x (* x 2))) x)))]
+         [r (resolve-scopes p)])
+    (check-true (same-spelling? p r))
+    (match r
+      [`(begin (define (f ,x1) (+ ,x2 1)) (define (g ,x3) (let ((,x4 (* ,x5 2))) ,x6)))
+       (check-eq? x1 x2) (check-eq? x3 x5) (check-eq? x4 x6)
+       (check-false (eq? x1 x3)) (check-false (eq? x3 x4))
+       (check-eq? (binding-kind (scope-binding x3)) 'param)
+       (check-eq? (binding-owner (scope-binding x4)) 'g)
+       (check-eq? (binding-index (scope-binding x3)) 0)])
+    (check-equal? (unresolve-scopes r) p))
+  ;; globals and free names keep their symbol; data is not touched
+  (let ([r (resolve-scopes '(begin (define n 3) (define (f v) (case v ((n v) (quote v)) (else (vector-ref v n))))))])
+    (match r
+      [`(begin (define n 3) (define (f ,v) (case ,v2 ((n v) (quote v)) (else (vector-ref ,v3 n)))))
+       (check-eq? v v2) (check-eq? v v3) (check-eq? (scope-global 'n) 'global) (check-eq? (scope-global 'f) 'function)]))
+  ;; do: the init is outside, the step inside; internal defines cover the body
+  (match (resolve-scopes '(define (f i) (define k (g i)) (define (g j) (+ j k)) (do ((i i (+ i 1))) ((= i k) i))))
+    [`(define (f ,i) (define ,k (,g ,i1)) (define (,g1 ,j) (+ ,j1 ,k1)) (do ((,i2 ,i3 (+ ,i4 1))) ((= ,i5 ,k2) ,i6)))
+     (check-eq? i i1) (check-eq? i i3) (check-eq? i2 i4) (check-eq? i2 i6) (check-false (eq? i i2))
+     (check-eq? g g1) (check-eq? k k1) (check-eq? k k2) (check-true (scope-local? g))])
+  ;; an expression moved under another binding of its spelling: that
+  ;; binding is spelled anew
+  (let* ([r (resolve-scopes '(begin (define grid 1) (define (f grid) (h grid))))])
+    (match r
+      [`(begin ,d (define (f ,g) (h ,g1)))
+       (check-equal? (unresolve-scopes `(begin ,d (define (f ,g) (h ,g1 grid))))
+                     '(begin (define grid 1) (define (f grid_2) (h grid_2 grid))))])))
