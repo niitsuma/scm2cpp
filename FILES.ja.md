@@ -88,7 +88,7 @@ scm2cpp-file.scm                          コマンドライン
 | `rewrite-cost.scm` | 規則の門が比較する多項式コストモデル(`--cost speed` / `memory`)。自分の添字に比例するループ本体はその添字で和を取る(`sum-over`)。 | `rewrite-incremental` |
 | `rewrite-blas.scm` | `lower-blas-forms`: 各 `contract` 形(`matmul` もそれに脱糖)を、和を取る添字の位置から転置フラグを読んで `blas-gemm!` / `blas-gemv!` / `blas-syrk!` / `blas-gemm-batched!`(両オペランド先頭の共通添字)1 呼び出しに; cublas では行列オペランドを scope ごとまたは呼び出しごとにアップロード。`lower-library-calls`: 読み込んだ束縛に演算がある Scheme 関数の呼び出しをその演算に(`sym-eigen` を `lapack-syevd!`、LAPACK の dsyevd に)。定義は oracle と束縛のない翻訳のために残る。 | |
 | `rewrite-rangefold.scm` | `lower-range-folds`: 展開後のプログラムで、範囲畳み込みのどの書き方(手書きのループ、行を let で取るか直接読むか、ループの順、for/sum や do の入れ子で書いた和の和、マクロの展開形)もまず 1 つの和の形 `(%range-fold ADD Z V axes ORIG)` にまとめ、書き換えなかったものは `ORIG` に戻す。そのうえで(既定で有効、`--plain` で無効、`-I 名前` で絞る)、範囲畳み込み — ベクタ(任意の深さのベクタのベクタ)を軸ごとの半開区間で + または成分ごとの加算(逆元は `名前-inverse` として書き出す)で畳み込む形(添字はカウンタに定数を足すか定数から引く形)、`for*/sum` や `for/sum+` の展開形 — が、その場でもカーネル関数の本体としても、周りのループが書かない配列についてあれば、そのループの手前で作る原点からの畳み込みの表を包除原理で読む形にする。表の外の箱は書かれたとおりのループで計算する。畳み込みと表のあいだのループが回数を数えられる場合だけで、表はループの手前で 5 回以上(箱の大きさが一定なら配列を覆う回数以上)と分かったときだけ作り、そうでなければ大きさ 0 にする。+ の整数の表は int64。 | |
-| `rewrite-cxx.scm` | `same-in-cxx`: 展開後のプログラムに最初にかける書き換え。C++ では意味が変わる形を、どちらでも同じ意味の Scheme に直す(32 ビットを超える定数計算、引数や大域ベクタをそのまま返す関数 `returned-parameters`、書き換えられずに書き込まれる場合は翻訳を止める `check-written-results`、値として使う `(or A B)`、引数の評価順、C++ で同じ綴りになる名前、使う関数より後ろの大域変数)。`note-big-elements`(64 ビット要素)もここ。`module+ test` があり、スイートの `match-unit` で走る。 | `scope`, `schlep-name`, `custom-binding` |
+| `rewrite-cxx.scm` | `same-in-cxx`: 展開後のプログラムに最初にかける書き換え。C++ では意味が変わる形を、どちらでも同じ意味の Scheme に直す(32 ビットを超える定数計算、数で作って後から行を入れるベクタ `rows-from-the-start`、引数や大域ベクタをそのまま返す関数 `returned-parameters`、書き換えられずに書き込まれる場合と、`set!` で別の名前に代入したベクタに書き込む場合は翻訳を止める `check-written-results`、値として使う `(or A B)`、引数の評価順、C++ で同じ綴りになる名前、使う関数より後ろの大域変数)。`note-big-elements`(64 ビット要素)もここ。`module+ test` があり、スイートの `match-unit` で走る。 | `scope`, `schlep-name`, `custom-binding` |
 | `scope.scm` | `resolve-scopes` はプログラムの局所の束縛ごとに専用のシンボル(綴りは元のまま)を割り当てる。`unresolve-scopes` までのあいだ、名前で引く表は変数ごとの表になる。束縛の記録は `scope-binding`(種類、属する関数、仮引数の位置)。`unresolve-scopes` は元の名前に戻し、どの名前も同じ束縛を指したままかを確かめ、邪魔になった束縛は綴りを変える。`module+ test` あり。 | -- |
 | `bindings/cblas-binding.scm` | 上の演算を `<cblas.h>` 向けに Scheme モデル付きで宣言; C++ は `scm2cpp-blas.hpp`。 | -- |
 | `bindings/cublas-binding.scm` | 同じ演算、行列オペランドをデバイス上に(`dmat-upload`); C++ は `scm2cpp-cublas.hpp`。 | -- |
@@ -120,8 +120,8 @@ scm2cpp-file.scm                          コマンドライン
 
 ## 3. テスト
 
-`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=354 FAIL=0`;
-CUDA デバイスも `cblas.h` も numpy もない CI では 293。`--part 1` と `--part 2` はその半分ずつ)。順序:
+`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=357 FAIL=0`;
+CUDA デバイスも `cblas.h` も numpy もない CI では 296。`--part 1` と `--part 2` はその半分ずつ)。順序:
 
 1. 解析の単体検査、コンパイラ不要: `test-liveness.rkt`,
    `test-incremental.rkt`, `test-internalize.rkt`,
@@ -172,7 +172,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 293。`--part 1` �
 | `test-rel-infer.rkt` | relational 推論器の前向きと後ろ向き。 | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | 各 binding-test プログラムを、Scheme モデルの下と実ヘッダに対し翻訳して、2 回走らせ比較。 | `custom-binding.scm` |
 | `verify-tr.rkt` | 推論した型を Typed Racket の注釈に変えてそこで型検査: HM pass の独立な証人。 | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=293)。 | |
+| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=296)。 | |
 | `notebooks/compare-sklearn.ipynb` | README の「Open in Colab」バッジの先の Colab ノートブック。パッケージを入れ(CPU ランタイムなら wheel、GPU ランタイムなら CUDA 版つきの sdist)、scikit-learn と時間を比べる: ゼロから解く lasso の格子、LassoCV、L-BFGS ロジスティック回帰、RFE(Ridge)、LassoLarsIC、GridSearchCV と Pipeline の中に置いた推定器、デバイスがあれば DerivedLasso。どれも答えの一致も確かめる。 | |
 | `.github/workflows/wheels.yml` | wheel を手動で作る(`gh workflow run wheels.yml`): cibuildwheel で manylinux x86_64、macOS arm64、Windows AMD64 の `py3-none` wheel を 1 つずつ、OpenBLAS 同梱、CUDA なし。検査は `check-wheel.py`。wheel は実行の成果物として残る。 | |
 | `makefile` | 第 2 節の手書き C++ 例をビルド。 | |
