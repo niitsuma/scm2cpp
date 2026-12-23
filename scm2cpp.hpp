@@ -125,6 +125,9 @@ div(A a, B b) { return a / b; }
 // (expt a b) of two integers, b >= 0: the exact power, by squaring.
 SCM2CPP_FN inline std::int64_t expt(std::int64_t a, std::int64_t b)
 { std::int64_t r = 1; while (b > 0) { if (b & 1) r *= a; a *= a; b >>= 1; } return r; }
+// (arithmetic-shift a k): left for k >= 0, else right, rounding down.
+SCM2CPP_FN inline std::int64_t shift(std::int64_t a, std::int64_t k)
+{ return k >= 0 ? static_cast<std::int64_t>(static_cast<std::uint64_t>(a) << k) : a >> (k < -63 ? 63 : -k); }
 // (integer? x): an integer type always is; a double when it has no fraction.
 SCM2CPP_FN inline bool is_integer(std::int64_t) { return true; }
 SCM2CPP_FN inline bool is_integer(int) { return true; }

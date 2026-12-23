@@ -268,6 +268,8 @@
                               [("int") "np.int32"] [("std::int64_t") "np.int64"] [("bool") "np.bool_"] [else #f]))
   (define (ctypes-scalar ct) (case ct [("double") "ctypes.c_double"] [("float") "ctypes.c_float"]
                                [("int") "ctypes.c_int"] [("std::int64_t") "ctypes.c_int64"] [("bool") "ctypes.c_bool"] [else #f]))
+  (define (written-type? t)
+    (not (or (regexp-match? #px"^\\s*const\\b" t) (regexp-match? #px"cspan<" t))))
   (define entries (capi-functions))
   (define lib-name (format "lib~a.so" base-name))
   ;; --cuda: a view parameter also takes its length (the device copy
@@ -350,8 +352,15 @@
                                 (if (equal? (string-trim ret) "void") "" "  return scm2cpp_r;\n")))]
                  [pyargs (string-join (map cadr kinds) ", ")]
                  [checks (apply string-append
-                                (for/list ([k kinds])
+                                (for/list ([k kinds] [a args])
                                   (match k
+                                    ;; written to: a converted copy would
+                                    ;; take the writes and be dropped
+                                    [`(array ,n ,et ,sz ,view)
+                                     #:when (written-type? (cadr a))
+                                     (string-append
+                                      (format "    ~a = _written(~a, ~a, \"~a\")\n" n n (np-dtype et) n)
+                                      (if sz (format "    assert ~a.size == ~a, \"~a: expected ~a elements\"\n" n sz n sz) ""))]
                                     [`(array ,n ,et ,sz ,view)
                                      (if sz
                                          (format "    ~a = np.ascontiguousarray(~a, dtype=~a)\n    assert ~a.size == ~a, \"~a: expected ~a elements\"\n"
@@ -410,10 +419,16 @@
    (string-append
     "# ctypes loader for " lib-name ", generated alongside it.\n"
     "# Arrays are numpy arrays of the declared dtype; they are made\n"
-    "# contiguous on the way in and mutated in place where the translated\n"
-    "# function mutates them.\n"
+    "# contiguous on the way in.  One the translated function writes must\n"
+    "# already be contiguous and of that dtype: the writes go to it.\n"
     "import ctypes\nimport numpy as np\nfrom pathlib import Path\n\n"
     "_lib = ctypes.CDLL(str(Path(__file__).resolve().parent / \"" lib-name "\"))\n\n"
+    "def _written(a, dtype, name):\n"
+    "    if not (isinstance(a, np.ndarray) and a.dtype == dtype\n"
+    "            and a.flags.c_contiguous and a.flags.writeable):\n"
+    "        raise TypeError(name + \" is written in place: pass a writeable, contiguous \"\n"
+    "                        + np.dtype(dtype).name + \" array\")\n"
+    "    return a\n\n"
     (apply string-append (reverse pyfuncs))))
   (eprintf "pymodule: ~a function(s) exposed~a~n"
            (length wrappers)

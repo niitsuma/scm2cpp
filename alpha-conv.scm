@@ -163,6 +163,7 @@ f64vector	;inexact real
        vector vector-ref vector-set!  make-vector vector-length
        vector-copy floor inexact->exact
        ceiling round truncate expt gcd lcm integer? exact->inexact modulo
+       bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift
        ;; The promise forms. Missing here, a force inside a lambda was
        ;; a free variable of that lambda: captured as a member of unknown
        ;; type, and the type of the forced value never reached inference.
