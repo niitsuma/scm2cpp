@@ -117,8 +117,9 @@ scm2cpp-file.scm                          the command line
 
 ## 3. Tests
 
-`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=205 FAIL=0`;
-183 without a CUDA device, 156 without `cblas.h`, 9 fewer without OpenMP).  Its order:
+`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=320 FAIL=0`;
+260 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
+`--part 2` are its two halves).  Its order:
 
 1. Analysis unit checks, no compiler: `test-liveness.rkt`,
    `test-incremental.rkt`, `test-internalize.rkt`,
@@ -171,7 +172,7 @@ scm2cpp-file.scm                          the command line
 | `test-rel-infer.rkt` | The relational inferencer forwards and backwards. | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | Runs each binding-test program twice, under the Scheme models and translated against the real header, and compares. | `custom-binding.scm` |
 | `verify-tr.rkt` | Turns the inferred types into Typed Racket annotations and type-checks the program there: an independent witness for the HM pass. | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh` (no CUDA, no cblas: PASS=80). | |
+| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=260 in all). | |
 | `notebooks/compare-sklearn.ipynb` | The Colab notebook behind the README's "Open in Colab" badge: installs the package (the wheel on a CPU runtime, the sdist with its CUDA builds on a GPU runtime) and times it against scikit-learn -- the lasso grid from zero, LassoCV, L-BFGS logistic regression, RFE(Ridge), LassoLarsIC, the estimators inside GridSearchCV and a Pipeline and, on a device, DerivedLasso -- each checked for agreement. | |
 | `.github/workflows/wheels.yml` | The wheels, by hand (`gh workflow run wheels.yml`): cibuildwheel, manylinux x86_64, macOS arm64 and Windows AMD64, one `py3-none` wheel each, OpenBLAS bundled, no CUDA; `check-wheel.py` is the test; the wheels are the run's artifacts. | |
 | `makefile` | Builds the hand-written C++ examples of section 2. | |

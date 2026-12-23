@@ -16,8 +16,14 @@ on:
 jobs:
   regression:
     runs-on: ubuntu-latest
-    # A translation takes the best part of a minute and there are 27 of them,
-    # each followed by two runs of the program.
+    # The suite in two halves side by side (run-tests.sh --part): whole, it
+    # took 40 to 70 minutes depending on the runner, and a slow package
+    # mirror added ten more, too near the limit.  One half failing does not
+    # stop the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     timeout-minutes: 90
 
     steps:
@@ -49,13 +55,13 @@ jobs:
         run: racket -e '(require (only-in rkanren nullo never-pairo))'
 
       - name: Run the regression suite
-        run: ./run-tests.sh
+        run: ./run-tests.sh --part ${{ matrix.part }}
 
       - name: Upload the suite log and the generated code
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: suite-output
+          name: suite-output-${{ matrix.part }}
           path: |
             /tmp/scm2cpp-testresult.txt
             /tmp/scm2cpp-t/

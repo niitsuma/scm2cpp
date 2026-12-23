@@ -14,13 +14,14 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=269 FAIL=0 (247 without a CUDA device, 212 without cblas.h either; 19 fewer without OpenMP)
+$ ./run-tests.sh                      # full regression suite; expect PASS=320 FAIL=0 (260 on CI: no CUDA device, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
 only (`probe/patterns-*.scm` and the loop and form probes, `-P omp`
 included). `git config core.hooksPath tools/hooks` makes it a pre-commit
-hook; it does not replace the full suite.
+hook; it does not replace the full suite.  `--part 1` and `--part 2` are
+the two halves CI runs side by side; every check is in exactly one.
 
 Translate and run one program (this is also how to run a single test case
 from the suite -- the suite is just this loop over the files listed in
