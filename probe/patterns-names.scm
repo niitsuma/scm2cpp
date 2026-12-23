@@ -1,0 +1,52 @@
+;; Names C++ reads differently: functions named like those of <math.h>,
+;; names that differ only in characters C++ does not have, and globals
+;; defined after the function that reads them.  Written out, not
+;; gathered: the names are the test.
+
+(define (gamma a) (+ a 3))
+(define (j0 x) (+ x 1))
+(define (y1 a) (- a 1))
+(define (erf x) (* x 2.0))
+(define (log2 x) (+ x 1))
+(define (cbrt x) (* x x))
+(define (hypot a b) (sqrt (+ (* a a) (* b b))))
+(define (index i) (+ i 1))
+(define (time x) (* x 2))
+(define (beta gamma) (* gamma 2))
+
+(define (ok? x) (> x 1))
+(define (ok! x) (+ x 5))
+(define (ok x) (- x 5))
+(define (vec_len v) (vector-length v))
+(define (vec-len v) (* 2 (vector-length v)))
+
+(define (scaled x) (* x scale))
+(define (nth i) (vector-ref tab i))
+(define (sq x) (* x x))
+(define (total) (+ area 1))
+
+(define (main)
+  (display (gamma 3)) (newline)
+  (display (j0 1)) (newline)
+  (display (y1 4)) (newline)
+  (display (erf 1.5)) (newline)
+  (display (log2 3)) (newline)
+  (display (cbrt 2)) (newline)
+  (display (hypot 3.0 4.0)) (newline)
+  (display (+ (index 1) (* 10 (time 2)))) (newline)
+  (display (beta 4)) (newline)
+  (display (if (ok? 2) (ok! 1) (ok 1))) (newline)
+  (display (ok 1)) (newline)
+  (display (+ (vec-len (vector 1 2)) (vec_len (vector 1 2 3)))) (newline)
+  (display (scaled 2)) (newline)
+  (display (nth 1)) (newline)
+  (display (+ limit (vector-ref wide 2))) (newline)
+  (display (total)) (newline)
+  0)
+
+(define base 4)
+(define scale (+ base 1))
+(define tab (vector 5 6 7))
+(define area (sq scale))
+(define limit 50)
+(define wide (make-vector (* 2 base) scale))

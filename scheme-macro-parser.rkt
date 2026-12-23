@@ -17,7 +17,22 @@
  s-read-file-div-define
  s-readed-div-define-to-expand-code-str
  scheme-code-string-macro-expand
+ new-temporary-file
 )
+
+;; make-temporary-file, tried again when the name is taken: two
+;; translations started at the same moment can pick one name, and the
+;; later one ended with "file exists".
+;;[ja] 一時ファイルを作る。同時に始まった翻訳どうしが同じ名前を選ぶことが
+;;[ja] あるので、既にあれば別の名前でやり直す。
+(define (new-temporary-file template [tries 20])
+  (define f
+    (with-handlers ([exn:fail:filesystem?
+                     (lambda (e) (if (> tries 0) #f (raise e)))])
+      (make-temporary-file template)))
+  (or f
+      (begin (sleep (* 0.01 (random)))
+             (new-temporary-file template (- tries 1)))))
 
 
 (define additional-expand-macro-symbols '(quasiquote))
@@ -156,7 +171,7 @@
        ;;[ja] 展開用プログラムは、この実行だけの一時ファイルに書く。固定名
        ;;[ja] だと同じ機械で同時に走る翻訳どうしが相手の展開結果を読む
        ;;[ja] (--derive の生存解析が別のソースを見て、出力の充填を消した)。
-       (let ([tmp (make-temporary-file "scm2cpp-expand~a.scm")])
+       (let ([tmp (new-temporary-file "scm2cpp-expand~a.scm")])
          (with-output-to-file tmp
            (lambda () 
              (s-readed-div-define-to-expand-code-str sread-ret)
