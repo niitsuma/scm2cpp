@@ -60,6 +60,22 @@
 
 (define (number-t? t) (and (memq t number-type-order-list) #t))
 
+;; The variable a chain of bound variables ends in: the one that holds
+;; the type.  Widening is done on it, so that the variables tied to each
+;; other widen together; done on the head, it cut the head off and left
+;; the others narrow.
+(define (last-tvar v)
+  (let ([n (hash-ref subst v #f)])
+    (if (and n (tvar? n) (hash-has-key? subst n)) (last-tvar n) v)))
+
+;; Element types a real is stored into, by the variable holding them.
+(define real-writes (make-hasheq))
+(define (real-written? et)
+  (and (tvar? et) (hash-ref real-writes (last-tvar et) #f)))
+(define (note-real-written! et)
+  (when (tvar? et) (hash-set! real-writes (last-tvar et) #t))
+  #t)
+
 ;; Unification. On failure returns #f rather than raising, leaving the type
 ;; variable unresolved.
 (define (unify! a0 b0)
@@ -69,10 +85,10 @@
   (cond
     [(and (tvar? a0) (hash-has-key? subst a0)
           (number-t? (walk a0)) (number-t? (walk b0)))
-     (hash-set! subst a0 (wider-number (walk a0) (walk b0))) #t]
+     (hash-set! subst (last-tvar a0) (wider-number (walk a0) (walk b0))) #t]
     [(and (tvar? b0) (hash-has-key? subst b0)
           (number-t? (walk b0)) (number-t? (walk a0)))
-     (hash-set! subst b0 (wider-number (walk b0) (walk a0))) #t]
+     (hash-set! subst (last-tvar b0) (wider-number (walk b0) (walk a0))) #t]
     [else (unify-walked! a0 b0)]))
 
 (define (unify-walked! a b)
@@ -95,7 +111,13 @@
       ;; side is rewritten to it. Without this the call site would need a
       ;; conversion the generated code does not perform.
       [(and (vec-type? a) (vec-type? b))
-       (let ([ok (unify! (caddr a) (caddr b))])
+       ;; A vector is shared, not converted: when one side's elements are
+       ;; written with a real, the other side's hold it too.  Reading an
+       ;; integer vector beside a real leaves the caller's as it is.
+       (let ([ok (and (unify! (caddr a) (caddr b))
+                      (or (not (real-written? (caddr a)))
+                          (and (unify! (caddr b) (caddr a))
+                               (note-real-written! (caddr b)))))])
          (cond [(and (eq? (cadr a) 'unsized) (not (eq? (cadr b) 'unsized)))
                 (for ([(k v) subst])
                   (when (eq? v a) (hash-set! subst k b)))]
@@ -196,7 +218,8 @@
 ;;;; ---------------- operators ----------------
 
 (define numeric-ops '(+ - * max min))
-(define int-ops '(quotient remainder modulo gcd lcm))
+(define int-ops '(quotient remainder modulo gcd lcm
+                  bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift))
 (define compare-ops '(= < > <= >= eq? eqv? equal? char=? string=?
                       char<? char>? char<=? char>=?))
 (define float-ops '(sqrt sin cos tan exp log asin acos atan exact->inexact floor
@@ -247,6 +270,13 @@
         (wider-number wa wb)
         (resolve a))))
 
+;; A branch still open beside one without a value -- the loop's own call
+;; in (if (= i n) (display a) (lp (+ i 1))) -- has none either, unless
+;; something settles it by the end.
+(define open-beside-void '())
+(define (void-if-open! t)
+  (when (tvar? (walk t)) (set! open-beside-void (cons t open-beside-void))))
+
 (define (box-content! bt)
   (let ([w (walk bt)])
     (if (box-type? w)
@@ -270,8 +300,8 @@
         (unify! (infer env c) Bool)
         (let ([tt (infer env t)] [tf (infer env f)])
           ;; In statement position one branch may not yield a value; do not force a match
-          (cond [(eq? (walk tt) Void) (resolve tf)]
-                [(eq? (walk tf) Void) (resolve tt)]
+          (cond [(eq? (walk tt) Void) (void-if-open! tf) (resolve tf)]
+                [(eq? (walk tf) Void) (void-if-open! tt) (resolve tt)]
                 [else (unify! tt tf) (join-types tt tf)]))]
        [`(if ,c ,t) (unify! (infer env c) Bool) (infer env t) Void]
        [`(cond) Void]
@@ -279,7 +309,8 @@
        [`(cond (,c ,body ...) ,rest ...)
         (unless (eq? c 'else) (unify! (infer env c) Bool))
         (let ([tt (infer-body env body)] [tr (infer env `(cond ,@rest))])
-          (cond [(eq? (walk tr) Void) (resolve tt)]
+          (cond [(eq? (walk tr) Void) (void-if-open! tt) (resolve tt)]
+                [(eq? (walk tt) Void) (void-if-open! tr) (resolve tr)]
                 [else (unify! tt tr) (join-types tt tr)]))]
        [`(when ,c ,body ...) (unify! (infer env c) Bool) (infer-body env body) Void]
        [`(unless ,c ,body ...) (unify! (infer env c) Bool) (infer-body env body) Void]
@@ -460,8 +491,17 @@
         (let ([vt (walk (infer env v))] [xt (infer env x)])
           (index! env i)
           (cond
-            [(and (pair? vt) (eq? (car vt) 'make-vector)) (unify! (caddr vt) xt)]
-            [(tvar? vt) (unify! vt (list 'make-vector 'unsized xt))]
+            [(and (pair? vt) (eq? (car vt) 'make-vector))
+             (unify! (caddr vt) xt)
+             ;; moving elements within the vector says nothing new
+             (when (and (eq? (walk xt) Double)
+                        (not (and (tvar? xt) (tvar? (caddr vt))
+                                  (eq? (last-tvar xt) (last-tvar (caddr vt))))))
+               (note-real-written! (caddr vt)))]
+            [(tvar? vt)
+             (let ([et (widenable xt)])
+               (unify! vt (list 'make-vector 'unsized et))
+               (when (eq? (walk xt) Double) (note-real-written! et)))]
             [else (void)])
           Void)]
        ;; numeric operators
@@ -638,6 +678,8 @@
   (set! subst (make-hasheq))
   (set! all-bindings (make-hasheq))
   (set! index-uses '())
+  (set! open-beside-void '())
+  (set! real-writes (make-hasheq))
   (load-binding!)
   (define env0 (import-init-env env-init))
   ;; Register top-level defines first, for recursion and mutual recursion
@@ -666,6 +708,8 @@
   (define ret
     (for/fold ([t Void]) ([i (in-range 3)])
       (for/fold ([t2 Void]) ([f forms]) (infer env1 f))))
+  (for ([t open-beside-void])
+    (when (tvar? (walk t)) (unify! t Void)))
   ;; Defaulting. An array's element type can be left open by a program that
   ;; only divides its elements -- (/ a b) is floating whatever a and b are,
   ;; so it says nothing about them. Such an element would become a template

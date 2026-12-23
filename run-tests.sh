@@ -756,6 +756,39 @@ if python3 -c "import numpy" >/dev/null 2>&1; then
 else
     echo "SKIP pymodule-derived (no numpy)" | tee -a "$OUT"
 fi
+# The loader and arrays it cannot pass as they are: one the function only
+# reads is converted, one it writes is refused -- the writes would go to
+# the converted copy and be lost.
+if python3 -c "import numpy" >/dev/null 2>&1; then
+    mkdir -p "$work/wr"
+    printf '%s\n' \
+        '(define (scale! v n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* 2.0 (vector-ref v i)))))' \
+        '(define (total v n) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i n) s)))' \
+        >"$work/wr/written.scm"
+    if racket scm2cpp-file.scm -t scm2c.typ -M "$work/wr/written.scm" >"$work/wr.log" 2>&1 \
+       && g++ -O2 -std=c++17 -shared -fPIC -I. -o "$work/wr/libwritten.so" \
+              "$work/wr/written_capi.cpp" >>"$work/wr.log" 2>&1 \
+       && (cd "$work/wr" && python3 - <<'PY') >>"$work/wr.log" 2>&1; then
+import sys; sys.path.insert(0, ".")
+import numpy as np, written
+a = np.ones(4)
+written.scale(a, 4)
+assert (a == 2).all()
+for b in (np.ones(4, "f4"), np.ones(4, int), np.ones(8)[::2], [1.0] * 4):
+    assert written.total(b, 4) == 4.0
+    try:
+        written.scale(b, 4)
+    except TypeError:
+        continue
+    raise SystemExit("accepted")
+PY
+        echo "PASS pymodule-written" | tee -a "$OUT"; pass=$((pass+1))
+    else
+        echo "FAIL(pymodule-written)   $(tail -1 "$work/wr.log")" | tee -a "$OUT"; fail=$((fail+1))
+    fi
+else
+    echo "SKIP pymodule-written (no numpy)" | tee -a "$OUT"
+fi
 # The CUDA path runs only where a toolchain and a device exist: the
 # kernel-only covariance lasso is translated, compiled by nvcc through
 # the minimal runtime, and a small batched lambda path must agree with

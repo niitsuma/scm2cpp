@@ -713,6 +713,85 @@
             (and (not (assq y bs)) (in-returned-lambda? y b))]
            [_ #f]))))
 
+;; What the rest of the translator reads by name, written so that it can:
+;;   - an operator handed over as a value, (fold + 0 v n), becomes a
+;;     lambda calling it: the C++ operator has no name to pass;
+;;   - a parameter or local called like an operator and applied,
+;;     (define (f max a b) (max a b)), is renamed: the rules for the
+;;     operator would take the call;
+;;   - rows that start empty, (make-vector n (make-vector 0 x)), get an
+;;     extent that is not a literal, so that the rows are std::vector
+;;     and longer ones can be stored in their place.
+;;[ja] 演算子の扱いをそろえる: 値として渡した演算子は lambda で包み、演算子と
+;;[ja] 同じ名前の仮引数を呼んでいれば改名し、長さ 0 で始まる行は可変長にする。
+(define binary-operators '(+ - * / max min < > <= >= = quotient remainder modulo expt gcd lcm
+			   bitwise-and bitwise-ior bitwise-xor arithmetic-shift))
+(define unary-operators '(sqrt abs exp log sin cos tan atan floor ceiling round truncate
+			  even? odd? zero? positive? negative? not))
+(define (operator-values prog)
+  (define (operator? x) (and (symbol? x) (or (memq x binary-operators) (memq x unary-operators)) #t))
+  (define own
+    (for/fold ([acc '()]) ([f (if (pair? prog) prog '())])
+      (match f
+        [`(define (,(? symbol? n) . ,_) . ,_) (cons n acc)]
+        [`(define ,(? symbol? n) . ,_) (cons n acc)]
+        [_ acc])))
+  (define (applied? n e)
+    (and (pair? e) (not (eq? (car e) 'quote))
+	 (or (eq? (car e) n)
+	     (let loop ([e e]) (and (pair? e) (or (applied? n (car e)) (loop (cdr e))))))))
+  ;; env: the operator names bound here, each with its name from now on
+  (define (bind names body env)
+    (for/fold ([en env]) ([n names] #:when (operator? n))
+      (cons (cons n (if (applied? n body) (gensym (format "own_~a" (if (memq n '(max min)) n 'op))) n)) en)))
+  (define (name-of n env) (cond [(and (symbol? n) (assq n env)) => cdr] [else n]))
+  (define (rename ps env)
+    (cond [(pair? ps) (cons (name-of (car ps) env) (rename (cdr ps) env))]
+	  [else (name-of ps env)]))
+  (define (walks es env) (map (lambda (e) (walk e env)) es))
+  (define (walk e env)
+    (match e
+      [(? symbol?)
+       (cond [(assq e env) => cdr]
+	     [(memq e own) e]
+	     [(memq e binary-operators)
+	      (let ([a (gensym 'opa)] [b (gensym 'opb)]) `(lambda (,a ,b) (,e ,a ,b)))]
+	     [(memq e unary-operators) (let ([a (gensym 'opa)]) `(lambda (,a) (,e ,a)))]
+	     [else e])]
+      [(list 'quote _) e]
+      [(list* 'lambda ps body)
+       (let ([en (bind (param-names ps) body env)]) `(lambda ,(rename ps en) ,@(walks body en)))]
+      [(list* 'define (cons f ps) body)
+       (let ([en (bind (param-names ps) body env)]) `(define (,f . ,(rename ps en)) ,@(walks body en)))]
+      [(list 'define (? symbol? y) v) `(define ,y ,(walk v env))]
+      [(list* 'let (? symbol? name) (list (list ys vs) ...) body)
+       (let ([en (bind ys body env)])
+	 `(let ,name ,(map (lambda (y v) (list (name-of y en) (walk v env))) ys vs) ,@(walks body en)))]
+      [(list* 'let* (list (list ys vs) ...) body)
+       (let ([en (bind ys (cons vs body) env)])
+	 (if (eq? en env)
+	     `(let* ,(map (lambda (y v) (list y (walk v env))) ys vs) ,@(walks body env))
+	     (walk (let nest ([ys ys] [vs vs])
+		     (if (null? ys) `(let () ,@body)
+			 `(let ((,(car ys) ,(car vs))) ,(nest (cdr ys) (cdr vs)))))
+		   env)))]
+      [(list* (and h (or 'let 'letrec)) (list (list ys vs) ...) body)
+       (let ([en (bind ys (cons (if (eq? h 'letrec) vs '()) body) env)])
+	 `(,h ,(map (lambda (y v) (list (name-of y en) (walk v (if (eq? h 'letrec) en env)))) ys vs)
+	      ,@(walks body en)))]
+      [(list* 'do (list (list ys inits steps ...) ...) test body)
+       (let ([en (bind ys (list steps test body) env)])
+	 `(do ,(map (lambda (y i s) (list* (name-of y en) (walk i env) (walks s en))) ys inits steps)
+	      ,(walks test en) ,@(walks body en)))]
+      [(list* 'case x clauses)
+       `(case ,(walk x env) ,@(map (lambda (c) (cons (car c) (walks (cdr c) env))) clauses))]
+      [`(make-vector ,n (make-vector 0 ,x))
+       `(make-vector ,(walk n env) (make-vector (+ 0 0) ,(walk x env)))]
+      [(cons (? symbol? h) (? list? args)) (cons (name-of h env) (walks args env))]
+      [(? list?) (walks e env)]
+      [_ e]))
+  (if (list? prog) (walk prog '()) prog))
+
 (define (assign-convert prog)
   ;; boxed: alist from a variable to the name of its box
   (define (unbind names boxed)
@@ -1024,12 +1103,15 @@
 ;;
 ;; same-vector: per function, pairs of names that may be one vector: a
 ;; let, do or named-let variable and the name (or either arm of the if)
-;; it starts from, and two parameters some call passes the same name to.
+;; it starts from, and two parameters some call may pass one vector to:
+;; the same name, two names of the caller's that may be one vector, or a
+;; name and a global the callee mentions.
 ;; fn-globals: each function -> the top-level variables it mentions,
 ;; and the ones it assigns or may write into, calls included.
 ;;[ja] 並列ループの依存判定が、ループの本文の外から必要とする 2 つの事実。
 ;;[ja] same-vector: 関数ごとの、同じベクタかもしれない名前の組(let や do の
-;;[ja] 変数とその初期値、同じ名前を 2 つの引数に渡す呼び出しがある仮引数)。
+;;[ja] 変数とその初期値、同じベクタかもしれない 2 つを渡す呼び出しがある仮引数。
+;;[ja] 呼び出し元での別名、大域変数、関数の値を通した呼び出しも数える)。
 ;;[ja] fn-globals-*: 関数が(呼び出し先も含めて)触る大域変数と、書く大域変数。
 (define same-vector (make-hasheq))      ; f -> list of (name . name)
 (define fn-globals-read (make-hasheq))
@@ -1045,6 +1127,30 @@
   (hash-clear! fn-globals-written)
   (define (pair! f a b) (hash-update! same-vector f (lambda (l) (cons (cons a b) l)) '()))
   (define (note! t f xs) (hash-update! t f (lambda (l) (remove-duplicates (append xs l))) '()))
+  ;; calls: (caller callee args), the callee #f or a local name when it is
+  ;; a function value; inner: (function . parameters) of every lambda
+  (define sites '())
+  (define inner '())
+  (define (vector-names a)
+    (match a
+      [(? symbol?) (list a)]
+      [`(vector-ref ,_ ,_) (let ([r (vref-root a)]) (if (symbol? r) (list r) '()))]
+      [`(if ,_ ,x ,y) (append (vector-names x) (vector-names y))]
+      [_ '()]))
+  (define (site! f h args) (set! sites (cons (list f h (map vector-names args)) sites)))
+  (define (bound-names e)
+    (match e
+      [`(quote ,_) '()]
+      [`(lambda ,ps ,b ...) (append (flatten-symbols ps) (append-map bound-names b))]
+      [`(define (,f . ,ps) ,b ...) (append (flatten-symbols ps) (list f) (append-map bound-names b))]
+      [`(,(or 'let 'let* 'letrec 'do) ,(? list? bs) ,b ...)
+       (append (filter-map (lambda (x) (and (pair? x) (car x))) bs)
+               (append-map bound-names bs) (append-map bound-names b))]
+      [`(let ,(? symbol? n) ,(? list? bs) ,b ...)
+       (append (filter-map (lambda (x) (and (pair? x) (car x))) bs)
+               (append-map bound-names bs) (append-map bound-names b))]
+      [(? list?) (append-map bound-names e)]
+      [_ '()]))
   (for ([d forms])
     (match d
       [`(define (,(? symbol? f) . ,ps) ,_ ...) (hash-set! params f ps)]
@@ -1064,6 +1170,7 @@
        (let ([syms (remove-duplicates (flatten-symbols body))])
          (hash-set! calls f (filter (lambda (s) (hash-has-key? params s)) syms))
          (note! fn-globals-read f (filter (lambda (s) (memq s globals)) syms)))
+       (define bound (bound-names d))
        (let walk ([e body])
          (match e
            [`(quote ,_) (void)]
@@ -1078,15 +1185,69 @@
             (unless (memq h non-mutating-heads)
               (note! fn-globals-written f
                      (filter (lambda (g) (memq g globals)) (map vref-root args))))
-            (let ([ps (hash-ref params h #f)])
-              (when (list? ps)
-                (for* ([(a i) (in-indexed args)] [(b j) (in-indexed args)]
-                       #:when (and (< i j) (symbol? a) (eq? a b)
-                                   (< j (length ps))))
-                  (pair! h (list-ref ps i) (list-ref ps j)))))]
+            (when (or (hash-has-key? params h) (memq h bound) (memq h globals))
+              (site! f h args))]
+           [`((,_ ...) ,args ...) (site! f #f args)]
+           [_ (void)])
+         ;; a lambda, or a function defined inside: its parameters may be
+         ;; handed what it captures
+         (match e
+           [(or `(lambda ,(? list? ps) ,b ...) `(define (,(? symbol?) . ,(? list? ps)) ,b ...))
+            (set! inner (cons (cons f ps) inner))
+            (let ([free (filter (lambda (x) (and (memq x bound) (not (memq x ps)) (used-as-vector? b x)))
+                                (remove-duplicates (flatten-symbols b)))])
+              (for* ([p ps] #:when (used-as-vector? b p) [x free]) (pair! f p x)))]
            [_ (void)])
          (when (pair? e) (walk (car e)) (walk (cdr e))))]
       [_ (void)]))
+  ;; The parameters a call may pass one vector to, until nothing is
+  ;; added: a pair found for a caller makes pairs for its callees.  A call
+  ;; of a function value may reach every function used as a value, and
+  ;; every lambda, of as many parameters.
+  (define values-used
+    (let ([seen (make-hasheq)])
+      (let walk ([e (map (lambda (d) (match d [`(define ,_ ,b ...) b] [_ d])) forms)] [head? #f])
+        (cond [(symbol? e) (when (and (not head?) (hash-has-key? params e)) (hash-set! seen e #t))]
+              [(pair? e) (let loop ([e e] [head? #t])
+                           (when (pair? e) (walk (car e) head?) (loop (cdr e) #f)))]
+              [else (void)]))
+      (hash-keys seen)))
+  (define (add! f a b)
+    (let ([l (hash-ref same-vector f '())])
+      (cond [(or (eq? a b) (member (cons a b) l) (member (cons b a) l)) #f]
+            [else (pair! f a b) #t])))
+  (let fix ()
+    (define changed #f)
+    (define classes (make-hash))
+    (define (class-of f x)
+      (hash-ref! classes (cons f x)
+        (lambda ()
+          (let grow ([seen (list x)])
+            (let ([more (remove-duplicates
+                         (filter (lambda (y) (not (memq y seen)))
+                                 (append
+                                  (append-map (lambda (y) (hash-ref row-alias-root y '())) seen)
+                                  (append-map (lambda (p)
+                                                (cond [(memq (car p) seen) (list (cdr p))]
+                                                      [(memq (cdr p) seen) (list (car p))]
+                                                      [else '()]))
+                                              (hash-ref same-vector f '())))))])
+              (if (null? more) seen (grow (append more seen))))))))
+    (for ([s sites])
+      (match-define (list f h args) s)
+      (define n (length args))
+      (define cs (map (lambda (names) (append-map (lambda (x) (class-of f x)) names)) args))
+      (define targets
+        (cond [(and h (hash-ref params h #f)) => (lambda (ps) (list (cons h ps)))]
+              [else (append (map (lambda (g) (cons g (hash-ref params g))) values-used) inner)]))
+      (for ([t targets] #:when (and (list? (cdr t)) (= (length (cdr t)) n)))
+        (for ([p (cdr t)] [c cs] [i (in-naturals)] #:when (pair? c))
+          (for ([x c] #:when (memq x globals))
+            (when (add! (car t) p x) (set! changed #t)))
+          (for ([q (cdr t)] [d cs] [j (in-naturals)]
+                #:when (and (< i j) (ormap (lambda (x) (memq x d)) c)))
+            (when (add! (car t) p q) (set! changed #t))))))
+    (when changed (fix)))
   ;; what the callees touch
   (let fix ()
     (define changed #f)
@@ -1685,7 +1846,8 @@
 	[(? list?) (all e)]
 	[_ #t])))
   (define loop-safe-heads
-    '(vector vector-set! round truncate ceiling gcd lcm integer? modulo else))
+    '(vector vector-set! round truncate ceiling gcd lcm integer? modulo else
+      bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift))
 
   ;; Can two writes into one vector, each landing on its own element per
   ;; iteration, meet across iterations?  Not when the index is the same,
@@ -3757,6 +3919,12 @@
      [`(truncate ,X) (c-includes-add "<cmath>") (format "std::trunc(~a)" (cexp-num X)) ]
      [`(gcd ,X ,Y) (c-includes-add "<numeric>") (format "std::gcd(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
      [`(lcm ,X ,Y) (c-includes-add "<numeric>") (format "std::lcm(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
+     [`(,(and op (or 'bitwise-and 'bitwise-ior 'bitwise-xor)) ,X ,Ys ...)
+      (string-append "(" (string-join (map (lambda (a) (format "(~a)" (cexp-num a))) (cons X Ys))
+				      (case op [(bitwise-and) " & "] [(bitwise-ior) " | "] [else " ^ "]))
+		     ")") ]
+     [`(bitwise-not ,X) (format "(~~(~a))" (cexp-num X)) ]
+     [`(arithmetic-shift ,X ,K) (format "scm2cpp::shift(~a, ~a)" (cexp-num X) (cexp-num K)) ]
      [`(integer? ,X) (format "scm2cpp::is_integer(~a)" (cexp-num X)) ]
      ;; (expt x y) is the C library's pow, as numerical code written in C
      ;; calls it (scikit-learn's invscaling step, eta0 / pow(t, power_t))
@@ -3805,6 +3973,9 @@
      ;; begin where a value is wanted: the forms in order, the last
      ;; form's value, by value (a closure called on the spot)
      [`(begin ,E) (cexp E)]
+     ;; ending in output it has no value to return (a stream has no copy)
+     [`(begin ,E1 ,Es ... ,(and L (list* (or 'display 'newline) _)))
+      (format "([&]{ ~a; }())" (string-join (map cexp (append (list E1) Es (list L))) "; "))]
      [`(begin ,E1 ,E2 ,R ...)
       (let ([es (cons E1 (cons E2 R))])
 	(format "([&]{ ~a; return ~a; }())"
@@ -4777,7 +4948,7 @@
     (define minimal-names
       '("make_array" "filled_array" "integral_image" "monoid_table"
         "mt_add" "mt_mul" "mt_min" "mt_max" "span" "cspan" "bool_vector" "min" "max"  ; min2 max2, read without the digit
-        "modulo" "div" "expt" "is_integer" "lv"  ; arithmetic helpers beside min2 max2
+        "modulo" "div" "expt" "shift" "is_integer" "lv"  ; arithmetic helpers beside min2 max2
         "omp_team"))  ; the team size on every omp directive; defined above the gate
     ;;[ja] 生成テキスト txt が最小ランタイムだけで足りるかを返す。
     ;;[ja] boost、list や map、std::function、make_promise が出ず、
@@ -4999,6 +5170,7 @@
 	 (rewrite-named-let
 	  (lift-letrecs
 	  (take-int64-elements
+	  (operator-values
 	  (call-with-input-string 
 	  (string-append 
 	   "(begin "
@@ -5008,7 +5180,7 @@
 	    (lower-blas-maybe
 	     (derive-source-maybe scmcode-pre-expand-macro-str)))
 	  ")")
-	   (lambda (p) (read p)))))))))))))
+	   (lambda (p) (read p))))))))))))))
     (lambda (h c)
       (list 
        (cpp-code-string-indent h)
