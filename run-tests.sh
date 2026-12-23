@@ -305,13 +305,15 @@ if echo 'int main(){return 0;}' | g++ -fopenmp -x c++ - -o /dev/null >/dev/null 
 else
     echo "SKIP patterns-*-omp (no OpenMP)" | tee -a "$OUT"
 fi
-# and / or over a number differ from Scheme by design (C++ gives a bool,
-# and 0 is false there): the translator must say so.
-printf '%s\n' '(define (g a b) (or (and (> a 5) a) b))' \
-               '(define (main) (display (g 9 3)) (newline) 0)' >"$work/number-truth.scm"
+# and / or that may give a number or #f have no C++ type to give it in
+# (C++ gives a bool, and 0 is false there): the translator must say so.
+# With a number in every case, (or (and (> a 5) a) b), they become an if.
+printf '%s\n' '(define (g a b) (and (> a b) (* a 1)))' \
+               '(define (h x b) (if (or b x) 1 (+ x 1)))' \
+               '(define (main) (display (if (g 9 3) 1 0)) (display (h 3 (> 1 2))) (newline) 0)' >"$work/number-truth.scm"
 if racket scm2cpp-file.scm -t scm2c.typ "$work/number-truth.scm" >"$work/number-truth.log" 2>&1 \
-   && grep -q 'warning: (and ..) has the number a as an operand' "$work/number-truth.log" \
-   && grep -q 'warning: (or ..) has the number b as an operand' "$work/number-truth.log"; then
+   && grep -qF 'warning: (and ..) has the number (* a 1) as an operand' "$work/number-truth.log" \
+   && grep -qF 'warning: (or ..) has the number x as an operand' "$work/number-truth.log"; then
     echo "PASS number-truth-warning" | tee -a "$OUT"; pass=$((pass+1))
 else
     echo "FAIL(number-truth-warning) no warning for a number in and / or" | tee -a "$OUT"; fail=$((fail+1))

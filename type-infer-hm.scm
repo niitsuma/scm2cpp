@@ -644,6 +644,9 @@
        [`(,f ,args ...)
         (let* ([ft (infer env f)]
                [ats (map (lambda (a) (infer env a)) args)]
+               ;; a function known only by this call, (f (+ a h)): its
+               ;; parameter may turn out wider when a and h do
+               [ats (if (tvar? (walk ft)) (map widenable ats) ats)]
                [rt (fresh-tvar!)])
           (unify! ft (list 'lambda ats rt))
           (resolve rt))]

@@ -17,7 +17,20 @@
  s-read-file-div-define
  s-readed-div-define-to-expand-code-str
  scheme-code-string-macro-expand
+ new-temporary-file
 )
+
+;; make-temporary-file, tried again when the name is taken: two
+;; translations started at the same moment can pick one name, and the
+;; later one ended with "file exists".
+(define (new-temporary-file template [tries 20])
+  (define f
+    (with-handlers ([exn:fail:filesystem?
+                     (lambda (e) (if (> tries 0) #f (raise e)))])
+      (make-temporary-file template)))
+  (or f
+      (begin (sleep (* 0.01 (random)))
+             (new-temporary-file template (- tries 1)))))
 
 
 (define additional-expand-macro-symbols '(quasiquote))
@@ -153,7 +166,7 @@
        ;; the machine, and one of them would read back another's
        ;; program (--derive then takes its liveness from the wrong
        ;; source and drops the fills of live outputs).
-       (let ([tmp (make-temporary-file "scm2cpp-expand~a.scm")])
+       (let ([tmp (new-temporary-file "scm2cpp-expand~a.scm")])
          (with-output-to-file tmp
            (lambda () 
              (s-readed-div-define-to-expand-code-str sread-ret)
