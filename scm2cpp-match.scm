@@ -5,6 +5,7 @@
  scm2cpp-match-values
  scm2cpp-match-list
  capi-functions
+ shape-merged-copies
  compute-param-liveness!
  function-written-params function-output-params function-scratch-params
  param-liveness-alist
@@ -19,6 +20,13 @@
 (define (capi-functions) (reverse capi-function-list))
 (define (capi-reset!) (set! capi-function-list '()))
 (define (capi-add! entry) (set! capi-function-list (cons entry capi-function-list)))
+
+;; The functions merge-shape-copies wrote as one template in the last
+;; translation: (name-in-C++ . the template's name), the function that
+;; gave the template its name included.  A C entry for one of them calls
+;; the template.
+(define shape-merged-list '())
+(define (shape-merged-copies) shape-merged-list)
 
 (require srfi/1)
 (require srfi/14)
@@ -3395,32 +3403,6 @@
     (cond [(symbol? e) (and (memq e names) #t)]
           [(pair? e) (or (sexp-mentions? (car e) names) (sexp-mentions? (cdr e) names))]
           [else #f]))
-  ;; (make-vector n row) evaluates row once: in Scheme every slot is that
-  ;; one vector, in C++ each slot is its own copy.  A program that writes
-  ;; into the rows without replacing any of them is reading the sharing,
-  ;; or did not mean it; either way C++ differs, and it is said so.
-  (define (warn-shared-rows v init body)
-    (match init
-      [`(make-vector ,_ ,(? pair? row))
-       #:when (and (container-type? (vtype v))
-                   (match (vtype v) [`(make-vector ,_ ,T) (container-type? T)] [_ #f]))
-       (define vn (alias-name v))
-       (define-values (elem-write? replaced?)
-         (let walk ([e body] [ew #f] [rp #f])
-           (match e
-             [`(quote ,_) (values ew rp)]
-             [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
-              (let-values ([(ew2 rp2)
-                            (for/fold ([ew ew] [rp rp]) ([x (cons tgt rest)]) (walk x ew rp))])
-                (cond [(and (symbol? tgt) (eq? (alias-name tgt) vn)) (values ew2 #t)]
-                      [(memq vn (alias-roots tgt)) (values #t rp2)]
-                      [else (values ew2 rp2)]))]
-             [(? pair?) (let-values ([(a b) (walk (car e) ew rp)]) (walk (cdr e) a b))]
-             [_ (values ew rp)])))
-       (when (and elem-write? (not replaced?))
-         (eprintf "warning: the rows of ~a come from (make-vector n ~s), one shared vector in Scheme but a copy per row in C++, and are written without being replaced: the results can differ~n"
-                  (cname v) row))]
-      [_ (void)]))
   ;; The C++ names declared so far in the function being emitted: its
   ;; parameters, then every let and do variable as it is reached.  A
   ;; renamed variable (alpha conversion: a -> a1) is emitted under its
@@ -3475,8 +3457,173 @@
 	  (cons (format "auto && ~a~a = ~a;" name sfx (caddr m))
 		(format "~a = ~a~a" (cadr m) name sfx))
 	  (cons "" decl))))
+  ;; One row in two places.  A Scheme vector put into two places is one
+  ;; vector, and C++ would hold a copy in each.  Where that can be seen
+  ;; -- the row is written -- the array's rows (and the name the row
+  ;; came under) are declared as scm2cpp::shared handles, which copy as
+  ;; Scheme does.  This is done for an array that stays in the function:
+  ;; read, written and measured, nothing else; one that is handed on or
+  ;; captured keeps its copies and the warning.
+  ;;   'rows-same  (make-vector n row), rows written and none replaced
+  ;;   'rows-list  (vector .. r ..) with r a handle
+  ;;   'rows-own   rows moved by (vector-set! m i (vector-ref m j))
+  ;;   'handle     r, a fresh vector that goes into such a (vector ..)
+  (define shared-vars (make-hasheq))
+  (define (row-writes v body)		; -> a row's element written?, a row replaced?
+    (define vn (alias-name v))
+    (let walk ([e body] [ew #f] [rp #f])
+      (match e
+        [`(quote ,_) (values ew rp)]
+        [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
+         (let-values ([(ew2 rp2)
+                       (for/fold ([ew ew] [rp rp]) ([x (cons tgt rest)]) (walk x ew rp))])
+           (cond [(and (symbol? tgt) (eq? (alias-name tgt) vn)) (values ew2 #t)]
+                 [(memq vn (alias-roots tgt)) (values #t rp2)]
+                 [else (values ew2 rp2)]))]
+        [(? pair?) (let-values ([(a b) (walk (car e) ew rp)]) (walk (cdr e) a b))]
+        [_ (values ew rp)])))
+  ;; an element of v written in body: by vector-set!, or by a function
+  ;; that writes the parameter v (or a row of v) is handed to
+  (define (elements-written? v body)
+    (define vn (alias-name v))
+    (define (rooted? x) (and (memq vn (alias-roots x)) #t))
+    (let walk ([e body])
+      (match e
+        [`(quote ,_) #f]
+        [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
+         (or (and (not (and (symbol? tgt) (eq? (alias-name tgt) vn) (nested-rows? v))) (rooted? tgt))
+             (ormap walk (cons tgt rest)))]
+        [`(,(? symbol? f) ,args ...)
+         #:when (hash-ref mutation-summary f #f)
+         (or (for/or ([i (hash-ref mutation-summary f)])
+               (and (< i (length args)) (rooted? (list-ref args i))))
+             (ormap walk args))]
+        [(? pair?) (and (list? e) (ormap walk e))]
+        [_ #f])))
+  (define (rows-local? v body)		; v only read, written and measured
+    (let walk ([e body])
+      (match e
+        [`(quote ,_) #t]
+        [(? symbol?) (not (eq? e v))]
+        [`(,(or 'vector-ref 'vector-length) ,(== v eq?) ,rest ...) (andmap walk rest)]
+        [`(vector-set! ,(== v eq?) ,rest ...) (andmap walk rest)]
+        [`(lambda ,_ ,es ...) (not (sexp-mentions? es (list v)))]
+        [(? pair?) (and (walk (car e)) (walk (cdr e)))]
+        [_ #t])))
+  (define (count-mentions e x)
+    (cond [(eq? e x) 1]
+          [(pair? e) (+ (count-mentions (car e) x) (count-mentions (cdr e) x))]
+          [else 0]))
+  (define (fresh-row? e) (match e [`(,(or 'make-vector 'vector) ,_ ...) #t] [_ #f]))
+  (define (nested-rows? v)
+    (match (vtype v)
+      [`(make-vector ,_ ,T) (and (container-type? T)
+                                 (not (match T [`(make-vector ,_ ,T2) (container-type? T2)] [_ #f])))]
+      [_ #f]))
+  ;; (vector-set! m i (vector-ref m j)) that is no exchange of two rows
+  (define (moves-row? v body)
+    (let walk ([e body])
+      (and (pair? e) (list? e)
+           (or (for/or ([x e] [next (append (cdr e) (list #f))])
+                 (match x
+                   [`(vector-set! ,(== v eq?) ,_ (vector-ref ,(== v eq?) ,j))
+                    (not (match next [`(vector-set! ,(== v eq?) ,(== j) ,_) #t] [_ #f]))]
+                   [_ #f]))
+               (ormap walk e)))))
+  (define (shared-here?)		; not where the arrays go to a device
+    (not (member (getenv "SCM2CPP_PARALLEL") '("cuda" "gpu" "acc" "thrust"))))
+  (define (shared-kind v init body)
+    (define (decide ok text)
+      (cond [(and ok (shared-here?)) #t]
+            [else (eprintf "warning: ~a~n" text) #f]))
+    (cond
+      [(not (container-type? (vtype v))) #f]
+      ;; the name of a row that goes into (vector .. r ..)
+      [(and (fresh-row? init) (not (nested-rows? v))
+            (let find ([e body])
+              (match e
+                [`(let ,(? list? bs) ,es ...)
+                 (or (for/or ([b bs])
+                       (match b
+                         [`(,(? symbol? m) (vector ,xs ...))
+                          #:when (memq v xs)
+                          (and (> (count-mentions body v) 1)
+                               (or (elements-written? m es) (elements-written? v es))
+                               (cons m es))]
+                         [_ #f]))
+                     (ormap find (cdr e)))]
+                [(? pair?) (and (list? e) (ormap find e))]
+                [_ #f])))
+       => (lambda (found)
+            (and (decide (rows-local? (car found) (cdr found))
+                         (format "(vector ..) holds ~a, which is used again: one shared vector in Scheme but a copy per place in C++, and it is written: the results can differ"
+                                 (cname v)))
+                 'handle))]
+      ;; (vector r r) that is no array bound by let: handed on as it is made
+      [(and (fresh-row? init) (not (nested-rows? v))
+            (let find ([e body])
+              (match e
+                [`(vector ,xs ...) #:when (> (length (filter (lambda (x) (eq? x v)) xs)) 1) #t]
+                [(? pair?) (and (list? e) (ormap find e))]
+                [_ #f]))
+            (elements-written? v body))
+       (decide #f (format "(vector ..) holds ~a more than once, one shared vector in Scheme but a copy per place in C++, and it is written: the results can differ" (cname v)))]
+      [(not (nested-rows? v)) #f]
+      [else
+       (match init
+         [`(make-vector ,_ ,(? pair? row))
+          (let-values ([(ew rp) (row-writes v body)])
+            (and (or ew (elements-written? v body)) (not rp)
+                 (decide (rows-local? v body)
+                         (format "the rows of ~a come from (make-vector n ~s), one shared vector in Scheme but a copy per row in C++, and are written without being replaced: the results can differ"
+                                 (cname v) row))
+                 'rows-same))]
+         [`(vector ,xs ...)
+          #:when (ormap (lambda (x) (and (symbol? x) (eq? (hash-ref shared-vars x #f) 'handle))) xs)
+          'rows-list]
+         [_
+          (and (fresh-row? init) (moves-row? v body)
+               (elements-written? v body)
+               (decide (rows-local? v body)
+                       (format "a row of ~a is put in a second place, one shared vector in Scheme but a copy in C++, and the rows are written: the results can differ"
+                               (cname v)))
+               'rows-own)])]))
+  ;; "std::array<Row,N>" or "std::vector<Row>" -> (Row . the type with shared rows)
+  (define (shared-rows-type t)
+    (cond
+      [(regexp-match #px"^std::array<(.*),([0-9]+)>$" t)
+       => (lambda (m) (cons (cadr m) (format "std::array<scm2cpp::shared<~a>,~a>" (cadr m) (caddr m))))]
+      [(regexp-match #px"^std::vector<(.*)>$" t)
+       => (lambda (m) (cons (cadr m) (format "std::vector<scm2cpp::shared<~a>>" (cadr m))))]
+      [else #f]))
+  (define (shared-declaration kind v init)
+    (let* ([name (cname v)]
+           [decl (cexp `(define ,v ,init))]
+           [m1 (regexp-match (pregexp (string-append "^(.*?) " (regexp-quote name) " = (.*)$")) decl)]
+           [m2 (and (not m1) (regexp-match (pregexp (string-append "^(.*?) " (regexp-quote name) "\\((.*)\\)$")) decl))]
+           [t (and (or m1 m2) (string-trim (cadr (or m1 m2))))]
+           [value (cond [m1 (caddr m1)] [m2 (format "~a(~a)" t (caddr m2))] [else #f])]
+           [rows (and t (shared-rows-type t))])
+      (cond
+        [(or (not value) (regexp-match? #rx";" decl)) #f]
+        [(eq? kind 'handle) (format "scm2cpp::shared<~a> ~a = ~a" t name value)]
+        [(not rows) #f]
+        ;; std::vector<Row> m(n, row): the one row made a handle, n copies of the handle
+        [(and (eq? kind 'rows-same) m2) (format "~a ~a(~a)" (cdr rows) name (caddr m2))]
+        [(eq? kind 'rows-list)
+         (format "~a ~a = ~a ~a ~a" (cdr rows) name
+                 (if (regexp-match? #rx"^std::array" t) "{{" "{")
+                 (string-join (map (lambda (x) (format "scm2cpp::shared<~a>(~a)" (car rows) (cexp x))) (cdr init)) ", ")
+                 (if (regexp-match? #rx"^std::array" t) "}}" "}"))]
+        [else
+         (format "~a ~a = scm2cpp::~a<~a>(~a)" (cdr rows) name
+                 (if (eq? kind 'rows-same) "same_rows" "own_rows") (cdr rows) value)])))
   (define (clet-binding v init body)
-    (warn-shared-rows v init body)
+    (let* ([kind (shared-kind v init body)]
+           [decl (and kind (shared-declaration kind v init))])
+      (cond [decl (hash-set! shared-vars v kind) decl]
+            [else (clet-binding-plain v init body)])))
+  (define (clet-binding-plain v init body)
     (cond
       [(and (pair? init) (eq? (car init) 'vector-ref)
             (container-type? (vtype v))
@@ -4031,7 +4178,7 @@
     (define minimal-names
       '("make_array" "filled_array" "integral_image" "monoid_table"
         "mt_add" "mt_mul" "mt_min" "mt_max" "span" "cspan" "bool_vector" "min" "max"  ; min2 max2, read without the digit
-        "modulo" "div" "expt" "shift" "is_integer" "lv" "elem_t" "wider_t" "held_t"  ; arithmetic helpers beside min2 max2
+        "modulo" "div" "expt" "shift" "is_integer" "lv" "elem_t" "wider_t" "held_t" "len_of" "shared" "same_rows" "own_rows"  ; arithmetic helpers beside min2 max2
         "omp_team"))  ; the team size on every omp directive; defined above the gate
     (define (minimal-text? txt)
       (and (not (regexp-match? #rx"boost" txt))
@@ -4240,15 +4387,19 @@
     (lambda (h c)
       (let ([h (cpp-code-string-indent h)] [c (cpp-code-string-indent c)])
 	;; The copies one-function-per-vector-shape made, as one template
-	;; where their texts allow it.  Not for -M (a template has no C
-	;; entry) nor for the device back ends (a container would cross
-	;; into device code where the copies take a view).
-	(if (or (getenv "SCM2CPP_PYMODULE")
-		(member (getenv "SCM2CPP_PARALLEL") '("cuda" "gpu" "acc" "thrust"))
+	;; where their texts allow it.  Not for the device back ends (a
+	;; container would cross into device code where the copies take
+	;; a view).  With -M the C entries stay one per copy and call the
+	;; template (scm2cpp-file.scm).
+	(set! shape-merged-list '())
+	(if (or (member (getenv "SCM2CPP_PARALLEL") '("gpu" "acc" "thrust"))
 		(null? (shape-copy-groups)))
 	    (list h c "")
 	    (let-values ([(h2 c2 merged)
 			  (merge-shape-copies h c (shape-copy-groups) (shape-copy-functions))])
+	      (set! shape-merged-list
+		    (append* (for/list ([g (shape-copy-groups)] #:when (member (car g) merged))
+			       (map (lambda (n) (cons n (car g))) g))))
 	      (list h2 c2 ""))))))
   )
 

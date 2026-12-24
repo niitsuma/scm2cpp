@@ -370,8 +370,10 @@ run_case probe/range-fold-spellings.scm "-plain" "--plain"
 # std::vector<std::int64_t>, which does not convert.
 run_case probe/range-fold.scm "-omp" "-P omp"
 # probe/shared-rows.scm writes into rows that (make-vector n row) made
-# one vector in Scheme and copies in C++: not an oracle case (the outputs
-# differ by design), but the translator must say so.
+# one vector in Scheme, and hands the array to a function, so the rows
+# are copies in C++: not an oracle case (the outputs differ by design),
+# but the translator must say so.  (An array that stays in its function
+# gets shared rows: probe/patterns-shared.scm.)
 cp probe/shared-rows.scm "$work/shared-rows.scm"
 if racket scm2cpp-file.scm -t scm2c.typ "$work/shared-rows.scm" >"$work/shared-rows.log" 2>&1 \
    && grep -q 'warning: the rows of g come from (make-vector n' "$work/shared-rows.log"; then
@@ -787,6 +789,40 @@ PY
         echo "PASS pymodule-written" | tee -a "$OUT"; pass=$((pass+1))
     else
         echo "FAIL(pymodule-written)   $(tail -1 "$work/wr.log")" | tee -a "$OUT"; fail=$((fail+1))
+    fi
+    # Copies of a function written as one template: the C entries stay
+    # one per copy, each calling the template with the vector types the
+    # copy was made for.
+    mkdir -p "$work/tp"
+    printf '%s\n' \
+        '(define (total v n) (let ((s 0)) (do ((i 0 (+ i 1))) ((= i n) s) (set! s (+ s (vector-ref v i))))))' \
+        '(define (scale! v n k) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* k (vector-ref v i)))))' \
+        '(define (both x n)' \
+        '  (let ((c (vector 1 2 3)) (d (make-vector n 0.5)))' \
+        '    (scale! c 3 2) (scale! d n 0.5)' \
+        '    (vector-set! x 0 (total d n))' \
+        '    (+ (vector-ref x 0) (total c 3))))' \
+        >"$work/tp/shapes.scm"
+    if racket scm2cpp-file.scm -t scm2c.typ -M "$work/tp/shapes.scm" >"$work/tp.log" 2>&1 \
+       && [ "$(grep -c '^template<typename V1' "$work/tp/shapes.hpp")" = 4 ] \
+       && grep -q '::total(v_s, n)' "$work/tp/shapes_capi.cpp" \
+       && g++ -O2 -std=c++17 -shared -fPIC -I. -o "$work/tp/libshapes.so" \
+              "$work/tp/shapes_capi.cpp" >>"$work/tp.log" 2>&1 \
+       && (cd "$work/tp" && python3 - <<'PY') >>"$work/tp.log" 2>&1; then
+import sys; sys.path.insert(0, ".")
+import numpy as np, shapes
+x = np.zeros(4)
+assert shapes.both(x, 4) == 13.0 and x[0] == 1.0
+a = np.array([1, 2, 3], dtype=np.int32)
+shapes.scale(a, 3, 5)
+assert list(a) == [5, 10, 15] and shapes.total_2(a, 3) == 30
+d = np.array([1.5, 2.5])
+shapes.scale_2(d, 2, 2.0)
+assert list(d) == [3.0, 5.0] and shapes.total(d, 2) == 8.0
+PY
+        echo "PASS pymodule-templates" | tee -a "$OUT"; pass=$((pass+1))
+    else
+        echo "FAIL(pymodule-templates)   $(tail -1 "$work/tp.log")" | tee -a "$OUT"; fail=$((fail+1))
     fi
 else
     echo "SKIP pymodule-written (no numpy)" | tee -a "$OUT"

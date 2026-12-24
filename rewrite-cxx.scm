@@ -768,17 +768,20 @@
 	(match x
 	  [(list 'vector-set! (? symbol? m) _ (list 'vector-ref (? symbol? m2) j))
 	   #:when (and (eq? m m2) (hash-ref nested m #f)
+		       ;; an array made in the function is the emitter's (shared rows)
+		       (not (fresh-vector? (hash-ref init m #f)))
 		       (not (match next [(list 'vector-set! (== m eq?) (== j) _) #t] [_ #f])))
 	   (eprintf "warning: ~s puts one row of ~a in two places, one shared vector in Scheme but a copy in C++: if one of them is written afterwards, the results differ~n"
 		    x (scope-spelling m))]
 	  [_ (void)])))
     (map-subexprs (lambda (x) (walk x) x) e)
     (void))
-  ;; (vector r r): one vector in two rows in Scheme, two copies in C++
+  ;; (vector r r): one vector in two rows in Scheme, two copies in C++.
+  ;; A row made in the function is the emitter's (shared rows).
   (let walk ([e (cons 'begin forms)])
     (match e
       [(list* 'vector (? list? es))
-       (let ([dup (check-duplicates (filter (lambda (x) (and (symbol? x) (or (written? x) (fresh-vector? (hash-ref init x #f)))))
+       (let ([dup (check-duplicates (filter (lambda (x) (and (symbol? x) (written? x) (not (fresh-vector? (hash-ref init x #f)))))
 					    es)
 				    eq?)])
 	 (when dup

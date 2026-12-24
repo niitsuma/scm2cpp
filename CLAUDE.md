@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=366 FAIL=0 (305 on CI: no CUDA device, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=370 FAIL=0 (308 on CI: no CUDA device, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -355,7 +355,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=366 FAIL=0 (305 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=370 FAIL=0 (308 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -416,7 +416,8 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    `one-function-per-vector-shape`, which copies a function called with
    vectors of several element types, one copy per type; the copies are
    written as one C++ template at the very end, on the finished text,
-   by `merge-shape-copies` in `shape-templates.scm`) -- rewrites
+   by `merge-shape-copies` in `shape-templates.scm`, under `-M` too,
+   where each C entry calls the template) -- rewrites
    forms so later stages never see them: self-tail named lets become
    `do` loops, `letrec` of one lambda becomes a named let, `(delay E)`
    becomes `(make-promise (lambda () E))`, `let*` becomes nested `let`s.

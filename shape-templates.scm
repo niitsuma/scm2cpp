@@ -14,6 +14,10 @@
 ;;   template<typename V1, typename T1 = scm2cpp::wider_t<std::int64_t,scm2cpp::elem_t<V1>>>
 ;;   inline T1 sum( const V1 & v, std::int64_t n ) { T1 s = 0; .. }
 ;;
+;; A length the translator wrote out as a number (the 3 of a
+;; std::array<int,3> where the program reads vector-length) is written
+;; scm2cpp::len_of<V1>() when every copy has its own vector's length there.
+;;
 ;; and the calls of sum_2 become calls of sum.  Nothing is inferred
 ;; here: an instance of the template is, token for token, the copy that
 ;; was written for that element type, which is what is checked before a
@@ -92,6 +96,14 @@
          (let ([parts (top-commas (cdr g))])
            (and (pair? parts) (squeeze (car parts)))))))
 
+;; the length of a std::array type as it is written, "3"; #f for another type
+(define (length-of t)
+  (let ([g (and t (split-glued t))])
+    (and g (equal? (car g) "std::array")
+         (let ([parts (top-commas (cdr g))])
+           (and (= (length parts) 2)
+                (let ([n (squeeze (cadr parts))]) (and (regexp-match? #rx"^[0-9]+$" n) n)))))))
+
 ;; the usual arithmetic conversion of two of the number types the emitter writes
 (define ranks '("bool" "char" "int" "std::int64_t" "float" "double"))
 (define (wider a b)
@@ -165,6 +177,11 @@
         (unless (assoc types (map (lambda (c) (cons (cdr c) (car c))) candidates))
           (set! candidates (append candidates (list (cons expr types)))))))
     (define elems '())			; (elem_t expression . element types), one per template parameter
+    (define lengths '())			; (len_of expression . the length in each copy), fixed-size vectors only
+    (define (add-length! v types)
+      (let ([ns (map length-of types)])
+        (when (and (andmap values ns) (not (assoc ns (map (lambda (l) (cons (cdr l) (car l))) lengths))))
+          (set! lengths (append lengths (list (cons (format "scm2cpp::len_of<~a>()" v) ns)))))))
     (define nv 0)
     (define ptexts
       (for/list ([i (in-range (length (car plists)))])
@@ -186,6 +203,8 @@
                  (when (andmap (lambda (p) (regexp-match? #rx"^std::array<" (cadr p))) ps)
                    (add-candidate! v types))
                  (set! elems (append elems (list (cons (format "scm2cpp::elem_t<~a>" v) (map elem-of types)))))
+                 (add-length! v types)
+                 (add-length! (format "scm2cpp::elem_t<~a>" v) (map elem-of types))
                  (format "~a~a & ~a" (if (const? (car ps)) "const " "") v pname)))]
             [else (list 'later types pname (car (car ps)))]))))
     (when (zero? nv) (fail))
@@ -234,6 +253,9 @@
          (for ([t (cdr col)] [h back])
            (unless (equal? (hash-ref! h (car col) t) t) (fail)))
          (car col)]
+        ;; a length the translator wrote out as a number: each copy has the
+        ;; length of its own vector there
+        [(assoc col (map (lambda (l) (cons (cdr l) (car l))) lengths)) => cdr]
         [(assoc (map squeeze col) (map (lambda (c) (cons (cdr c) (car c))) candidates)) => cdr]
         [(andmap split-glued col)
          (let ([gs (map split-glued col)])
@@ -404,6 +426,14 @@
     "template<typename V1, typename T1>\nSCM2CPP_FN inline T1\nsum( const V1 & v,  std::int64_t  n )\n"
     "{   T1 s = 0;\n    return (s+v[0]) ;\n}\n"
     "\n"))
+  ;; a length written out: 3 in the copy for three elements, 4 in the other
+  (define hl (string-replace (string-replace h "return (s+v[0]) ;\n}\n\nSCM2CPP_FN inline double" "return (s+v[3-1]) ;\n}\n\nSCM2CPP_FN inline double")
+                             "{   double s = 0;\n    return (s+v[0]) ;" "{   double s = 0;\n    return (s+v[4-1]) ;"))
+  (define-values (hl2 cl2 donel) (merge-shape-copies hl "" '(("sum" "sum_2")) '("sum" "sum_2")))
+  (check-equal? donel '("sum"))
+  (check-true (regexp-match? #rx"return \\(s\\+v\\[scm2cpp::len_of<V1>\\(\\)-1\\]\\) ;" hl2))
+  (check-equal? (length-of "std::array<std::array<int,2>,3>") "3")
+  (check-equal? (length-of "std::vector<int>") #f)
   ;; a difference that is no type: the copies stay
   (define h3 (string-replace h "return (s+v[0]) ;\n}\n\nSCM2CPP_FN inline double" "return (s+v[1]) ;\n}\n\nSCM2CPP_FN inline double"))
   (define-values (h4 c4 done4) (merge-shape-copies h3 "" '(("sum" "sum_2")) '("sum" "sum_2")))

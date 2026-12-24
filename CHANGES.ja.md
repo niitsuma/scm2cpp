@@ -5611,3 +5611,83 @@ std::cout << ::sum(b,4);     // 10.0
 試験:`shape-templates.scm` の `module+ test` に 14 件。`rewrite-forms.scm` と合わせて、`scm2cpp-match.scm` の
 試験から読み込むようにした(§203 の 4 件はスイートから呼ばれていなかった)。`run-tests.sh` は PASS=366
 (CI では 305)のまま。
+
+### 205. テンプレートにまとめる範囲を広げる(長さの定数、`-M`、`--cuda`)
+
+§204 でまとめずに残した 3 つの形。
+
+長さの定数。固定長の配列では `(vector-length v)` が `3` や `2` に畳まれて本体に出るので、複製どうしの
+違いが型だけでなくなり、まとめられなかった。ある位置の数がどの複製でも「その複製のベクタの長さ」に
+なっているとき、そこを `scm2cpp::len_of<V1>()` と書く(`scm2cpp.hpp`。`std::tuple_size` を、長さを書く
+ときの型である `int` で返す)。行の長さは `scm2cpp::len_of<scm2cpp::elem_t<V1>>()`。元のプログラムの
+数は全部の複製で同じなので、複製ごとに違う数は長さから来たものに限られる。和や積に畳まれた長さ
+(`6` と `4`)は対象外で、その組は複製のまま。
+
+`-M`。Python から呼ぶカーネルでもまとめる。C の入口(`<base>_capi.cpp` の `extern "C" scm2cpp_<名前>`)は
+これまでどおり複製ごとに 1 つ残り、名前も同じ(`total`、`total_2`)で、テンプレートを `::total(..)` と
+呼ぶ。テンプレートはベクタを参照で受けて型を推論するので、ビューを受けていた複製の入口では、その
+複製の型のビューを局所変数に作ってから渡す:
+
+```cpp
+extern "C" double scm2cpp_total(double* v, std::int64_t n) {
+  scm2cpp::cspan<double> v_s(v);
+  double scm2cpp_r = ::total(v_s, n);
+  return scm2cpp_r;
+}
+extern "C" std::int64_t scm2cpp_total_2(int* v, std::int64_t n) {
+  return ::total(*reinterpret_cast<std::array<int,3>*>(v), n);
+}
+```
+
+Python 側のローダは変わらない。どの型の実体を外に出すかは、§203 が呼び出しから求めた型の組そのもの。
+配布しているカーネルには複製が起きないので、生成物は変わらない。
+
+`--cuda`。まとめるようにした。カーネルを起動する関数は、複製ごとにカーネル(`scm2cpp_k1`、`scm2cpp_k2`)が
+別なので文面が合わず、複製のまま残る。`probe/patterns-shapes.scm` を `--cuda` で翻訳して `nvcc` で
+コンパイルし、複製のままの版と同じ出力になることを確かめた(スイートには入れていない)。`-P gpu`、
+`-P acc`、`-P thrust` は試せるコンパイラがないので、まとめないまま。
+
+試験:`probe/patterns-shapes.scm` に長さを本体で読む 3 本を足した(26 本)。`run-tests.sh` に
+`pymodule-templates`(複製の起きるカーネルを `-M` で翻訳し、テンプレートが 4 行あること、入口が
+テンプレートを呼ぶこと、Python から 5 つの入口を呼んだ結果)。`shape-templates.scm` の試験に 4 件。
+
+### 206. 2 か所に置かれた 1 本の行を、共有するハンドルで持つ
+
+Scheme のベクタは 2 か所に置いても 1 本で、C++ の `std::array` や `std::vector` は置くたびにコピーに
+なる。`(vector r r)`、`(make-vector n row)`、`(vector-set! m i (vector-ref m j))` の 3 つの形はこれまで
+警告だけで、片方に書いてもう片方を読むと結果が違った。
+
+行をハンドルで持つ。`scm2cpp.hpp` に `scm2cpp::shared<R>`(中身は `std::shared_ptr<R>`。コピーすると同じ
+ベクタを指し、`[]`・`size()`・`R &` への変換を持つ)を足し、次のときに配列の行(と、行の元になった名前)を
+この型で宣言する:
+
+| 形 | 条件 | 宣言 |
+|---|---|---|
+| `(let ((m (make-vector n row))) ..)` | 行の要素に書き、行をどれも差し替えない | `std::vector<scm2cpp::shared<Row>> m(n, row)`(n 個とも同じハンドル) |
+| `(let* ((r (vector ..)) (m (vector .. r ..))) ..)` | r をほかでも使い、r か m の行に書く | `scm2cpp::shared<Row> r = ..`、`m = {{ scm2cpp::shared<Row>(r), .. }}` |
+| `(vector-set! m i (vector-ref m j))`(行の交換でないもの) | m の行に書く | `m = scm2cpp::own_rows<..>(..)`(初めは行ごとに別、代入でハンドルが移る) |
+
+`m[i][j] = x` は共有している全部の場所から見え、`m[i] = 新しいベクタ` はその場所だけが別のベクタに
+なる(Scheme の `vector-set!` と同じ)。行を関数に渡すとき(`std::array<int,3> &` の仮引数)は `R &` への
+変換で同じ行が渡り、関数の中の書き込みも共有される(`span`・`cspan` の仮引数には、ハンドルから作るコンストラクタを足した)。行に付けた名前(`(let ((row (vector-ref m i))) ..)`)は
+これまでどおり参照。
+
+対象は関数の中に閉じた配列だけ(`vector-ref`・`vector-set!`・`vector-length` の対象としてだけ現れる)。
+配列ごと関数に渡す、ラムダに捕まえる、デバイス向けの出力、のときは型を関数の仮引数まで伝える必要が
+あるので行わず、これまでどおり警告する。書き込みがないときは違いが見えないので、ハンドルにもせず
+警告も出さない(これまでは `(vector r r)` と行の移動で、書き込みの有無を見ずに警告していた)。
+書き込みの判定は、`vector-set!`・`vector-fill!` と、その引数に書くと分かっている関数への受け渡し。
+
+翻訳結果の変化。既存の 189 本のうち `probe/patterns-loops-3.scm`(行を 2 つ関数に渡す 1 本)と
+`probe/shared-rows.scm` だけ。小さなプログラム 461 本では、警告の出ていた 3 本がハンドルになり、
+Racket と同じ出力になった。`probe/shared-rows.scm` は警告の試験なので、配列を関数に渡す形に変えた。
+
+試験:`probe/patterns-shared.scm`(10 本。3 つの形、行を関数に渡す(配列の参照とビューの両方)、`vector-fill!`、動的な長さ、書き込みの
+ない形、行を全部差し替える形、行の交換)。3 つの実行方式とも Racket と同じ出力。`run-tests.sh` は
+PASS=370(CI では 308)。
+
+残り。配列ごと関数に渡す形(警告のまま)。`--cuda` では、配列の配列の行をビューで渡してデバイス側で
+書くと、外側の配列から読んだときにホスト側へ戻らない(ミラーをデータの先頭アドレスで引くため。
+§203 より前からの挙動で、`probe/patterns-shapes.scm` の 1 本を `SCM2CPP_CUDA_MIN=1` で動かして見つけた)。
+`-M` で、ほかから呼ばれない関数の仮引数が、同じ関数に渡した固定長の配列と同じ型になる(長さ n の
+つもりの `x` が `std::array<double,3>` になる。これも前からの挙動)。
