@@ -1,4 +1,4 @@
-;; Small programs, one form each: one function called with vectors of several element types (integers, reals, vectors), directly, through other functions and through itself.
+;; Small programs, one form each: one function called with vectors of several element types (integers, reals, vectors), directly, through other functions and through itself; fixed and dynamic lengths.
 ;; Each prints its name and then its values; the names of its functions
 ;; carry the program's name in front.
 
@@ -72,6 +72,40 @@
 (define (px-vec-arg-fresh-sum v n) (let ((s 0)) (do ((i 0 (+ i 1))) ((= i n) s) (set! s (+ s (vector-ref v i))))))
 (define (px-vec-arg-fresh-main) (display (px-vec-arg-fresh-sum (vector 1 2 3) 3)) (display (px-vec-arg-fresh-sum (make-vector 4 2.5) 4)) (newline) 0)
 
+;; px-copy-into
+(define (px-copy-into-copy! dst src n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! dst i (vector-ref src i))))
+(define (px-copy-into-main) (let ((a (vector 1 2 3)) (b (make-vector 3 0)) (c (vector 0.5 1.5)) (d (make-vector 2 0.0)) (e (make-vector 3 0.0))) (px-copy-into-copy! b a 3) (px-copy-into-copy! d c 2) (px-copy-into-copy! e a 3) (display (vector-ref b 2)) (display (vector-ref d 1)) (display (vector-ref e 1)) (newline)) 0)
+
+;; px-dyn-two
+(define (px-dyn-two-total v n) (let ((s 0)) (do ((i 0 (+ i 1))) ((= i n) s) (set! s (+ s (vector-ref v i))))))
+(define (px-dyn-two-main) (let ((n (+ 2 3))) (let ((a (make-vector n 2)) (b (make-vector n 0.5))) (vector-set! a 1 7) (vector-set! b 2 1.25) (display (px-dyn-two-total a n)) (newline) (display (px-dyn-two-total b n)) (newline))) 0)
+
+;; px-dyn-write
+(define (px-dyn-write-scale! v n k) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* k (vector-ref v i)))))
+(define (px-dyn-write-main) (let ((n (+ 1 2))) (let ((a (make-vector n 3)) (b (make-vector n 1.5))) (px-dyn-write-scale! a n 2) (px-dyn-write-scale! b n 2) (px-dyn-write-scale! b n 3) (display (vector-ref a 0)) (newline) (display (vector-ref b 2)) (newline))) 0)
+
+;; px-maxabs
+(define (px-maxabs-maxabs v n) (let ((m 0)) (do ((i 0 (+ i 1))) ((= i n) m) (if (> (abs (vector-ref v i)) m) (set! m (abs (vector-ref v i))) #f))))
+(define (px-maxabs-main) (display (px-maxabs-maxabs (vector 3 -7 2) 3)) (newline) (display (px-maxabs-maxabs (vector 0.5 -2.5) 2)) (newline) 0)
+
+;; px-mean-both
+(define (px-mean-both-mean v n) (/ (let loop ((i 0) (s 0)) (if (= i n) s (loop (+ i 1) (+ s (vector-ref v i))))) n))
+(define (px-mean-both-main) (display (px-mean-both-mean (vector 2 4 6) 3)) (newline) (display (px-mean-both-mean (vector 0.5 1.5) 2)) (newline) 0)
+
+;; px-mixed-kinds
+(define (px-mixed-kinds-total v n) (let ((s 0)) (do ((i 0 (+ i 1))) ((= i n) s) (set! s (+ s (vector-ref v i))))))
+(define (px-mixed-kinds-main) (display (px-mixed-kinds-total (vector 1 2 3) 3)) (newline) (display (px-mixed-kinds-total (vector 1 2 3 4 5) 5)) (newline) (display (px-mixed-kinds-total (vector 0.5 0.25) 2)) (newline) 0)
+
+;; px-pass-on
+(define (px-pass-on-first-of v) (vector-ref v 0))
+(define (px-pass-on-last-of v n) (vector-ref v (- n 1)))
+(define (px-pass-on-ends v n) (+ (px-pass-on-first-of v) (px-pass-on-last-of v n)))
+(define (px-pass-on-main) (let ((n (+ 2 2))) (let ((a (make-vector n 5)) (b (make-vector n 0.25))) (vector-set! a 3 9) (display (px-pass-on-ends a n)) (newline) (display (px-pass-on-ends b n)) (newline) (display (px-pass-on-ends (vector 1 2 3) 3)) (newline))) 0)
+
+;; px-rows-two
+(define (px-rows-two-rowsum r n) (let ((s 0)) (do ((j 0 (+ j 1))) ((= j n) s) (set! s (+ s (vector-ref r j))))))
+(define (px-rows-two-main) (let ((m (vector (vector 1 2 3) (vector 4 5 6))) (d (vector (vector 0.5 1.5) (vector 2.5 3.5) (vector 4.5 5.5)))) (display (px-rows-two-rowsum (vector-ref m 1) 3)) (newline) (display (px-rows-two-rowsum (vector-ref d 2) 2)) (newline) (display (px-rows-two-rowsum (vector-ref m 0) 3)) (newline)) 0)
+
 (define (main)
   (display "px-chain3") (newline)
   (px-chain3-main)
@@ -103,4 +137,20 @@
   (px-three-shapes-main)
   (display "px-vec-arg-fresh") (newline)
   (px-vec-arg-fresh-main)
+  (display "px-copy-into") (newline)
+  (px-copy-into-main)
+  (display "px-dyn-two") (newline)
+  (px-dyn-two-main)
+  (display "px-dyn-write") (newline)
+  (px-dyn-write-main)
+  (display "px-maxabs") (newline)
+  (px-maxabs-main)
+  (display "px-mean-both") (newline)
+  (px-mean-both-main)
+  (display "px-mixed-kinds") (newline)
+  (px-mixed-kinds-main)
+  (display "px-pass-on") (newline)
+  (px-pass-on-main)
+  (display "px-rows-two") (newline)
+  (px-rows-two-main)
   0)

@@ -20,8 +20,10 @@
 (require "alpha-conv.scm")	; alpha-conv, envinvert
 (require "rewrite-cxx.scm")
 (require (only-in "type-infer-hm.scm" derive-call-shapes))
+(require (only-in "scope.scm" resolve-scopes scope-local?))
+(require (only-in "schlep-name.scm" schlep-symbol-str))
 
-(provide one-function-per-vector-shape operator-values take-int64-elements note-big-elements! lift-letrecs rewrite-named-let
+(provide one-function-per-vector-shape shape-copy-groups shape-copy-functions operator-values take-int64-elements note-big-elements! lift-letrecs rewrite-named-let
          assign-convert
          ;; the names whose elements are 64-bit integers
          int64-elem-names add-int64-elem-names! int64-now int64-elem
@@ -613,6 +615,50 @@
 ;; calls itself reaches the copy already made for that shape.
 ;;[ja] 要素の型が違うベクタで呼ばれる関数を、形ごとに複製して呼び出しを振り分ける。
 ;;[ja] 複製ごとに推論されるので、中の変数の型も呼び出しごとに決まる。食い違いがなければ何もしない。
+
+;; For the emitter, which writes the copies as one template where it can
+;; (shape-templates.scm); both in the names C++ gets:
+;;   (shape-copy-groups)     ((function copy ...) ...) of the last program
+;;   (shape-copy-functions)  its top-level functions
+;; A name that is also a local somewhere in the program is in neither, nor
+;; is a group one of whose names is read as a value (handed on, stored):
+;; the template's calls are written ::name, which has to be the function.
+(define copy-groups '())
+(define copy-functions '())
+(define (shape-copy-groups) copy-groups)
+(define (shape-copy-functions) copy-functions)
+(define (note-copy-groups! forms origin)
+  (define spell schlep-symbol-str)
+  (define locals				; the C++ names of the locals, or #f
+    (with-handlers ([exn:fail? (lambda (_) #f)])
+      (let ([h (make-hash)])
+        (for ([s (flatten-symbols (resolve-scopes (cons 'begin forms)))] #:when (scope-local? s))
+          (hash-set! h (spell s) #t))
+        h)))
+  (define value-read (make-hasheq))
+  (let walk ([e forms] [head? #f])
+    (cond [(symbol? e) (unless head? (hash-set! value-read e #t))]
+          [(and (pair? e) (eq? (car e) 'quote)) (void)]
+          [(pair? e)
+           (match e
+             [`(define (,_ ,_ ...) ,body ...) (for ([b body]) (walk b #f))]
+             [_ (walk (car e) #t)
+                (let loop ([x (cdr e)]) (when (pair? x) (walk (car x) #f) (loop (cdr x))))])]))
+  (define functions
+    (for/list ([f forms] #:when (match f [`(define (,(? symbol?) ,_ ...) ,_ ...) #t] [_ #f])) (caadr f)))
+  (cond
+    [(not locals) (set! copy-groups '()) (set! copy-functions '())]
+    [else
+     (set! copy-functions
+           (for/list ([f functions] #:unless (hash-ref locals (spell f) #f)) (spell f)))
+     (set! copy-groups
+           (for*/list ([f (remove-duplicates (hash-values origin))]
+                       [g (in-value (cons f (sort (for/list ([(c o) origin] #:when (eq? o f)) c)
+                                                  (lambda (a b) (string<? (symbol->string a) (symbol->string b))))))]
+                       #:unless (for/or ([n g]) (or (hash-ref value-read n #f)
+                                                    (not (member (spell n) copy-functions)))))
+             (map spell g)))]))
+
 (define (one-function-per-vector-shape prog)
   (define made (make-hash))		; (origin . shape) -> name
   (define origin (make-hasheq))		; copy -> the function it was copied from
@@ -622,11 +668,12 @@
   (define (copy t) (if (pair? t) (cons (copy (car t)) (copy (cdr t))) t))
   (define (step forms)
     (define funs (top-functions forms))
-    (define used (let ([h (make-hasheq)]) (for ([s (flatten-symbols forms)]) (hash-set! h s #t)) h))
+    ;; by the name C++ gets: rev!_2 and rev_2 are one name there
+    (define used (let ([h (make-hash)]) (for ([s (flatten-symbols forms)]) (hash-set! h (schlep-symbol-str s) #t)) h))
     (define (fresh-name f)
       (let loop ([k 2])
-        (let ([n (string->symbol (format "~a_~a" f k))])
-          (if (hash-ref used n #f) (loop (+ k 1)) (begin (hash-set! used n #t) n)))))
+        (let* ([n (string->symbol (format "~a_~a" f k))] [c (schlep-symbol-str n)])
+          (if (hash-ref used c #f) (loop (+ k 1)) (begin (hash-set! used c #t) n)))))
     ;; the calls in the order of the text, so the first shape is the first written
     (define-values (firsts shaped) (derive-call-shapes (cons 'begin forms)))
     (define shape-of (let ([h (make-hasheq)])
@@ -696,8 +743,9 @@
     [`(begin ,forms ...)
      (let loop ([forms forms] [n 0])
        (let ([next (and (< n 12) (step forms))])
-         (if next (loop next (+ n 1)) (cons 'begin forms))))]
-    [_ prog]))
+         (cond [next (loop next (+ n 1))]
+               [else (note-copy-groups! forms origin) (cons 'begin forms)])))]
+    [_ (set! copy-groups '()) (set! copy-functions '()) prog]))
 
 (module+ test
   (require rackunit)

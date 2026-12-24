@@ -61,6 +61,7 @@
 ;(require "type-infer-rel.scm")
 (require "type-infer-match.scm")
 (require (only-in "type-infer-hm.scm" derive-type-hm))
+(require (only-in "shape-templates.scm" merge-shape-copies))
 
 ;; ;;  type=racklog
 ;(require racklog)
@@ -4417,7 +4418,7 @@
     (define minimal-names
       '("make_array" "filled_array" "integral_image" "monoid_table"
         "mt_add" "mt_mul" "mt_min" "mt_max" "span" "cspan" "bool_vector" "min" "max"  ; min2 max2, read without the digit
-        "modulo" "div" "expt" "shift" "is_integer" "lv"  ; arithmetic helpers beside min2 max2
+        "modulo" "div" "expt" "shift" "is_integer" "lv" "elem_t" "wider_t" "held_t"  ; arithmetic helpers beside min2 max2
         "omp_team"))  ; the team size on every omp directive; defined above the gate
     ;;[ja] 生成テキスト txt が最小ランタイムだけで足りるかを返す。
     ;;[ja] boost、list や map、std::function、make_promise が出ず、
@@ -4659,10 +4660,19 @@
 	  ")")
 	   (lambda (p) (read p)))))))))))))))))
     (lambda (h c)
-      (list 
-       (cpp-code-string-indent h)
-       (cpp-code-string-indent c) "")
-      ))
+      (let ([h (cpp-code-string-indent h)] [c (cpp-code-string-indent c)])
+	;; The copies one-function-per-vector-shape made, as one template
+	;; where their texts allow it.  Not for -M (a template has no C
+	;; entry) nor for the device back ends (a container would cross
+	;; into device code where the copies take a view).
+	;;[ja] 形ごとの複製を、文面が許す範囲でテンプレート 1 つにまとめる(-M とデバイス向けは除く)。
+	(if (or (getenv "SCM2CPP_PYMODULE")
+		(member (getenv "SCM2CPP_PARALLEL") '("cuda" "gpu" "acc" "thrust"))
+		(null? (shape-copy-groups)))
+	    (list h c "")
+	    (let-values ([(h2 c2 merged)
+			  (merge-shape-copies h c (shape-copy-groups) (shape-copy-functions))])
+	      (list h2 c2 ""))))))
   )
 
 
@@ -4776,7 +4786,8 @@
 ;; text is the same on every run.
 (module+ test
   ;; the tests of the modules this file is built on run with its own
-  (require (submod "scope.scm" test) (submod "rewrite-cxx.scm" test)))
+  (require (submod "scope.scm" test) (submod "rewrite-cxx.scm" test)
+	   (submod "rewrite-forms.scm" test) (submod "shape-templates.scm" test)))
 (module+ test
   (define (translate src types)
     (parameterize ([current-output-port (open-output-string)])

@@ -110,6 +110,17 @@ SCM2CPP_FN inline typename std::common_type<A, B>::type modulo(A a, B b)
 { typedef typename std::common_type<A, B>::type T;
   T r = T(a) % T(b);
   return (r != 0 && ((r < 0) != (T(b) < 0))) ? r + T(b) : r; }
+// The types a function template over its vector arguments is written
+// with (shape-templates.scm): the element type of a container or view
+// V, and the wider of two number types (the usual arithmetic conversion).
+template <class V>
+using elem_t = typename std::decay<decltype(std::declval<V &>()[0])>::type;
+template <class A, class B>
+using wider_t = typename std::common_type<A, B>::type;
+// the type of a variable that holds one element: an integer element
+// (int in an array) is held as a std::int64_t, anything else as it is
+template <class E>
+using held_t = typename std::conditional<std::is_same<E, int>::value, std::int64_t, E>::type;
 // A temporary as an lvalue, for a parameter taken by reference; the
 // temporary lives to the end of the full expression it is made in.
 template <class T>

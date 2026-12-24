@@ -414,7 +414,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
 2b. **Pre-pass** (`rewrite-named-let` in `rewrite-forms.scm`, with
    `operator-values`, `lift-letrecs`, `assign-convert` and
    `one-function-per-vector-shape`, which copies a function called with
-   vectors of several element types, one copy per type) -- rewrites
+   vectors of several element types, one copy per type; the copies are
+   written as one C++ template at the very end, on the finished text,
+   by `merge-shape-copies` in `shape-templates.scm`) -- rewrites
    forms so later stages never see them: self-tail named lets become
    `do` loops, `letrec` of one lambda becomes a named let, `(delay E)`
    becomes `(make-promise (lambda () E))`, `let*` becomes nested `let`s.
