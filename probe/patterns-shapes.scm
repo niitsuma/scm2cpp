@@ -1,4 +1,4 @@
-;; Small programs, one form each: one function called with vectors of several element types (integers, reals, vectors), directly, through other functions and through itself; fixed and dynamic lengths.
+;; Small programs, one form each: one function called with vectors of several element types (integers, reals, vectors), directly, through other functions and through itself; fixed and dynamic lengths; lengths read in the body.
 ;; Each prints its name and then its values; the names of its functions
 ;; carry the program's name in front.
 
@@ -106,6 +106,21 @@
 (define (px-rows-two-rowsum r n) (let ((s 0)) (do ((j 0 (+ j 1))) ((= j n) s) (set! s (+ s (vector-ref r j))))))
 (define (px-rows-two-main) (let ((m (vector (vector 1 2 3) (vector 4 5 6))) (d (vector (vector 0.5 1.5) (vector 2.5 3.5) (vector 4.5 5.5)))) (display (px-rows-two-rowsum (vector-ref m 1) 3)) (newline) (display (px-rows-two-rowsum (vector-ref d 2) 2)) (newline) (display (px-rows-two-rowsum (vector-ref m 0) 3)) (newline)) 0)
 
+;; px-length-in-body
+(define (px-length-in-body-first v) (vector-ref v 0))
+(define (px-length-in-body-len2 v) (+ (vector-length v) (vector-length v)))
+(define (px-length-in-body-total v) (let ((s 0)) (do ((i 0 (+ i 1))) ((= i (vector-length v)) s) (set! s (+ s (vector-ref v i))))))
+(define (px-length-in-body-main) (let ((a (vector 4 5 6)) (b (vector 1.25 2.5)) (m (vector (vector 7 8) (vector 9 10)))) (display (px-length-in-body-first a)) (newline) (display (px-length-in-body-first b)) (newline) (display (vector-ref (px-length-in-body-first m) 1)) (newline) (display (px-length-in-body-len2 a)) (display (px-length-in-body-len2 b)) (display (px-length-in-body-len2 m)) (newline) (display (px-length-in-body-total a)) (newline) (display (px-length-in-body-total b)) (newline)) 0)
+
+;; px-length-loop-write
+(define (px-length-loop-write-double! v) (do ((i 0 (+ i 1))) ((= i (vector-length v))) (vector-set! v i (* 2 (vector-ref v i)))))
+(define (px-length-loop-write-last v) (vector-ref v (- (vector-length v) 1)))
+(define (px-length-loop-write-main) (let ((a (vector 1 2 3)) (b (vector 0.5 1.5 2.5 3.5)) (m (vector (vector 1 2) (vector 3 4)))) (px-length-loop-write-double! a) (px-length-loop-write-double! b) (display (px-length-loop-write-last a)) (newline) (display (px-length-loop-write-last b)) (newline) (display (vector-ref (px-length-loop-write-last m) 0)) (newline)) 0)
+
+;; px-length-nested
+(define (px-length-nested-cells m) (* (vector-length m) (vector-length (vector-ref m 0))))
+(define (px-length-nested-main) (let ((a (vector (vector 1 2 3) (vector 4 5 6))) (b (vector (vector 0.5) (vector 1.5) (vector 2.5)))) (display (px-length-nested-cells a)) (newline) (display (px-length-nested-cells b)) (newline)) 0)
+
 (define (main)
   (display "px-chain3") (newline)
   (px-chain3-main)
@@ -153,4 +168,10 @@
   (px-pass-on-main)
   (display "px-rows-two") (newline)
   (px-rows-two-main)
+  (display "px-length-in-body") (newline)
+  (px-length-in-body-main)
+  (display "px-length-loop-write") (newline)
+  (px-length-loop-write-main)
+  (display "px-length-nested") (newline)
+  (px-length-nested-main)
   0)

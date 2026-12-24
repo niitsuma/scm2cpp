@@ -353,6 +353,10 @@
   (define-values (wrappers pyfuncs skipped)
     (for/fold ([ws '()] [ps '()] [sk '()]) ([e entries])
       (let* ([fname (car e)] [ret (cadr e)] [args (caddr e)]
+             ;; a function written as a template with its copies: the
+             ;; entry keeps its own name and calls the template
+             [merged (assoc fname (shape-merged-copies))]
+             [callee (if merged (string-append "::" (cdr merged)) fname)]
              [kinds (for/list ([a args])
                       (let ([ct (regexp-replace #px"^const\\s+" (string-trim (cadr a)) "")])
                         (cond [(scalar-ctype? ct) (list 'scalar (car a) ct)]
@@ -394,25 +398,39 @@
                                 (match k
                                   [`(array ,n ,et ,_ ,view)
                                    (format "  std::copy(~a_v.begin(), ~a_v.end(), ~a);\n" n n n)])))]
+                 ;; The template takes its vectors by reference and deduces
+                 ;; their types: a view is made here, of the type the copy
+                 ;; was written for.
+                 [views (if merged
+                            (for/list ([k kinds] [a args] #:when (and (eq? (car k) 'array) (list-ref k 4)))
+                              (list (cadr k) (regexp-replace #px"^const\\s+" (string-trim (cadr a)) "")))
+                            '())]
+                 [pre (string-append
+                       pre
+                       (apply string-append
+                              (for/list ([v views])
+                                (format "  ~a ~a_s(~a);\n" (cadr v) (car v)
+                                        (if cuda? (format "scm2cpp::span<~a>(~a, ~a_len)" (cadr (regexp-match #rx"<(.*)>" (cadr v))) (car v) (car v)) (car v))))))]
                  [call (string-join
                         (for/list ([k kinds])
                           (match k
                             [`(scalar ,n ,_) n]
                             [`(array ,n ,et ,sz ,view)
-                             (cond [(and view cuda?) (format "scm2cpp::span<~a>(~a, ~a_len)" et n n)]
+                             (cond [(assoc n views) (format "~a_s" n)]
+                                   [(and view cuda?) (format "scm2cpp::span<~a>(~a, ~a_len)" et n n)]
                                    [view n]
                                    [sz (format "*reinterpret_cast<std::array<~a,~a>*>(~a)" et sz n)]
                                    [else (format "~a_v" n)])]))
                         ", ")]
-                 [w (if (and (null? dynamic) (not cuda?))
+                 [w (if (and (null? dynamic) (null? views) (not cuda?))
                         (format "extern \"C\" ~a scm2cpp_~a(~a) {\n  ~a~a(~a);\n}\n"
                                 (string-trim ret) fname cargs
                                 (if (equal? (string-trim ret) "void") "" "return ")
-                                fname call)
+                                callee call)
                         (format "extern \"C\" ~a scm2cpp_~a(~a) {\n~a  ~a~a(~a);\n~a~a}\n"
                                 (string-trim ret) fname cargs pre
                                 (if (equal? (string-trim ret) "void") "" (format "~a scm2cpp_r = " (string-trim ret)))
-                                fname call (if cuda?
+                                callee call (if cuda?
                                     (string-append
                                      (apply string-append
                                             (for/list ([k kinds])

@@ -24,6 +24,7 @@
 
 #include <type_traits>
 #include <cstdint>
+#include <memory>
 #include <functional>
 
 // The team of a `-P omp` loop.  Every directive the translator writes
@@ -121,6 +122,41 @@ using wider_t = typename std::common_type<A, B>::type;
 // (int in an array) is held as a std::int64_t, anything else as it is
 template <class E>
 using held_t = typename std::conditional<std::is_same<E, int>::value, std::int64_t, E>::type;
+// the length of a fixed-size vector type, as the int a length is written as
+template <class V>
+constexpr int len_of() { return int(std::tuple_size<V>::value); }
+// A vector that is one object in several places, as every Scheme vector
+// is: a copy of the handle is the same vector, and a write through one
+// place is read through the others.  The translator uses it for the
+// rows of an array only where the program has one row in two places and
+// writes it; everywhere else a row is a value of its own.
+template <class R>
+struct shared {
+  std::shared_ptr<R> p;
+  shared() : p(std::make_shared<R>()) {}
+  shared(const R & r) : p(std::make_shared<R>(r)) {}
+  operator R & () const { return *p; }
+  template <class I>
+  auto operator[](I i) const -> decltype((*p)[i]) { return (*p)[i]; }
+  std::size_t size() const { return p->size(); }
+  auto data() const -> decltype(p->data()) { return p->data(); }
+  auto begin() const -> decltype(p->begin()) { return p->begin(); }
+  auto end() const -> decltype(p->end()) { return p->end(); }
+};
+// (make-vector n row): every place holds the one row
+template <class S, std::size_t N, class I>
+inline void same_rows_into(std::array<S, N> & o, const I & init) { if (N) o.fill(S(init[0])); }
+template <class S, class I>
+inline void same_rows_into(std::vector<S> & o, const I & init) { if (init.size()) o.assign(init.size(), S(init[0])); }
+template <class O, class I>
+inline O same_rows(const I & init) { O o; same_rows_into(o, init); return o; }
+// rows that start as vectors of their own
+template <class S, std::size_t N, class I>
+inline void own_rows_into(std::array<S, N> & o, const I & init) { for (std::size_t i = 0; i < N; i++) o[i] = S(init[i]); }
+template <class S, class I>
+inline void own_rows_into(std::vector<S> & o, const I & init) { for (std::size_t i = 0; i < init.size(); i++) o.push_back(S(init[i])); }
+template <class O, class I>
+inline O own_rows(const I & init) { O o; own_rows_into(o, init); return o; }
 // A temporary as an lvalue, for a parameter taken by reference; the
 // temporary lives to the end of the full expression it is made in.
 template <class T>
@@ -1733,6 +1769,7 @@ namespace scm2cpp {
     span(std::vector<T>& v) : p(v.data()), n(v.size()) {}
     span(bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> span(std::array<T, N>& a) : p(a.data()), n(N) {}
+    template<class R> span(const shared<R>& s) : p(s.data()), n(s.size()) {}  // a shared row, the row itself
     SCM2CPP_FN T& operator[](std::size_t i) const { return p[i]; }
     T* data() const { return p; }
     std::size_t size() const { return n; }
@@ -1746,6 +1783,7 @@ namespace scm2cpp {
     cspan(const std::vector<T>& v) : p(v.data()), n(v.size()) {}
     cspan(const bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> cspan(const std::array<T, N>& a) : p(a.data()), n(N) {}
+    template<class R> cspan(const shared<R>& s) : p(s.data()), n(s.size()) {}
     SCM2CPP_FN const T& operator[](std::size_t i) const { return p[i]; }
     const T* data() const { return p; }
     std::size_t size() const { return n; }
