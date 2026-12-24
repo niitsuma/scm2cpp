@@ -8,14 +8,17 @@
 ;;;; all of them in order:
 ;;;;
 ;;;;   fold-big-constants      constant arithmetic beyond 32 bits
+;;;;   dynamic-when-resized    a constant-length vector assigned another length
 ;;;;   rows-from-the-start     a vector of numbers given rows later
 ;;;;   returned-parameters     a function handing back its own argument
 ;;;;   check-written-results   what is left of that, and a vector assigned
 ;;;;                           to a second name and written: an error
+;;;;   check-assigned-parameters  a vector parameter that is assigned: an error
 ;;;;   value-or                (or A B) used for its value
 ;;;;   do-results              several result expressions of a do
 ;;;;   order-arguments         arguments whose effects touch one another
 ;;;;   distinct-names          names C++ would spell alike
+;;;;   locals-off-globals      a local in a lambda spelled like a global
 ;;;;   globals-first           a global defined after its reader
 ;;;;
 ;;;; and note-big-elements marks the vectors that hold integers beyond
@@ -29,10 +32,10 @@
 
 (provide same-in-cxx note-big-elements
          ;; the passes one by one, for tests
-         fold-big-constants rows-from-the-start returned-parameters check-written-results value-or do-results
-         order-arguments distinct-names globals-first
+         fold-big-constants dynamic-when-resized rows-from-the-start returned-parameters check-assigned-parameters check-written-results value-or do-results
+         order-arguments distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
-         vref-root vref-depth fresh-vector? sexp-has? param-names)
+         vref-root vref-depth fresh-vector? sexp-has? flatten-symbols param-names)
 
 ;; (vector-set! (vector-ref m i) j x) writes m: the root of the chain,
 ;; and how many levels down
@@ -47,6 +50,11 @@
   (cond [(symbol? e) (and (memq e names) #t)]
         [(pair? e) (or (sexp-has? (car e) names) (sexp-has? (cdr e) names))]
         [else #f]))
+;; every symbol of E, in order, once per occurrence
+(define (flatten-symbols e)
+  (cond [(symbol? e) (list e)]
+        [(pair? e) (append (flatten-symbols (car e)) (flatten-symbols (cdr e)))]
+        [else '()]))
 ;; the names of a parameter list, a rest parameter included
 (define (param-names ps)
   (cond [(symbol? ps) (list ps)]
@@ -744,6 +752,28 @@
       [(? list?) (for ([x e]) (walk-assigns x (cons e after)))]
       [_ (void)]))
   (for ([f forms]) (walk-assigns f '()))
+  ;; (vector-set! m i (vector-ref m j)), rows: one vector in two places
+  ;; in Scheme, a copy in C++.  Exchanging two rows -- the next form
+  ;; writes place j -- is the same either way.
+  (define nested (make-hasheq))		; arrays read or written two levels down
+  (let walk ([e (cons 'begin forms)])
+    (match e
+      [(list* (or 'vector-ref 'vector-set!) (list 'vector-ref (? symbol? m) _) _) (hash-set! nested m #t)]
+      [_ (void)])
+    (map-subexprs (lambda (x) (walk x) x) e)
+    (void))
+  (let walk ([e (cons 'begin forms)])
+    (when (list? e)
+      (for ([x e] [next (if (pair? e) (append (cdr e) (list #f)) '())])
+	(match x
+	  [(list 'vector-set! (? symbol? m) _ (list 'vector-ref (? symbol? m2) j))
+	   #:when (and (eq? m m2) (hash-ref nested m #f)
+		       (not (match next [(list 'vector-set! (== m eq?) (== j) _) #t] [_ #f])))
+	   (eprintf "warning: ~s puts one row of ~a in two places, one shared vector in Scheme but a copy in C++: if one of them is written afterwards, the results differ~n"
+		    x (scope-spelling m))]
+	  [_ (void)])))
+    (map-subexprs (lambda (x) (walk x) x) e)
+    (void))
   ;; (vector r r): one vector in two rows in Scheme, two copies in C++
   (let walk ([e (cons 'begin forms)])
     (match e
@@ -758,6 +788,108 @@
     (map-subexprs (lambda (x) (walk x) x) e)
     (void))
   prog)
+
+;; A parameter is a reference in C++ when it is a vector, and
+;;   (define (f v) (set! v (make-vector 3 9)) ..)
+;; assigned the caller's vector, where Scheme only gives the name another
+;; one; nothing said so.  A reference cannot be given another vector, so
+;; the translation stops, for a parameter the body both assigns and uses
+;; as a vector.  (set! v (f v)) with f handing v back is v, and passes.
+(define (check-assigned-parameters prog)
+  (define (check! f p body)
+    (let ([bad #f] [vec? #f])
+      (let walk ([e body])
+	(match e
+	  [(list* 'quote _) (void)]
+	  [(list 'set! (? symbol? q) v)
+	   (when (and (eq? q p) (not (andmap (lambda (t) (eq? t p)) (value-tails (list v))))) (set! bad e))
+	   (walk v)]
+	  [(list* (or 'vector-ref 'vector-set! 'vector-length 'vector-fill!) (? symbol? q) rest)
+	   (when (eq? q p) (set! vec? #t))
+	   (walk rest)]
+	  [(? pair?) (walk (car e)) (walk (cdr e))]
+	  [_ (void)]))
+      (when (and bad vec?)
+	(error 'scm2cpp
+	       "~s in ~a assigns a parameter that is a vector: the name gets another vector in Scheme, but C++ passes a vector by reference and would overwrite the caller's. Bind a new name with let for the other vector."
+	       (let strip ([e bad]) (cond [(symbol? e) (scope-spelling e)] [(pair? e) (cons (strip (car e)) (strip (cdr e)))] [else e]))
+	       (scope-spelling f)))))
+  (let walk ([e prog])
+    (match e
+      [(list* 'define (cons (? symbol? n) (? list? ps)) (? pair? body))
+       (for ([p ps]) (when (symbol? p) (check! n p body)))]
+      [_ (void)])
+    (map-subexprs (lambda (x) (walk x) x) e)
+    (void))
+  prog)
+
+;; A vector made with a constant length is a std::array, whose length
+;; is part of its type, and
+;;   (let ((v (make-vector 2 1))) .. (set! v (make-vector (* 2 n) 0)) ..)
+;; assigned it an array of another type.  A variable that is assigned a
+;; vector of another length, or of a length not known here, is made a
+;; std::vector from the start: its length is written (+ 0 2), which the
+;; translator does not take for a constant.  So is a variable assigned
+;; to or from such a one.
+(define (dynamic-when-resized prog)
+  (define fixed (make-hasheq))		; x -> its constant length
+  (define dynamic (make-hasheq))
+  (define made (make-hasheq))		; made with a length that is no constant
+  (define links '())			; (x . y): assigned one to the other
+  (define (note! x v)
+    (when (symbol? x)
+      (match v
+	[(list 'make-vector (? exact-nonnegative-integer? n) _) (hash-set! fixed x n)]
+	[(list 'make-vector _ _) (hash-set! dynamic x #t) (hash-set! made x #t)]
+	[_ (void)])))
+  (define assigns '())			; (x . a tail of the value)
+  (let walk ([e prog])
+    (match e
+      [(list 'define (? symbol? x) v) (note! x v)]
+      [(list* (or 'let 'let* 'letrec 'letrec*) (? list? bs) _)
+       (for ([b bs]) (match b [(list x v) (note! x v)] [_ (void)]))]
+      [(list 'set! (? symbol? x) v)
+       (for ([t (value-tails (list v))]) (set! assigns (cons (cons x t) assigns)))]
+      [_ (void)])
+    (map-subexprs (lambda (x) (walk x) x) e)
+    (void))
+  (if (or (null? assigns) (zero? (hash-count fixed)))
+      prog
+      (let ()
+	(for ([a assigns])
+	  (match a
+	    [(cons x (list 'make-vector n _))
+	     (when (and (hash-ref fixed x #f) (not (equal? n (hash-ref fixed x)))) (hash-set! dynamic x #t))]
+	    [(cons x (list 'vector es ...))
+	     (when (and (hash-ref fixed x #f) (not (= (length es) (hash-ref fixed x)))) (hash-set! dynamic x #t))]
+	    [(cons x (or (? symbol? y) (list 'vector-copy (? symbol? y))))
+	     (set! links (cons (cons x y) links))]
+	    [_ (void)]))
+	(let loop ()
+	  (define n (hash-count dynamic))
+	  (for ([l links])
+	    (define (known? x) (or (hash-ref fixed x #f) (hash-ref made x #f)))
+	    (when (and (known? (car l)) (known? (cdr l))
+		       (or (hash-ref dynamic (car l) #f) (hash-ref dynamic (cdr l) #f)
+			   (not (equal? (hash-ref fixed (car l) #f) (hash-ref fixed (cdr l) #f)))))
+	      (hash-set! dynamic (car l) #t) (hash-set! dynamic (cdr l) #t)))
+	  (unless (= n (hash-count dynamic)) (loop)))
+	(define (init x v)
+	  (if (and (symbol? x) (hash-ref dynamic x #f) (hash-ref fixed x #f))
+	      (match v [(list 'make-vector n f) `(make-vector (+ 0 ,n) ,f)] [_ v])
+	      v))
+	(if (not (for/or ([(x _) fixed]) (hash-ref dynamic x #f)))
+	    prog
+	    (let rw ([e prog])
+	      (match e
+		[(list 'define (? symbol? x) v) `(define ,x ,(init x (rw v)))]
+		[(list* (and h (or 'let 'let* 'letrec 'letrec*)) (? list? bs) (? list? body))
+		 `(,h ,(map (lambda (b) (match b [(list x v) (list x (init x (rw v)))] [_ b])) bs) ,@(map rw body))]
+		;; what it is assigned is a std::vector too
+		[(list 'set! (? symbol? x) (list 'make-vector (? exact-nonnegative-integer? n) f))
+		 #:when (and (hash-ref dynamic x #f) (or (hash-ref fixed x #f) (hash-ref made x #f)))
+		 `(set! ,x (make-vector (+ 0 ,n) ,(rw f)))]
+		[_ (map-subexprs rw e)]))))))
 
 ;; A vector made of a number or #f and then given its rows one by one,
 ;;   (let ((m (make-vector n 0))) .. (vector-set! m i (make-vector k 0.0)) ..)
@@ -1129,6 +1261,37 @@
 	      [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
 	      [else e]))))
 
+;; A lambda reads and writes a top-level variable where it is, not a
+;; copy taken when the closure was made (the translator leaves such a
+;; name out of the captures).  A local of the same spelling inside a
+;; lambda would then be taken for it, so that local gets another name:
+;;   (define total 0)
+;;   (define (f total) (lambda (x) (+ x total)))  ->  (define (f total_2) (lambda (x) (+ x total_2)))
+(define (locals-off-globals prog)
+  (define forms (program-forms prog))
+  (define globals (make-hasheq))
+  (for ([f forms]) (match f [(list* 'define (? symbol? n) _) (hash-set! globals (scope-spelling n) #t)] [_ (void)]))
+  (define marked (make-hasheq))
+  (let walk ([e prog] [in? #f])
+    (cond [(symbol? e) (when (and in? (scope-local? e) (hash-ref globals (scope-spelling e) #f)) (hash-set! marked e #t))]
+	  [(and (pair? e) (eq? (car e) 'quote)) (void)]
+	  [(pair? e) (let ([in? (or in? (eq? (car e) 'lambda))]) (walk (car e) in?) (walk (cdr e) in?))]
+	  [else (void)]))
+  (if (zero? (hash-count marked))
+      prog
+      (let ([used (make-hash)] [memo (make-hasheq)])
+	(for ([x (hash-keys (all-symbols prog))]) (hash-set! used (schlep-symbol-str (scope-spelling x)) #t))
+	(define (fresh x)
+	  (let ([base (schlep-symbol-str (scope-spelling x))])
+	    (let loop ([k 2])
+	      (let ([s (format "~a_~a" base k)])
+		(if (hash-ref used s #f) (loop (+ k 1)) (begin (hash-set! used s #t) s))))))
+	(let walk ([e prog])
+	  (cond [(symbol? e) (if (hash-ref marked e #f) (hash-ref! memo e (lambda () (scope-respell e (fresh e)))) e)]
+		[(and (pair? e) (eq? (car e) 'quote)) e]
+		[(pair? e) (cons (walk (car e)) (walk (cdr e)))]
+		[else e])))))
+
 ;; A global defined after a function that reads it goes before the
 ;; first one that does, where its value is made of constants, globals
 ;; and functions defined by then: main's text would stand before the
@@ -1185,8 +1348,8 @@
 ;; a name is one variable there, whatever another function calls its own.
 (define (same-in-cxx prog)
   (unresolve-scopes
-   (globals-first (distinct-names (order-arguments (do-results (value-or (check-written-results (returned-parameters (rows-from-the-start (fold-big-constants
-     (resolve-scopes prog))))))))))))
+   (globals-first (locals-off-globals (distinct-names (order-arguments (do-results (value-or (check-written-results (check-assigned-parameters (returned-parameters (rows-from-the-start (dynamic-when-resized (fold-big-constants
+     (resolve-scopes prog)))))))))))))))
 
 (module+ test
   (require rackunit)
@@ -1251,6 +1414,23 @@
   ;; a vector of numbers given its rows later is made of rows
   (check-equal? (run '(begin (define (mk n k) (let ((m (make-vector n 0))) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! m i (make-vector k 1.5))) (vector-length m)))))
                 '(begin (define (mk n k) (let ((m (make-vector n (make-vector k 1.5)))) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! m i (make-vector k 1.5))) (vector-length m)))))
+  ;; a local inside a lambda spelled like a top-level variable makes way
+  (check-equal? (run '(begin (define total 0)
+                             (define (mk total) (lambda (x) (+ x total)))
+                             (define (bump! x) (set! total (+ total x)))))
+                '(begin (define total 0)
+                        (define (mk total_2) (lambda (x) (+ x total_2)))
+                        (define (bump! x) (set! total (+ total x)))))
+  ;; a vector parameter given another vector would overwrite the caller's
+  (check-exn #rx"assigns a parameter that is a vector"
+             (lambda () (run '(begin (define (f v) (set! v (make-vector 3 9)) (vector-ref v 0))))))
+  (check-not-exn
+   (lambda () (run '(begin (define (f n v) (set! n (* n 2)) (vector-set! v 0 n) n)))))
+  ;; a constant-length vector assigned one of another length is dynamic
+  (check-equal? (run '(begin (define (main) (let ((v (make-vector 2 1))) (set! v (make-vector 5 0)) (vector-length v)))))
+                '(begin (define (main) (let ((v (make-vector (+ 0 2) 1))) (set! v (make-vector (+ 0 5) 0)) (vector-length v)))))
+  (let ([p '(begin (define (main) (let ((v (make-vector 2 1))) (set! v (make-vector 2 0)) (vector-length v))))])
+    (check-equal? (run p) p))
   ;; a builtin is not the local that another function calls the same
   (check-equal? (run '(begin (define (f max a) (max a 1))
                              (define (g a b) (+ (min a b) (max a b)))))
