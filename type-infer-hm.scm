@@ -13,7 +13,7 @@
 ;;;; not terminate on several similarly shaped recursive functions. This one
 ;;;; performs no search, only unification, and is near linear in practice.
 
-(provide derive-type-hm)
+(provide derive-type-hm derive-call-shapes)
 
 (require srfi/1)
 (require "type-symbols.scm")
@@ -657,6 +657,8 @@
        [`(,f ,args ...)
         (let* ([ft (infer env f)]
                [ats (map (lambda (a) (infer env a)) args)]
+               ;; as they are, but while derive-call-shapes collects
+               [ats (note-call-shape! e f ats)]
                ;; a function known only by this call, (f (+ a h)): its
                ;; parameter may turn out wider when a and h do
                [ats (if (tvar? (walk ft)) (map widenable ats) ats)]
@@ -677,6 +679,91 @@
         [`(define ,(? symbol? name) ,_) (env-set en name (fresh-tvar!))]
         [_ en])))
   (for/fold ([t Void]) ([e body]) (infer env2 e)))
+
+;;;; ---------------- the vectors each call hands over ----------------
+
+;; What derive-call-shapes collects: call expression -> the shapes of its
+;; arguments, taken before the call is unified with the function.  A
+;; vector's shape is (vec <element shape>), its length left out; anything
+;; else is _.  The last round's reading is the one kept.
+;;
+;; A reading has to be one caller's, not the mix of two, and not the
+;; lower bound a body gives its own parameter (the 0 of a base case makes
+;; the elements integers until a caller says otherwise).  So, while this
+;; table is on:
+;;   - the functions are inferred callers first, so a parameter has its
+;;     caller's type before the calls in its body are read;
+;;   - the first call of a function with settled vectors gives the shape
+;;     the function is inferred with (first-shapes); a vector of another
+;;     shape is kept out of the unification, and so is an argument not
+;;     yet known -- its own callers are to say what it is.
+(define call-shapes #f)
+(define first-shapes (make-hasheq))
+(define (type-shape t)
+  (let ([t (walk t)])
+    (cond [(tvar? t) #f]
+          [(vec-type? t) (let ([s (type-shape (caddr t))]) (and s (list 'vec s)))]
+          [(symbol? t) t]
+          [else '_])))
+;; The argument types to unify with f's parameters.
+(define (note-call-shape! e f ats)
+  (cond
+    [(and call-shapes (symbol? f) (hash-ref program-defined f #f))
+     (let* ([ss (map type-shape ats)]
+            [vs (map (lambda (s) (if (pair? s) s '_)) ss)])
+       (when (and (andmap values ss) (ormap pair? ss))
+         (hash-set! call-shapes e (cons f vs))
+         (hash-ref! first-shapes f vs))
+       (let ([firsts (hash-ref first-shapes f (map (lambda (_) '_) ats))])
+         (map (lambda (a s f1)
+                (cond [(not s) (fresh-tvar!)]	; unknown, or a vector of unknowns
+                      [(and (pair? s) (pair? f1) (not (equal? s f1))) (fresh-tvar!)]
+                      [else a]))
+              ats ss (if (= (length firsts) (length ats)) firsts (map (lambda (_) '_) ats)))))]
+    [else ats]))
+
+;; The definitions of functions, callers before the functions they call
+;; (inside a cycle, the one reached from outside first); every other form
+;; stays ahead of them in its order.
+(define (callers-first forms)
+  (define (fun-name f) (match f [`(define (,(? symbol? n) ,_ ...) ,_ ...) n] [_ #f]))
+  (define funs (filter fun-name forms))
+  (define names (map fun-name funs))
+  (define (mentions f)
+    (let ([h (make-hasheq)])
+      (let loop ([e (cddr f)])
+        (cond [(pair? e) (loop (car e)) (loop (cdr e))]
+              [(and (symbol? e) (memq e names) (not (eq? e (fun-name f)))) (hash-set! h e #t)]))
+      (hash-keys h)))
+  (define calls (for/list ([f funs]) (cons (fun-name f) (mentions f))))
+  (let loop ([left funs] [done '()])
+    (cond
+      [(null? left) (append (filter (lambda (f) (not (fun-name f))) forms) (reverse done))]
+      [else
+       (define (callers-left f)
+         (for/or ([g left]) (and (not (eq? g f)) (memq (fun-name f) (cdr (assq (fun-name g) calls))))))
+       (define (called-by-done f)
+         (for/or ([g done]) (memq (fun-name f) (cdr (assq (fun-name g) calls)))))
+       (let ([next (or (findf (lambda (f) (not (callers-left f))) left)
+                       (findf called-by-done left)
+                       (car left))])
+         (loop (remq next left) (cons next done)))])))
+
+;; For the calls of the program's own functions that hand over a vector:
+;;   (values ((function . shapes) ...)                   the shape each function is inferred with
+;;           (((function shape ...) . call expression) ...))
+;; A program the inference stops on gives none.
+(define (derive-call-shapes expr)
+  (set! call-shapes (make-hasheq))
+  (set! first-shapes (make-hasheq))
+  (with-handlers ([exn:fail? void])
+    (derive-type-hm (match expr
+                      [`(begin ,forms ...) (cons 'begin (callers-first forms))]
+                      [_ expr])
+                    '()))
+  (begin0 (values (hash->list first-shapes)
+                  (for/list ([(e s) call-shapes]) (cons s e)))
+    (set! call-shapes #f)))
 
 ;;;; ---------------- entry point ----------------
 

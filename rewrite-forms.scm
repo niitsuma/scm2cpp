@@ -17,8 +17,11 @@
 (require srfi/1)
 (require "alpha-conv.scm")	; alpha-conv, envinvert
 (require "rewrite-cxx.scm")
+(require (only-in "type-infer-hm.scm" derive-call-shapes))
+(require (only-in "scope.scm" resolve-scopes scope-local?))
+(require (only-in "schlep-name.scm" schlep-symbol-str))
 
-(provide operator-values take-int64-elements note-big-elements! lift-letrecs rewrite-named-let
+(provide one-function-per-vector-shape shape-copy-groups shape-copy-functions operator-values take-int64-elements note-big-elements! lift-letrecs rewrite-named-let
          assign-convert
          ;; the names whose elements are 64-bit integers
          int64-elem-names add-int64-elem-names! int64-now int64-elem
@@ -550,3 +553,191 @@
   (match prog
     [(list 'begin forms ...) `(begin ,@(map (lambda (f) (conv f '())) forms))]
     [_ (conv prog '())]))
+
+
+;;;; ---------------- one function per shape of vector argument ----------------
+
+;; A function takes its parameter types from its calls, one type each.
+;; Called with a vector of integers and with a vector of reals -- or of
+;; vectors -- it got the first caller's type and the other call did not
+;; compile:
+;;
+;;   (define (sum v n) ..)   (sum (vector 1 2 3) 3)   (sum (make-vector 4 2.5) 4)
+;;
+;; The calls are grouped by the shapes of the vectors they hand over
+;; (element types, nested; lengths are not looked at -- an open extent
+;; takes any).  The first shape keeps the function; each other shape gets
+;; a copy of the definition, sum_2, and its calls are pointed at the copy.
+;; (The first is the one the inference meets first, callers before callees.)
+;; Every copy is then inferred on its own, so a local the element type
+;; reaches -- the running sum above -- is an integer in one and a real in
+;; the other.  A copy calls further functions with its own shapes, so the
+;; step repeats until no function is called with two.  A function that
+;; calls itself reaches the copy already made for that shape.
+
+;; For the emitter, which writes the copies as one template where it can
+;; (shape-templates.scm); both in the names C++ gets:
+;;   (shape-copy-groups)     ((function copy ...) ...) of the last program
+;;   (shape-copy-functions)  its top-level functions
+;; A name that is also a local somewhere in the program is in neither, nor
+;; is a group one of whose names is read as a value (handed on, stored):
+;; the template's calls are written ::name, which has to be the function.
+(define copy-groups '())
+(define copy-functions '())
+(define (shape-copy-groups) copy-groups)
+(define (shape-copy-functions) copy-functions)
+(define (note-copy-groups! forms origin)
+  (define spell schlep-symbol-str)
+  (define locals				; the C++ names of the locals, or #f
+    (with-handlers ([exn:fail? (lambda (_) #f)])
+      (let ([h (make-hash)])
+        (for ([s (flatten-symbols (resolve-scopes (cons 'begin forms)))] #:when (scope-local? s))
+          (hash-set! h (spell s) #t))
+        h)))
+  (define value-read (make-hasheq))
+  (let walk ([e forms] [head? #f])
+    (cond [(symbol? e) (unless head? (hash-set! value-read e #t))]
+          [(and (pair? e) (eq? (car e) 'quote)) (void)]
+          [(pair? e)
+           (match e
+             [`(define (,_ ,_ ...) ,body ...) (for ([b body]) (walk b #f))]
+             [_ (walk (car e) #t)
+                (let loop ([x (cdr e)]) (when (pair? x) (walk (car x) #f) (loop (cdr x))))])]))
+  (define functions
+    (for/list ([f forms] #:when (match f [`(define (,(? symbol?) ,_ ...) ,_ ...) #t] [_ #f])) (caadr f)))
+  (cond
+    [(not locals) (set! copy-groups '()) (set! copy-functions '())]
+    [else
+     (set! copy-functions
+           (for/list ([f functions] #:unless (hash-ref locals (spell f) #f)) (spell f)))
+     (set! copy-groups
+           (for*/list ([f (remove-duplicates (hash-values origin))]
+                       [g (in-value (cons f (sort (for/list ([(c o) origin] #:when (eq? o f)) c)
+                                                  (lambda (a b) (string<? (symbol->string a) (symbol->string b))))))]
+                       #:unless (for/or ([n g]) (or (hash-ref value-read n #f)
+                                                    (not (member (spell n) copy-functions)))))
+             (map spell g)))]))
+
+(define (one-function-per-vector-shape prog)
+  (define made (make-hash))		; (origin . shape) -> name
+  (define origin (make-hasheq))		; copy -> the function it was copied from
+  (define (origin-of f) (hash-ref origin f f))
+  (define (top-functions forms)
+    (for/list ([f forms] #:when (match f [`(define (,(? symbol?) ,_ ...) ,_ ...) #t] [_ #f])) (caadr f)))
+  (define (copy t) (if (pair? t) (cons (copy (car t)) (copy (cdr t))) t))
+  (define (step forms)
+    (define funs (top-functions forms))
+    ;; by the name C++ gets: rev!_2 and rev_2 are one name there
+    (define used (let ([h (make-hash)]) (for ([s (flatten-symbols forms)]) (hash-set! h (schlep-symbol-str s) #t)) h))
+    (define (fresh-name f)
+      (let loop ([k 2])
+        (let* ([n (string->symbol (format "~a_~a" f k))] [c (schlep-symbol-str n)])
+          (if (hash-ref used c #f) (loop (+ k 1)) (begin (hash-set! used c #t) n)))))
+    ;; the calls in the order of the text, so the first shape is the first written
+    (define-values (firsts shaped) (derive-call-shapes (cons 'begin forms)))
+    (define shape-of (let ([h (make-hasheq)])
+                       (for ([c shaped]) (hash-set! h (cdr c) (cdar c)))
+                       h))
+    (define calls '())			; (function shape call), last first
+    (let walk ([e forms])
+      (when (pair? e)
+        (when (and (symbol? (car e)) (memq (car e) funs) (hash-ref shape-of e #f))
+          (set! calls (cons (list (car e) (hash-ref shape-of e) e) calls)))
+        (unless (eq? (car e) 'quote)
+          (let loop ([x e]) (when (pair? x) (walk (car x)) (loop (cdr x)))))))
+    (set! calls (reverse calls))
+    (define renamed (make-hasheq))	; call -> the name to call
+    (define copies '())			; (function . copy name), to define
+    (for ([f funs])
+      (let* ([mine (filter (lambda (c) (eq? (car c) f)) calls)]
+             [shapes (remove-duplicates (map cadr mine))])
+        (when (> (length shapes) 1)
+          ;; the shape this name stands for: the one it was made for, or
+          ;; the one the inference took for it (its first call)
+          (let ([keep (or (for/first ([(k v) made] #:when (eq? v f)) (cdr k))
+                          (cond [(assq f firsts) => cdr] [else (car shapes)]))])
+            (hash-ref! made (cons (origin-of f) keep) f)
+            (for ([c mine] #:unless (equal? (cadr c) keep))
+              (let* ([key (cons (origin-of f) (cadr c))]
+                     [name (or (hash-ref made key #f)
+                               (let ([n (fresh-name (origin-of f))])
+                                 (hash-set! made key n) (hash-set! origin n (origin-of f))
+                                 (set! copies (cons (cons f n) copies))
+                                 n))])
+                (hash-set! renamed (caddr c) name)))))))
+    (cond
+      [(zero? (hash-count renamed)) #f]
+      [else
+       (define (point e)
+         (cond [(not (pair? e)) e]
+               [(eq? (car e) 'quote) e]
+               [(hash-ref renamed e #f) => (lambda (n) (cons n (map point (cdr e))))]
+               [else (let loop ([x e]) (if (pair? x) (cons (point (car x)) (loop (cdr x))) x))]))
+       (append*
+        (for/list ([f forms])
+          (match f
+            [`(define (,(? symbol? name) ,ps ...) ,body ...)
+             ;; the copies are of the definition as written, calls not yet moved:
+             ;; each copy's calls are sorted by its own shapes in the next step.
+             ;; Only a call of itself is the copy's from the start (the next
+             ;; step moves it again if it hands over another shape).
+             (cons (point f)
+                   (for/list ([c (reverse copies)] #:when (eq? (car c) name))
+                     (define (self e)
+                       (cond [(not (pair? e)) e]
+                             [(eq? (car e) 'quote) e]
+                             [else (let ([e2 (let loop ([x e]) (if (pair? x) (cons (self (car x)) (loop (cdr x))) x))])
+                                     (if (eq? (car e2) name) (cons (cdr c) (cdr e2)) e2))]))
+                     ;; not when the name is also read some other way
+                     ;; (handed on as a value, or a local of that spelling)
+                     (define heads (let count ([e body])
+                                     (cond [(not (pair? e)) 0]
+                                           [(eq? (car e) 'quote) 0]
+                                           [else (+ (if (eq? (car e) name) 1 0)
+                                                    (let loop ([x e]) (if (pair? x) (+ (count (car x)) (loop (cdr x))) 0)))])))
+                     (define reads (length (filter (lambda (x) (eq? x name)) (flatten-symbols body))))
+                     `(define (,(cdr c) ,@(copy ps)) ,@(if (= heads reads) (map self body) (copy body)))))]
+            [_ (list (point f))])))]))
+  (match prog
+    [`(begin ,forms ...)
+     (let loop ([forms forms] [n 0])
+       (let ([next (and (< n 12) (step forms))])
+         (cond [next (loop next (+ n 1))]
+               [else (note-copy-groups! forms origin) (cons 'begin forms)])))]
+    [_ (set! copy-groups '()) (set! copy-functions '()) prog]))
+
+(module+ test
+  (require rackunit)
+  ;; one shape: nothing is copied
+  (let ([p '(begin (define (sum v n) (vector-ref v 0))
+                   (define (main) (+ (sum (vector 1 2 3) 3) (sum (vector 4 5) 2))))])
+    (check-equal? (one-function-per-vector-shape p) p))
+  ;; integers and reals: a copy for the second shape
+  (check-equal?
+   (one-function-per-vector-shape
+    '(begin (define (sum v n) (vector-ref v 0))
+            (define (main) (+ (sum (vector 1 2 3) 3) (sum (vector 0.5 1.5) 2)))))
+   '(begin (define (sum v n) (vector-ref v 0))
+           (define (sum_2 v n) (vector-ref v 0))
+           (define (main) (+ (sum (vector 1 2 3) 3) (sum_2 (vector 0.5 1.5) 2)))))
+  ;; the copy calls the copy of what it calls, and itself
+  (check-equal?
+   (one-function-per-vector-shape
+    '(begin (define (get v i) (vector-ref v i))
+            (define (sumr v i n) (if (= i n) 0 (+ (get v i) (sumr v (+ i 1) n))))
+            (define (main) (+ (sumr (vector 1 2 3) 0 3) (sumr (vector 0.5 1.5) 0 2)))))
+   '(begin (define (get v i) (vector-ref v i))
+           (define (get_2 v i) (vector-ref v i))
+           (define (sumr v i n) (if (= i n) 0 (+ (get v i) (sumr v (+ i 1) n))))
+           (define (sumr_2 v i n) (if (= i n) 0 (+ (get_2 v i) (sumr_2 v (+ i 1) n))))
+           (define (main) (+ (sumr (vector 1 2 3) 0 3) (sumr_2 (vector 0.5 1.5) 0 2)))))
+  ;; a name already taken is passed over
+  (check-equal?
+   (one-function-per-vector-shape
+    '(begin (define (f v) (vector-ref v 0))
+            (define (f_2 x) x)
+            (define (main) (+ (f (vector 1 2)) (f (vector (vector 1 2))) (f_2 1)))))
+   '(begin (define (f v) (vector-ref v 0))
+           (define (f_3 v) (vector-ref v 0))
+           (define (f_2 x) x)
+           (define (main) (+ (f (vector 1 2)) (f_3 (vector (vector 1 2))) (f_2 1))))))
