@@ -4638,6 +4638,8 @@
 	 (save-scm-maybe
 	 (lower-range-folds-maybe
 	 (note-defined-names!
+	 (one-function-per-vector-shape	; a copy per element type of vector argument
+
 	 (assign-convert
 	 (index-repointed-rows
 	 (rewrite-named-let
@@ -4655,7 +4657,7 @@
 	    (lower-blas-maybe
 	     (derive-source-maybe scmcode-pre-expand-macro-str)))
 	  ")")
-	   (lambda (p) (read p))))))))))))))))
+	   (lambda (p) (read p)))))))))))))))))
     (lambda (h c)
       (list 
        (cpp-code-string-indent h)
