@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=357 FAIL=0 (296 on CI: no CUDA device, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=363 FAIL=0 (302 on CI: no CUDA device, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -355,7 +355,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=357 FAIL=0 (296 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=363 FAIL=0 (302 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -405,12 +405,14 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    vector (a copy in C++: the call is rewritten to name the vector, and
    where that cannot be done and the result is written through, the
    translation stops), `(or A B)` for its value, argument order, names
-   C++ would spell alike, a global defined after its reader.  They run
+   C++ would spell alike, a local in a lambda spelled like a top-level
+   variable, a global defined after its reader.  They run
    between `resolve-scopes` and `unresolve-scopes` (`scope.scm`), where
    every local binding has a symbol of its own: key a table there by
    the symbol, never by `(function . name)`, and make new names with
    `gensym` or `scope-respell`.
-2b. **Pre-pass** (`rewrite-named-let` in `scm2cpp-match.scm`) -- rewrites
+2b. **Pre-pass** (`rewrite-named-let` in `rewrite-forms.scm`, with
+   `operator-values`, `lift-letrecs` and `assign-convert`) -- rewrites
    forms so later stages never see them: self-tail named lets become
    `do` loops, `letrec` of one lambda becomes a named let, `(delay E)`
    becomes `(make-promise (lambda () E))`, `let*` becomes nested `let`s.

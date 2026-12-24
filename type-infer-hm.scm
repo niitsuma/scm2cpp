@@ -91,6 +91,8 @@
      (hash-set! subst (last-tvar b0) (wider-number (walk b0) (walk a0))) #t]
     [else (unify-walked! a0 b0)]))
 
+;; the open vector types made where two constant lengths met
+(define kept-open (make-weak-hasheq))
 (define (unify-walked! a b)
   (let ([a (walk a)] [b (walk b)])
     (cond
@@ -118,12 +120,24 @@
                       (or (not (real-written? (caddr a)))
                           (and (unify! (caddr b) (caddr a))
                                (note-real-written! (caddr b)))))])
-         (cond [(and (eq? (cadr a) 'unsized) (not (eq? (cadr b) 'unsized)))
+         (cond [(or (hash-ref kept-open a #f) (hash-ref kept-open b #f)) (void)]
+               [(and (eq? (cadr a) 'unsized) (not (eq? (cadr b) 'unsized)))
                 (for ([(k v) subst])
                   (when (eq? v a) (hash-set! subst k b)))]
                [(and (eq? (cadr b) 'unsized) (not (eq? (cadr a) 'unsized)))
                 (for ([(k v) subst])
-                  (when (eq? v b) (hash-set! subst k a)))])
+                  (when (eq? v b) (hash-set! subst k a)))]
+               ;; Two constant lengths that differ -- a function handed
+               ;; arrays of 3 and of 4 elements: the variable both reach
+               ;; (its parameter) has an open extent, a view of either.
+               ;; The first length used to win, and the other call did
+               ;; not compile.
+               ;;[ja] 長さの違う定数長の配列が同じ仮引数に来たら、仮引数は長さを決めない。
+               [(and (exact-integer? (cadr a)) (exact-integer? (cadr b)) (not (= (cadr a) (cadr b))))
+                (let ([open (list 'make-vector 'unsized (caddr a))])
+                  (hash-set! kept-open open #t)	; a later fixed length does not close it
+                  (for ([(k v) subst])
+                    (when (or (eq? v a) (eq? v b)) (hash-set! subst k open))))])
          ok)]
       [(and (list-type? a) (list-type? b) (= (length a) (length b)))
        (andmap unify! (cdr a) (cdr b))]
