@@ -2666,6 +2666,21 @@
   ;;[ja] 2 値目で返す。binding 宣言の型なら記号 binding を返し、参照渡し
   ;;[ja] ではあるが span への書き換え対象からは外す。expr->type は純粋な
   ;;[ja] 表引きではないので、1 回の呼び出しから両方を読み取る。
+  ;; The type a variable is declared with where that is not the type
+  ;; inferred for it: an array whose rows are shared handles, and a
+  ;; parameter whose type is a template parameter of its function
+  ;; (shared-vars, below).  A closure that captures one holds it by
+  ;; this type.  shared-template-names: the parameters among them, by
+  ;; the template parameter's name.
+  ;;[ja] 推論された型と違う型で宣言した変数(行が共有ハンドルの配列、型がテンプレート引数の仮引数)の
+  ;;[ja] 宣言の型。捕まえるクロージャのメンバはこの型で持つ。
+  (define shared-decl-types (make-hasheq))
+  (define shared-template-names (make-hasheq))
+  ;; the template parameters a closure written outside its function
+  ;; has to have, for the captured parameters of such a type
+  (define (captured-template-names frees)
+    (delete-duplicates
+     (for*/list ([x frees] [n (in-value (hash-ref shared-template-names x #f))] #:when n) n)))
   (define (sarg->cpptype/ref e)
     (let ([t (expr->type e)])
       (values
@@ -2739,6 +2754,7 @@
 			    [sp (and (not (eq? r 'binding))
 				     (vector-of-match t))])
 		       (cond
+			[(hash-ref shared-decl-types orig #f) => values]
 			[(and sp r mutated (not (memq orig mutated)))
 			 (c-includes-add "\"scm2cpp.hpp\"")
 			 (format "scm2cpp::cspan<~a>" (cadr sp))]
@@ -2751,6 +2767,7 @@
 	(string-join
 	 (map (lambda (t v r orig)
 		(cond
+		 [(hash-ref shared-decl-types orig #f) (format " ~a & ~a " t v)]
 		 [(regexp-match? #px"^scm2cpp::c?span<" t) (format " ~a ~a " t v)]
 		 [(and r mutated (not (memq orig mutated)))
 		  (format " const ~a & ~a " t v)]
@@ -2776,6 +2793,8 @@
 			   [sp (and (not (eq? r 'binding))
 			            (vector-of-match t))])
 		      (cond
+		       [(hash-ref shared-decl-types v #f)
+			=> (lambda (d) (format "~a & ~a;~n" d (cname v)))]
 		       [(and sp r mutated (not (memq v mutated)))
 			(format "scm2cpp::cspan<~a> ~a;~n" (cadr sp) (cname v))]
 		       [(and sp (or ref-flag r))
@@ -2904,6 +2923,8 @@
 				      c-lambda-name
 				      (sexp->cpptype x))])
 			(cond
+			  [(hash-ref shared-decl-types x #f)
+			   => (lambda (d) (format "~a & ~a" d (cname x)))]
 			  ;; A captured function arrives as a fresh
 			  ;; boost::function temporary, and a temporary
 			  ;; cannot bind to a non-const reference; hold
@@ -3039,30 +3060,34 @@
 		   "(" (str-j (map cexp-arg (map cadr V)) ",")")"))
 	  ]
 	 [`(let ((,L (lambda ,params ,E ... ))),L)
-	  (let ((lambda-name L )
-		(tvars (lset-intersection eq? current-template-vars  (append vars1 freevars1))) )
-	    (if (null? current-template-vars)
+	  (let* ((lambda-name L )
+		 (tvars (lset-intersection eq? current-template-vars  (append vars1 freevars1)))
+		 (snames (captured-template-names freevars1)))
+	    (if (and (null? current-template-vars) (null? snames))
 		(hout-semi
 		 (clambda expr-local lambda-name #false #false))
 		(add-pre-cfun-semi
 		 (str-a 
-		  (svars->ctemplatedef tvars)
+		  (types->ctemplatedef-names (append (delete-duplicates (map tvar-name tvars)) snames))
 		  (clambda expr-local lambda-name #false #false))))
 	    (str-a (cname lambda-name)
-		   (if (null? tvars) "" (format "< ~a >" (str-j (map sexp->cpptype tvars) ",")))
+		   (if (and (null? tvars) (null? snames)) ""
+		       (format "< ~a >" (str-j (append (map sexp->cpptype tvars) snames) ",")))
 		   "(" (str-j (map cname freevars1) ",")")"))]
 	 [`(lambda ,params ,E ... ) 	  
-	  (let ((lambda-name  (gensym 'lambda) )
-		(tvars (lset-intersection eq? current-template-vars  (append vars1 freevars1))) )
-	    (if (null? current-template-vars)
+	  (let* ((lambda-name  (gensym 'lambda) )
+		 (tvars (lset-intersection eq? current-template-vars  (append vars1 freevars1)))
+		 (snames (captured-template-names freevars1)))
+	    (if (and (null? current-template-vars) (null? snames))
 		(hout-semi
 		 (clambda expr-local lambda-name #false #false))
 		(add-pre-cfun-semi
 		 (str-a 
-		  (svars->ctemplatedef tvars)
+		  (types->ctemplatedef-names (append (delete-duplicates (map tvar-name tvars)) snames))
 		  (clambda expr-local lambda-name #false #false))))
 	    (str-a (cname lambda-name)
-		   (if (null? tvars) "" (format "< ~a >" (str-j (map sexp->cpptype tvars) ",")))
+		   (if (and (null? tvars) (null? snames)) ""
+		       (format "< ~a >" (str-j (append (map sexp->cpptype tvars) snames) ",")))
 		   "(" (str-j (map cname freevars1) ",")")")
 	    )
 	  ]
@@ -3917,7 +3942,8 @@
         [(? symbol?) (not (eq? e v))]
         [`(,(or 'vector-ref 'vector-length) ,(== v eq?) ,rest ...) (andmap walk rest)]
         [`(vector-set! ,(== v eq?) ,rest ...) (andmap walk rest)]
-        [`(lambda ,_ ,es ...) (not (sexp-mentions? es (list v)))]
+        ;; a closure holds it by the type it is declared with (shared-decl-types)
+        [`(lambda ,_ ,es ...) (andmap walk es)]
         ;; handed to a function of the program, which then takes it as it is held
         [`(,(? symbol? f) ,args ...)
          #:when (and (shared-here?) (hash-has-key? mutation-summary f) (memq v args))
@@ -4070,7 +4096,10 @@
   (define (clet-binding v init body)
     (let* ([kind (shared-kind v init body)]
            [decl (and kind (shared-declaration kind v init))])
-      (cond [decl (hash-set! shared-vars v kind) decl]
+      (cond [decl (hash-set! shared-vars v kind)
+                  (cond [(regexp-match (pregexp (string-append "^(.*?) " (regexp-quote (cname v)) "[ (]")) decl)
+                         => (lambda (m) (hash-set! shared-decl-types v (cadr m)))])
+                  decl]
             [else (clet-binding-plain v init body)])))
   (define (clet-binding-plain v init body)
     (cond
@@ -4099,6 +4128,7 @@
            ;; a row of an array with shared rows: the name is one more handle
            [(memq kind '(rows-same rows-list rows-own))
             (hash-set! shared-vars v 'handle)
+            (hash-set! shared-decl-types v (format "scm2cpp::shared<~a>" (sexp->cpptype v)))
             (format "scm2cpp::shared<~a> ~a = ~a" (sexp->cpptype v) (cname v) (cexp init))]
            ;; of a parameter that takes the array as the caller holds it:
            ;; a handle where the rows are shared, a copy where they are not
@@ -4489,7 +4519,9 @@
 				      (unless ok (shared-param-refuse! F i))
 				      ok))
 		    (list-ref params i)))
-		 (shared-port (unless (null? shared-ps) (set! port-o port-h)))
+		 (shared-port (begin (hash-clear! shared-decl-types)
+				     (hash-clear! shared-template-names)
+				     (unless (null? shared-ps) (set! port-o port-h))))
 		 (shared-names
 		  (let ([taken (map cname params)])
 		    (for/list ([p shared-ps] [k (in-naturals 1)])
@@ -4584,7 +4616,12 @@
 		    (set! cuda-sync-active (and (cuda-mode?) (memq F (cuda-active-fns)) #t))
 		    (set! current-top-fn (alias-name F))
 		    (hash-clear! shared-vars)
-		    (for ([p shared-ps]) (hash-set! shared-vars p 'param))
+		    (for ([p shared-ps] [n shared-names])
+		      (hash-set! shared-vars p 'param)
+		      (hash-set! shared-template-names p n)
+		      (hash-set! shared-decl-types p
+				 (if (and mutated-params (not (memq p mutated-params)))
+				     (string-append "const " n) n)))
 		    (let ([body (with-fn-declared params (lambda () (cstat-ret (cons 'begin E))))]) ;;func body
 		      (set! current-fn-ret-void #f)
 		      (set! cuda-sync-active #f)

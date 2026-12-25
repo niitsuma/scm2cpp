@@ -781,4 +781,30 @@
    '(begin (define (f v) (vector-ref v 0))
            (define (f_3 v) (vector-ref v 0))
            (define (f_2 x) x)
-           (define (main) (+ (f (vector 1 2)) (f_3 (vector (vector 1 2))) (f_2 1))))))
+           (define (main) (+ (f (vector 1 2)) (f_3 (vector (vector 1 2))) (f_2 1)))))
+  ;; the parameters of a function nothing calls: what each call's
+  ;; arguments are is read from the body of the function called (idx
+  ;; follows itmp, an index; y follows tmp, written with a real)
+  (check-equal?
+   (one-function-per-vector-shape
+    '(begin (define (copy! dst src n) (vector-set! dst 0 (vector-ref src 0)))
+            (define (kern y idx tmp itmp n)
+              (copy! itmp idx n)
+              (copy! tmp y n)
+              (vector-set! tmp 0 (* 0.5 (vector-ref y (vector-ref itmp 0)))))))
+   '(begin (define (copy! dst src n) (vector-set! dst 0 (vector-ref src 0)))
+           (define (copy!_2 dst src n) (vector-set! dst 0 (vector-ref src 0)))
+           (define (kern y idx tmp itmp n)
+             (copy! itmp idx n)
+             (copy!_2 tmp y n)
+             (vector-set! tmp 0 (* 0.5 (vector-ref y (vector-ref itmp 0)))))))
+  ;; a number of another type beside the vector stays with its own call
+  (check-equal?
+   (one-function-per-vector-shape
+    '(begin (define (add! v k) (vector-set! v 0 (+ k (vector-ref v 0))))
+            (define (main) (let ((t (vector 1 2)) (u (vector 0.5 1.5)))
+                             (add! t 1) (add! u 0.5) (vector-ref u (vector-ref t 0))))))
+   '(begin (define (add! v k) (vector-set! v 0 (+ k (vector-ref v 0))))
+           (define (add!_2 v k) (vector-set! v 0 (+ k (vector-ref v 0))))
+           (define (main) (let ((t (vector 1 2)) (u (vector 0.5 1.5)))
+                            (add! t 1) (add!_2 u 0.5) (vector-ref u (vector-ref t 0)))))))

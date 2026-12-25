@@ -370,11 +370,11 @@ run_case probe/range-fold-spellings.scm "-plain" "--plain"
 # std::vector<std::int64_t>, which does not convert.
 run_case probe/range-fold.scm "-omp" "-P omp"
 # probe/shared-rows.scm writes into rows that (make-vector n row) made
-# one vector in Scheme, and hands the array to a function that captures
-# it in a lambda, so the rows are copies in C++: not an oracle case (the
-# outputs differ by design), but the translator must say so.  (An array
-# that stays in its function, or goes to functions that only read,
-# write and hand it on, gets shared rows: probe/patterns-shared.scm.)
+# one vector in Scheme, and hands the array to a function that returns
+# it, so the rows are copies in C++: not an oracle case (the outputs
+# differ by design), but the translator must say so.  (An array that
+# stays in its function, or goes to functions that read, write, capture
+# and hand it on, gets shared rows: probe/patterns-shared.scm.)
 cp probe/shared-rows.scm "$work/shared-rows.scm"
 if racket scm2cpp-file.scm -t scm2c.typ "$work/shared-rows.scm" >"$work/shared-rows.log" 2>&1 \
    && grep -q 'warning: the rows of g come from (make-vector n' "$work/shared-rows.log"; then
@@ -828,6 +828,8 @@ PY
     # An entry's array beside an array of constant length: x and c go
     # to the same two functions, and x took c's length (an array of
     # exactly three) -- the caller's five elements were read as three.
+    # (c holds integers, so the two functions are a copy each for it,
+    # and those copies' own C entries take its three elements.)
     mkdir -p "$work/el"
     printf '%s\n' \
         '(define (total v n) (let ((s 0)) (do ((i 0 (+ i 1))) ((= i n) s) (set! s (+ s (vector-ref v i))))))' \
@@ -839,7 +841,7 @@ PY
         >"$work/el/entry.scm"
     if racket scm2cpp-file.scm -t scm2c.typ -M "$work/el/entry.scm" >"$work/el.log" 2>&1 \
        && grep -q '^both( scm2cpp::span<double> x,' "$work/el/entry.hpp" \
-       && ! grep -q 'reinterpret_cast' "$work/el/entry_capi.cpp" \
+       && ! grep -A2 '^extern "C" double scm2cpp_both' "$work/el/entry_capi.cpp" | grep -q 'reinterpret_cast' \
        && g++ -O2 -std=c++17 -shared -fPIC -I. -o "$work/el/libentry.so" \
               "$work/el/entry_capi.cpp" >>"$work/el.log" 2>&1 \
        && (cd "$work/el" && python3 - <<'PY') >>"$work/el.log" 2>&1; then
@@ -851,6 +853,39 @@ PY
         echo "PASS pymodule-entry-length" | tee -a "$OUT"; pass=$((pass+1))
     else
         echo "FAIL(pymodule-entry-length)   $(tail -1 "$work/el.log")" | tee -a "$OUT"; fail=$((fail+1))
+    fi
+    # Two arrays of an entry through one function, one of integers (it
+    # is an index) and one of reals: the function is a copy per element
+    # type (one template), where the two used to be one type and the
+    # translation stopped on a floating index.  The entry of the
+    # previous test keeps its open length under --inference relational.
+    mkdir -p "$work/ee" "$work/eer"
+    printf '%s\n' \
+        '(define (copy! dst src n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! dst i (vector-ref src i))))' \
+        '(define (kern y idx tmp itmp n)' \
+        '  (copy! itmp idx n)' \
+        '  (copy! tmp y n)' \
+        '  (do ((i 0 (+ i 1))) ((= i n)) (vector-set! tmp i (* 0.5 (vector-ref y (vector-ref itmp i)))))' \
+        '  0)' \
+        >"$work/ee/elems.scm"
+    cp "$work/el/entry.scm" "$work/eer/entry.scm"
+    if racket scm2cpp-file.scm -t scm2c.typ -M "$work/ee/elems.scm" >"$work/ee.log" 2>&1 \
+       && grep -q '^kern( scm2cpp::cspan<double> y,  scm2cpp::cspan<int> idx,' "$work/ee/elems.hpp" \
+       && racket scm2cpp-file.scm --inference relational -t scm2c.typ -M "$work/eer/entry.scm" >>"$work/ee.log" 2>&1 \
+       && grep -q '^both( scm2cpp::span<double> x,' "$work/eer/entry.hpp" \
+       && g++ -O2 -std=c++17 -shared -fPIC -I. -o "$work/ee/libelems.so" \
+              "$work/ee/elems_capi.cpp" >>"$work/ee.log" 2>&1 \
+       && (cd "$work/ee" && python3 - <<'PY') >>"$work/ee.log" 2>&1; then
+import sys; sys.path.insert(0, ".")
+import numpy as np, elems
+y = np.array([10.0, 20.0, 30.0, 40.0]); idx = np.array([3, 2, 1, 0], dtype=np.int32)
+tmp = np.zeros(4); itmp = np.zeros(4, dtype=np.int32)
+assert elems.kern(y, idx, tmp, itmp, 4) == 0
+assert list(tmp) == [20.0, 15.0, 10.0, 5.0] and list(itmp) == [3, 2, 1, 0]
+PY
+        echo "PASS pymodule-entry-elements" | tee -a "$OUT"; pass=$((pass+1))
+    else
+        echo "FAIL(pymodule-entry-elements)   $(tail -1 "$work/ee.log")" | tee -a "$OUT"; fail=$((fail+1))
     fi
 else
     echo "SKIP pymodule-written (no numpy)" | tee -a "$OUT"
