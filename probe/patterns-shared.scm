@@ -1,4 +1,4 @@
-;; Small programs, one form each: one row in two places of an array -- (vector r r), (make-vector n row), a row moved to another place -- written through one place and read through another, in the function that made the array or in a function it is handed to.
+;; Small programs, one form each: one row in two places of an array -- (vector r r), (make-vector n row), a row moved to another place -- written through one place and read through another, in the function that made the array or in a function it is handed to, directly or in a closure (a named let, a lambda).
 ;; Each prints its name and then its values; the names of its functions
 ;; carry the program's name in front.
 
@@ -64,6 +64,15 @@
 (define (pr-array-rows-moved-by-function-show m k n) (do ((i 0 (+ i 1))) ((= i k)) (do ((j 0 (+ j 1))) ((= j n)) (display (vector-ref (vector-ref m i) j)) (display " ")) (newline)))
 (define (pr-array-rows-moved-by-function-main) (let* ((a (vector 1 2 3)) (m (vector a (vector 4 5 6) a))) (pr-array-rows-moved-by-function-set-at! m 0 0 10) (pr-array-rows-moved-by-function-show m 3 3) (pr-array-rows-moved-by-function-swap-rows! m 0 1) (pr-array-rows-moved-by-function-set-at! m 1 1 20) (pr-array-rows-moved-by-function-show m 3 3) (pr-array-rows-moved-by-function-copy-row! m 0 2) (pr-array-rows-moved-by-function-set-at! m 0 2 30) (pr-array-rows-moved-by-function-show m 3 3) (display (vector-ref a 2)) (newline) 0))
 
+;; pr-array-captured
+(define (pr-array-captured-sum-all m n k) (let loop ((i 0) (s 0)) (if (= i n) s (loop (+ i 1) (let inner ((j 0) (t s)) (if (= j k) t (inner (+ j 1) (+ t (vector-ref (vector-ref m i) j)))))))))
+(define (pr-array-captured-bump-all! m n) (let loop ((i 0)) (when (< i n) (vector-set! (vector-ref m i) 0 (+ 1 (vector-ref (vector-ref m i) 0))) (loop (+ i 1)))))
+(define (pr-array-captured-tally m) (let ((get (lambda (i j) (vector-ref (vector-ref m i) j)))) (+ (get 0 0) (get 1 0) (get 0 1))))
+(define (pr-array-captured-main) (let* ((r (vector 1 2 3)) (m (vector r r))) (pr-array-captured-bump-all! m 2) (display (pr-array-captured-sum-all m 2 3)) (newline) (display (pr-array-captured-tally m)) (newline) (display (vector-ref r 0)) (newline) 0))
+
+;; pr-array-captured-here
+(define (pr-array-captured-here-main) (let* ((r (vector 1 2 3)) (m (vector r r))) (let loop ((i 0)) (when (< i 2) (vector-set! (vector-ref m i) 0 (+ 5 (vector-ref (vector-ref m i) 0))) (loop (+ i 1)))) (let ((get (lambda (i j) (vector-ref (vector-ref m i) j))) (put! (lambda (i j x) (vector-set! (vector-ref m i) j x)))) (put! 1 2 40) (display (+ (get 0 0) (get 0 2))) (newline)) (display (vector-ref r 0)) (display " ") (display (vector-ref r 2)) (newline) 0))
+
 (define (main)
   (display "pr-row-dynamic") (newline)
   (pr-row-dynamic-main)
@@ -91,4 +100,8 @@
   (pr-array-rows-by-function-main)
   (display "pr-array-rows-moved-by-function") (newline)
   (pr-array-rows-moved-by-function-main)
+  (display "pr-array-captured") (newline)
+  (pr-array-captured-main)
+  (display "pr-array-captured-here") (newline)
+  (pr-array-captured-here-main)
   0)

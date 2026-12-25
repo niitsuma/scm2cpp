@@ -654,6 +654,13 @@
         (let ([t (or (env-ref env name) (fresh-tvar!))])
           (unify! t (infer env v)) Void)]
        ;; application
+       ;; inside a body read for one call (infer-call-body!): the calls
+       ;; of the program's functions are read the same way
+       [`(,(? symbol? f) ,args ...)
+        #:when (and call-shapes (pair? inline-stack) (hash-ref program-functions f #f)
+                    (not (memq f inline-stack)) (< (length inline-stack) 8)
+                    (= (length args) (length (car (hash-ref program-functions f)))))
+        (infer-call-body! f (map (lambda (a) (infer env a)) args))]
        [`(,f ,args ...)
         (let* ([ft (infer env f)]
                [ats (map (lambda (a) (infer env a)) args)]
@@ -698,6 +705,7 @@
 ;;     shape is kept out of the unification, and so is an argument not
 ;;     yet known -- its own callers are to say what it is.
 (define call-shapes #f)
+(define shapes-last? #f)
 (define first-shapes (make-hasheq))
 (define (type-shape t)
   (let ([t (walk t)])
@@ -709,18 +717,55 @@
 (define (note-call-shape! e f ats)
   (cond
     [(and call-shapes (symbol? f) (hash-ref program-defined f #f))
-     (let* ([ss (map type-shape ats)]
+     (let* ([ss0 (map type-shape ats)]
+            ;; an argument not yet known: what the body does with it says
+            ;; what it is, for this call alone
+            [_ (unless (andmap values ss0) (infer-call-body! f ats))]
+            ;; in the last reading, what nothing has said anything about
+            ;; is no vector (a number only handed on)
+            [ss (map (lambda (a) (if (and shapes-last? (tvar? (walk a))) '_ (type-shape a))) ats)]
             [vs (map (lambda (s) (if (pair? s) s '_)) ss)])
        (when (and (andmap values ss) (ormap pair? ss))
          (hash-set! call-shapes e (cons f vs))
          (hash-ref! first-shapes f vs))
-       (let ([firsts (hash-ref first-shapes f (map (lambda (_) '_) ats))])
-         (map (lambda (a s f1)
+       (let* ([firsts0 (hash-ref first-shapes f (map (lambda (_) '_) ats))]
+              [firsts (if (= (length firsts0) (length ats)) firsts0 (map (lambda (_) '_) ats))]
+              ;; a call of another shape goes to another copy: none of
+              ;; its arguments is this function's, the numbers beside
+              ;; the vector either (the 0.5 added to a real vector made
+              ;; the integer vector of the other call real)
+              [other? (for/or ([s ss] [f1 firsts]) (and (pair? s) (pair? f1) (not (equal? s f1))))])
+         (map (lambda (a s)
                 (cond [(not s) (fresh-tvar!)]	; unknown, or a vector of unknowns
-                      [(and (pair? s) (pair? f1) (not (equal? s f1))) (fresh-tvar!)]
+                      [other? (fresh-tvar!)]
                       [else a]))
-              ats ss (if (= (length firsts) (length ats)) firsts (map (lambda (_) '_) ats)))))]
+              ats ss)))]
     [else ats]))
+
+;; A call whose arguments are not all known yet -- the parameters of a
+;; function nothing calls, an entry -- is read through the body of the
+;; function it calls: the body is inferred with the parameters bound to
+;; this call's arguments, as if written out at the call.  Nothing of it
+;; reaches the function's own type, so two such calls stay apart:
+;;
+;;   (define (kern y idx tmp itmp n) (copy! itmp idx n) (copy! tmp y n) ..)
+;;
+;; has idx follow itmp (integers, it is an index) and y follow tmp.
+;; Calls met inside such a body are read the same way and not recorded
+;; (they are the function's own, sorted once the copies exist).
+(define program-functions (make-hasheq))	; name -> (parameters . body), top level
+(define top-env #f)
+(define inline-stack '())
+(define (infer-call-body! f ats)
+  (let ([d (hash-ref program-functions f #f)])
+    (and d top-env
+         (= (length (car d)) (length ats))
+         (not (memq f inline-stack))
+         (< (length inline-stack) 8)
+         (let ([env2 (for/fold ([en top-env]) ([p (car d)] [t ats]) (hash-set en p t))])
+           (set! inline-stack (cons f inline-stack))
+           (begin0 (infer-body env2 (cdr d))
+             (set! inline-stack (cdr inline-stack)))))))
 
 ;; The definitions of functions, callers before the functions they call
 ;; (inside a cycle, the one reached from outside first); every other form
@@ -756,6 +801,7 @@
 (define (derive-call-shapes expr)
   (set! call-shapes (make-hasheq))
   (set! first-shapes (make-hasheq))
+  (set! shapes-last? #f)
   (with-handlers ([exn:fail? void])
     (derive-type-hm (match expr
                       [`(begin ,forms ...) (cons 'begin (callers-first forms))]
@@ -763,7 +809,8 @@
                     '()))
   (begin0 (values (hash->list first-shapes)
                   (for/list ([(e s) call-shapes]) (cons s e)))
-    (set! call-shapes #f)))
+    (set! call-shapes #f)
+    (set! shapes-last? #f)))
 
 ;;;; ---------------- entry point ----------------
 
@@ -785,8 +832,13 @@
   ;; definitions still hold inside it.
   (when (and (pair? expr) (eq? (car expr) 'begin))
     (set! program-defined (make-hasheq))
+    (set! program-functions (make-hasheq))
+    (set! inline-stack '())
     (for ([f forms])
       (match f
+        [`(define (,(? symbol? name) ,(? symbol? ps) ...) ,body ...)
+         (hash-set! program-defined name #t)
+         (hash-set! program-functions name (cons ps body))]
         [`(define (,name ,_ ...) ,_ ...) (hash-set! program-defined name #t)]
         [`(define ,(? symbol? name) ,_ ...) (hash-set! program-defined name #t)]
         [_ (void)])))
@@ -827,6 +879,7 @@
             (hash-set! kept-open open #t)
             (for ([(k v) subst])
               (when (eq? v t) (hash-set! subst k open))))))))
+  (when (and (pair? expr) (eq? (car expr) 'begin)) (set! top-env env1))
   (define ret
     (for/fold ([t Void]) ([i (in-range 3)])
       (begin0 (for/fold ([t2 Void]) ([f forms]) (infer env1 f))
@@ -854,6 +907,12 @@
             [(fun-type? t) (for-each (lambda (a) (loop (walk a))) (cadr t))
                            (loop (walk (caddr t)))]
             [else (void)])))
+  ;; While the call shapes are collected: once more, now that the element
+  ;; types nothing settled are reals, so the calls handing those over
+  ;; have a shape too.
+  (when (and call-shapes (pair? expr) (eq? (car expr) 'begin))
+    (set! shapes-last? #t)
+    (for ([f forms]) (infer env1 f)))
   (check-index-uses!)
   ;; Convert back to the existing form; unresolved type variables become Unknown.
   ;; Remaining type variables are mapped to Unknown-Type symbols, following the

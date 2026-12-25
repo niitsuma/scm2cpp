@@ -125,7 +125,7 @@ scm2cpp-file.scm                          the command line
 
 ## 3. Tests
 
-`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=371 FAIL=0`;
+`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=372 FAIL=0`;
 308 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
 `--part 2` are its two halves).  Its order:
 

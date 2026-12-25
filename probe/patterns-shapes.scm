@@ -1,4 +1,4 @@
-;; Small programs, one form each: one function called with vectors of several element types (integers, reals, vectors), directly, through other functions and through itself; fixed and dynamic lengths; lengths read in the body.
+;; Small programs, one form each: one function called with vectors of several element types (integers, reals, vectors), directly, through other functions and through itself; fixed and dynamic lengths; lengths read in the body; a number of another type beside the vector.
 ;; Each prints its name and then its values; the names of its functions
 ;; carry the program's name in front.
 
@@ -121,6 +121,12 @@
 (define (px-length-nested-cells m) (* (vector-length m) (vector-length (vector-ref m 0))))
 (define (px-length-nested-main) (let ((a (vector (vector 1 2 3) (vector 4 5 6))) (b (vector (vector 0.5) (vector 1.5) (vector 2.5)))) (display (px-length-nested-cells a)) (newline) (display (px-length-nested-cells b)) (newline)) 0)
 
+;; px-number-beside
+(define (px-number-beside-inner! v n k) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (+ k (vector-ref v i)))))
+(define (px-number-beside-outer! v n k) (px-number-beside-inner! v n k) (px-number-beside-inner! v n (* 2 k)))
+(define (px-number-beside-show v n) (do ((i 0 (+ i 1))) ((= i n)) (display (vector-ref v i)) (display " ")) (newline))
+(define (px-number-beside-main) (let ((t (vector 1 2 3 4)) (u (vector 0.5 0.25))) (px-number-beside-outer! t 4 1) (px-number-beside-outer! u 2 0.5) (px-number-beside-show t 4) (px-number-beside-show u 2) (display (vector-ref u (- (vector-ref t 0) 3))) (newline) 0))
+
 (define (main)
   (display "px-chain3") (newline)
   (px-chain3-main)
@@ -174,4 +180,6 @@
   (px-length-loop-write-main)
   (display "px-length-nested") (newline)
   (px-length-nested-main)
+  (display "px-number-beside") (newline)
+  (px-number-beside-main)
   0)
