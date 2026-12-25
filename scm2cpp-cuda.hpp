@@ -85,6 +85,15 @@ template <class V>
 struct is_array<V, std::void_t<decltype(std::declval<V&>().data()),
                                decltype(std::declval<V&>().size())>> : std::true_type {};
 
+// An array of arrays has no buffer of its own to mirror: its rows have
+// the mirrors (a row handed to a function is a device array there), so
+// what the host needs of it, it needs of every row.
+template <class V, class = void>
+struct has_rows : std::false_type {};
+template <class V>
+struct has_rows<V, std::void_t<decltype(std::declval<V&>()[0].data()),
+                               decltype(std::declval<V&>()[0].size())>> : is_array<V> {};
+
 template <class V>
 inline mirror& entry(V& v) {
   const void* key = (const void*)v.data();
@@ -122,7 +131,7 @@ inline void wrote_dev(V& v) {
 }
 
 template <class V>
-inline typename std::enable_if<is_array<V>::value>::type need_host(V& v) {
+inline typename std::enable_if<is_array<V>::value && !has_rows<V>::value>::type need_host(V& v) {
   auto& r = registry();
   auto it = r.find((const void*)v.data());
   if (it == r.end() || it->second.host_ok) return;
@@ -133,9 +142,13 @@ inline typename std::enable_if<is_array<V>::value>::type need_host(V& v) {
 }
 template <class V>
 inline typename std::enable_if<!is_array<V>::value>::type need_host(const V&) {}
+template <class V>
+inline typename std::enable_if<has_rows<V>::value>::type need_host(V& v) {
+  for (size_t i = 0; i < v.size(); i++) need_host(v[i]);
+}
 
 template <class V>
-inline typename std::enable_if<is_array<V>::value>::type wrote_host(V& v) {
+inline typename std::enable_if<is_array<V>::value && !has_rows<V>::value>::type wrote_host(V& v) {
   auto& r = registry();
   auto it = r.find((const void*)v.data());
   if (it == r.end()) return;
@@ -144,14 +157,22 @@ inline typename std::enable_if<is_array<V>::value>::type wrote_host(V& v) {
 }
 template <class V>
 inline typename std::enable_if<!is_array<V>::value>::type wrote_host(const V&) {}
+template <class V>
+inline typename std::enable_if<has_rows<V>::value>::type wrote_host(V& v) {
+  for (size_t i = 0; i < v.size(); i++) wrote_host(v[i]);
+}
 
 template <class V>
-inline void fresh(V& v) {
+inline typename std::enable_if<!has_rows<V>::value>::type fresh(V& v) {
   auto& r = registry();
   auto it = r.find((const void*)v.data());
   if (it == r.end()) return;
   cudaFree(it->second.d);
   r.erase(it);
+}
+template <class V>
+inline typename std::enable_if<has_rows<V>::value>::type fresh(V& v) {
+  for (size_t i = 0; i < v.size(); i++) fresh(v[i]);
 }
 
 // Every mirror goes, nothing copied back: the end of one extern "C" call,
