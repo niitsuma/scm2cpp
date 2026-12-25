@@ -1,4 +1,4 @@
-;; Small programs, one form each: one row in two places of an array -- (vector r r), (make-vector n row), a row moved to another place -- written through one place and read through another.
+;; Small programs, one form each: one row in two places of an array -- (vector r r), (make-vector n row), a row moved to another place -- written through one place and read through another, in the function that made the array or in a function it is handed to.
 ;; Each prints its name and then its values; the names of its functions
 ;; carry the program's name in front.
 
@@ -41,6 +41,29 @@
 (define (pr-rows-replaced-go n) (let ((m (make-vector n (make-vector 2 0)))) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! m i (make-vector 2 i))) (vector-set! (vector-ref m 1) 0 9) (display (vector-ref (vector-ref m 2) 0)) (display (vector-ref (vector-ref m 1) 0)) (newline)) 0)
 (define (pr-rows-replaced-main) (pr-rows-replaced-go 3))
 
+;; pr-array-to-function
+(define (pr-array-to-function-first-of m) (vector-ref (vector-ref m 0) 0))
+(define (pr-array-to-function-bump! m i) (vector-set! (vector-ref m i) 0 (+ 1 (vector-ref (vector-ref m i) 0))))
+(define (pr-array-to-function-twice! m i) (pr-array-to-function-bump! m i) (pr-array-to-function-bump! m i))
+(define (pr-array-to-function-sum-all m n) (let ((s 0)) (do ((i 0 (+ i 1))) ((= i (vector-length m)) s) (do ((j 0 (+ j 1))) ((= j n)) (set! s (+ s (vector-ref (vector-ref m i) j)))))))
+(define (pr-array-to-function-go n) (let* ((r (make-vector n 0)) (m (vector r r)) (q (make-vector 3 (make-vector n 1.5))) (p (vector (make-vector n 0) (make-vector n 0)))) (pr-array-to-function-twice! m 1) (pr-array-to-function-bump! p 0) (vector-set! (vector-ref q 0) 1 4.0) (display (pr-array-to-function-first-of m)) (newline) (display (pr-array-to-function-sum-all m n)) (newline) (display (pr-array-to-function-sum-all p n)) (newline) (display (pr-array-to-function-sum-all q n)) (newline) 0))
+(define (pr-array-to-function-main) (pr-array-to-function-go 4))
+
+;; pr-array-rows-by-function
+(define (pr-array-rows-by-function-fill-row! row n x) (do ((j 0 (+ j 1))) ((= j n)) (vector-set! row j x)))
+(define (pr-array-rows-by-function-fill-one! m i n x) (pr-array-rows-by-function-fill-row! (vector-ref m i) n x))
+(define (pr-array-rows-by-function-down! m i n) (if (>= i 0) (begin (vector-set! (vector-ref m i) 0 (+ i (vector-ref (vector-ref m i) 0))) (pr-array-rows-by-function-down! m (- i 1) n))))
+(define (pr-array-rows-by-function-total m k n) (let ((s 0.0)) (do ((i 0 (+ i 1))) ((= i k) s) (let ((row (vector-ref m i))) (do ((j 0 (+ j 1))) ((= j n)) (set! s (+ s (vector-ref row j))))))))
+(define (pr-array-rows-by-function-go n) (let ((g (make-vector 4 (make-vector n 0.0))) (h (make-vector 4 (make-vector n 0.0)))) (do ((i 0 (+ i 1))) ((= i 4)) (vector-set! h i (make-vector n 1.0))) (pr-array-rows-by-function-fill-one! g 2 n 2.5) (pr-array-rows-by-function-fill-one! h 2 n 2.5) (pr-array-rows-by-function-down! g 3 n) (pr-array-rows-by-function-down! h 3 n) (display (pr-array-rows-by-function-total g 4 n)) (newline) (display (pr-array-rows-by-function-total h 4 n)) (newline) (vector-set! h 0 (vector-ref h 2)) (vector-set! (vector-ref h 0) 1 9.0) (display (pr-array-rows-by-function-total h 4 n)) (newline) 0))
+(define (pr-array-rows-by-function-main) (pr-array-rows-by-function-go 3))
+
+;; pr-array-rows-moved-by-function
+(define (pr-array-rows-moved-by-function-swap-rows! m i j) (let ((t (vector-ref m i))) (vector-set! m i (vector-ref m j)) (vector-set! m j t)))
+(define (pr-array-rows-moved-by-function-copy-row! m i j) (vector-set! m i (vector-ref m j)))
+(define (pr-array-rows-moved-by-function-set-at! m i j x) (vector-set! (vector-ref m i) j x))
+(define (pr-array-rows-moved-by-function-show m k n) (do ((i 0 (+ i 1))) ((= i k)) (do ((j 0 (+ j 1))) ((= j n)) (display (vector-ref (vector-ref m i) j)) (display " ")) (newline)))
+(define (pr-array-rows-moved-by-function-main) (let* ((a (vector 1 2 3)) (m (vector a (vector 4 5 6) a))) (pr-array-rows-moved-by-function-set-at! m 0 0 10) (pr-array-rows-moved-by-function-show m 3 3) (pr-array-rows-moved-by-function-swap-rows! m 0 1) (pr-array-rows-moved-by-function-set-at! m 1 1 20) (pr-array-rows-moved-by-function-show m 3 3) (pr-array-rows-moved-by-function-copy-row! m 0 2) (pr-array-rows-moved-by-function-set-at! m 0 2 30) (pr-array-rows-moved-by-function-show m 3 3) (display (vector-ref a 2)) (newline) 0))
+
 (define (main)
   (display "pr-row-dynamic") (newline)
   (pr-row-dynamic-main)
@@ -62,4 +85,10 @@
   (pr-rows-of-one-main)
   (display "pr-rows-replaced") (newline)
   (pr-rows-replaced-main)
+  (display "pr-array-to-function") (newline)
+  (pr-array-to-function-main)
+  (display "pr-array-rows-by-function") (newline)
+  (pr-array-rows-by-function-main)
+  (display "pr-array-rows-moved-by-function") (newline)
+  (pr-array-rows-moved-by-function-main)
   0)

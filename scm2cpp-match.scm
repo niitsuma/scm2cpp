@@ -32,6 +32,46 @@
 ;;[ja] 直前の翻訳でテンプレート 1 つにまとめられた関数: (C++ での名前 . テンプレートの名前)。
 (define shape-merged-list '())
 (define (shape-merged-copies) shape-merged-list)
+;; An array whose rows are scm2cpp::shared handles, handed to a function:
+;; the function takes that parameter under a type of its own (a template
+;; parameter), so it reads and writes the caller's rows whichever way the
+;; caller holds them.  The need is found while the caller is written,
+;; and whether the function can take it while the function is written,
+;; so the text is written again until nothing changes:
+;;   granted  function -> the indices of the parameters taken this way
+;;   refused  (function . index) the function cannot take this way
+;;[ja] 行を共有する配列を関数に渡す形。受ける仮引数だけをテンプレート引数にする。
+;;[ja] 必要は呼ぶ側を書くとき、可否は受ける側を書くときに分かるので、変化がなくなるまで書き直す。
+(define shared-param-granted (make-hasheq))
+(define shared-param-refused (make-hash))
+(define shared-param-changed #f)
+(define (shared-param-ok? f i)
+  (cond [(hash-ref shared-param-refused (cons f i) #f) #f]
+        [(memv i (hash-ref shared-param-granted f '())) #t]
+        [else (hash-set! shared-param-granted f (cons i (hash-ref shared-param-granted f '())))
+              (set! shared-param-changed #t)
+              #t]))
+(define (shared-param-refuse! f i)
+  (hash-set! shared-param-refused (cons f i) #t)
+  (hash-set! shared-param-granted f (remv i (hash-ref shared-param-granted f '())))
+  (set! shared-param-changed #t))
+;; the text of the program, written until the parameters above settle;
+;; what a discarded writing printed is discarded with it
+(define (emit-settled forms)
+  (hash-clear! shared-param-granted)
+  (hash-clear! shared-param-refused)
+  (let loop ([k 0])
+    (set! shared-param-changed #f)
+    (let* ([out (open-output-string)] [err (open-output-string)]
+           [flush (lambda ()
+                    (write-string (get-output-string out))
+                    (write-string (get-output-string err) (current-error-port)))])
+      (let-values ([(h c)
+                    (with-handlers ([(lambda (e) #t) (lambda (e) (flush) (raise e))])
+                      (parameterize ([current-output-port out] [current-error-port err])
+                        (scm2cpp-match-values forms)))])
+        (cond [(and shared-param-changed (< k 40)) (loop (+ k 1))]
+              [else (flush) (values h c)])))))
 
 (require srfi/1)
 (require srfi/14)
@@ -680,14 +720,19 @@
 ;;[ja] 仮引数の添字集合を mutation-summary に計算して入れる。空の表から
 ;;[ja] 始めて変化がなくなるまで繰り返す不動点計算で、集合は増えるだけ
 ;;[ja] なので必ず停止する。
+;; the definition of each top-level function, by name
+(define top-function-forms (make-hasheq))
 (define (compute-mutation-summaries! prog)
   (collect-row-aliases! prog)
   (collect-shared-names! prog)
   (hash-clear! mutation-summary)
   (let ([defs (filter (lambda (f) (match f [`(define (,_ ,_ ...) ,_ ...) #t] [_ #f]))
 		      (match prog [`(begin ,forms ...) forms] [_ (list prog)]))])
+    (hash-clear! top-function-forms)
     (for ([d defs])
-      (match d [`(define (,f ,_ ...) ,_ ...) (hash-set! mutation-summary f '())]))
+      (match d [`(define (,f ,_ ...) ,_ ...)
+                (hash-set! mutation-summary f '())
+                (hash-set! top-function-forms f d)]))
     (let fix ()
       (let ([changed #f])
 	(for ([d defs])
@@ -1675,16 +1720,23 @@
   ;; and the arguments a called function's mutation summary says it writes).
   (define (cuda-arrays-in e)
     (remove-duplicates (filter cuda-array? (cuda-free-syms e '()))))
+  (define (row-root x)		; m of m, (vector-ref m i), (vector-ref (vector-ref m i) j)
+    (match x
+      [(? symbol?) x]
+      [`(vector-ref ,y ,_) (row-root y)]
+      [_ #f]))
   (define (cuda-written-in e)
     (remove-duplicates
      (filter cuda-array?
              (let walk ([e e])
                (match e
-                 [`(vector-set! ,(? symbol? v) ,i ,x) (cons v (append (walk i) (walk x)))]
+                 ;; a write to a row is a write to the array that holds it
+                 [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
+                  #:when (row-root tgt)
+                  (cons (row-root tgt) (append (walk tgt) (append-map walk rest)))]
                  [`(,(? symbol? f) ,args ...)
                   (append (let ([idx (hash-ref mutation-summary f '())])
-                            (filter-map (lambda (i) (and (< i (length args)) (symbol? (list-ref args i))
-                                                         (list-ref args i)))
+                            (filter-map (lambda (i) (and (< i (length args)) (row-root (list-ref args i))))
                                         idx))
                           (append-map walk args))]
                  [(? pair?) (append-map walk e)]
@@ -3866,6 +3918,11 @@
         [`(,(or 'vector-ref 'vector-length) ,(== v eq?) ,rest ...) (andmap walk rest)]
         [`(vector-set! ,(== v eq?) ,rest ...) (andmap walk rest)]
         [`(lambda ,_ ,es ...) (not (sexp-mentions? es (list v)))]
+        ;; handed to a function of the program, which then takes it as it is held
+        [`(,(? symbol? f) ,args ...)
+         #:when (and (shared-here?) (hash-has-key? mutation-summary f) (memq v args))
+         (for/and ([a args] [i (in-naturals)])
+           (if (eq? a v) (shared-param-ok? f i) (walk a)))]
         [(? pair?) (and (walk (car e)) (walk (cdr e)))]
         [_ #t])))
   (define (count-mentions e x)
@@ -3888,6 +3945,37 @@
                     (not (match next [`(vector-set! ,(== v eq?) ,(== j) ,_) #t] [_ #f]))]
                    [_ #f]))
                (ormap walk e)))))
+  ;; v handed to a function of the program that moves a row of that parameter
+  (define (moved-by-call? v body)
+    (let walk ([e body])
+      (match e
+        [`(quote ,_) #f]
+        [`(,(? symbol? f) ,args ...)
+         #:when (and (hash-has-key? mutation-summary f) (memq v args))
+         (or (for/or ([a args] [i (in-naturals)])
+               (and (eq? a v) (param-moves-row? f i '())))
+             (ormap walk args))]
+        [(? pair?) (and (list? e) (ormap walk e))]
+        [_ #f])))
+  (define (param-moves-row? f i seen)
+    (define d (hash-ref top-function-forms f #f))
+    (and d (not (member (cons f i) seen))
+         (match d
+           [`(define (,_ ,ps ...) ,body ...)
+            (and (< i (length ps))
+                 (let ([p (list-ref ps i)] [seen (cons (cons f i) seen)])
+                   (or (moves-row? p body)
+                       (let walk ([e body])
+                         (match e
+                           [`(quote ,_) #f]
+                           [`(,(? symbol? g) ,args ...)
+                            #:when (and (hash-has-key? top-function-forms g) (memq p args))
+                            (or (for/or ([a args] [j (in-naturals)])
+                                  (and (eq? a p) (param-moves-row? g j seen)))
+                                (ormap walk args))]
+                           [(? pair?) (and (list? e) (ormap walk e))]
+                           [_ #f])))))]
+           [_ #f])))
   (define (shared-here?)		; not where the arrays go to a device
     (not (member (getenv "SCM2CPP_PARALLEL") '("cuda" "gpu" "acc" "thrust"))))
   (define (shared-kind v init body)
@@ -3928,24 +4016,27 @@
        (decide #f (format "(vector ..) holds ~a more than once, one shared vector in Scheme but a copy per place in C++, and it is written: the results can differ" (cname v)))]
       [(not (nested-rows? v)) #f]
       [else
-       (match init
-         [`(make-vector ,_ ,(? pair? row))
-          (let-values ([(ew rp) (row-writes v body)])
-            (and (or ew (elements-written? v body)) (not rp)
-                 (decide (rows-local? v body)
-                         (format "the rows of ~a come from (make-vector n ~s), one shared vector in Scheme but a copy per row in C++, and are written without being replaced: the results can differ"
-                                 (cname v) row))
-                 'rows-same))]
-         [`(vector ,xs ...)
-          #:when (ormap (lambda (x) (and (symbol? x) (eq? (hash-ref shared-vars x #f) 'handle))) xs)
-          'rows-list]
-         [_
-          (and (fresh-row? init) (moves-row? v body)
-               (elements-written? v body)
-               (decide (rows-local? v body)
-                       (format "a row of ~a is put in a second place, one shared vector in Scheme but a copy in C++, and the rows are written: the results can differ"
-                               (cname v)))
-               'rows-own)])]))
+       (or
+        (match init
+          [`(make-vector ,_ ,(? pair? row))
+           (let-values ([(ew rp) (row-writes v body)])
+             (and (or ew (elements-written? v body)) (not rp)
+                  (decide (rows-local? v body)
+                          (format "the rows of ~a come from (make-vector n ~s), one shared vector in Scheme but a copy per row in C++, and are written without being replaced: the results can differ"
+                                  (cname v) row))
+                  'rows-same))]
+          [`(vector ,xs ...)
+           #:when (ormap (lambda (x) (and (symbol? x) (eq? (hash-ref shared-vars x #f) 'handle))) xs)
+           'rows-list]
+          [_ #f])
+        ;; a row put in a second place; also by a function the array is handed to
+        (and (fresh-row? init)
+             (or (moves-row? v body) (moved-by-call? v body))
+             (elements-written? v body)
+             (decide (rows-local? v body)
+                     (format "a row of ~a is put in a second place, one shared vector in Scheme but a copy in C++, and the rows are written: the results can differ"
+                             (cname v)))
+             'rows-own))]))
   ;; "std::array<Row,N>" or "std::vector<Row>" -> (Row . the type with shared rows)
   (define (shared-rows-type t)
     (cond
@@ -3998,9 +4089,23 @@
                (sexp->cpptype v) (cname v) (cexp init))]
       [(and (pair? init) (eq? (car init) 'vector-ref)
             (container-type? (vtype v)))
-       (eprintf "warning: ~a is a copy of a row of ~a: it is re-pointed, captured, or the array is re-pointed, handed whole to a call or has the row replaced in its scope, where Scheme would share the row~n"
-                (cname v) (cexp (vref-root init)))
-       (cexp `(define ,v ,init))]
+       (let ([kind (match init
+                     [`(vector-ref ,(? symbol? m) ,_) (hash-ref shared-vars m #f)]
+                     [_ #f])]
+             [warn (lambda ()
+                     (eprintf "warning: ~a is a copy of a row of ~a: it is re-pointed, captured, or the array is re-pointed, handed whole to a call or has the row replaced in its scope, where Scheme would share the row~n"
+                              (cname v) (cexp (vref-root init))))])
+         (cond
+           ;; a row of an array with shared rows: the name is one more handle
+           [(memq kind '(rows-same rows-list rows-own))
+            (hash-set! shared-vars v 'handle)
+            (format "scm2cpp::shared<~a> ~a = ~a" (sexp->cpptype v) (cname v) (cexp init))]
+           ;; of a parameter that takes the array as the caller holds it:
+           ;; a handle where the rows are shared, a copy where they are not
+           [(eq? kind 'param)
+            (warn)
+            (format "auto ~a = ~a" (cname v) (cexp init))]
+           [else (warn) (cexp `(define ,v ,init))]))]
       ;; The other name is assigned in the scope -- the swap
       ;; (let ((t a)) (set! a b) (set! b t)) -- so a reference to it
       ;; would see the new contents: the copy is what t must keep.
@@ -4369,7 +4474,28 @@
           ;(display (list "def params0 " F  params lambda-ret-type E))
 	  ;(display (list "def params "  params lambda-ret-type (sexp->cpptype lambda-ret-type)))
 	  (if (null?  current-template-vars) (set! port-o port-c) (set! port-o port-h))
-	  (let* ((mutated-params
+	  (let* (;; the parameters that take an array with shared rows as
+		 ;; the caller holds it (shared-param-granted): each one's
+		 ;; type becomes a template parameter of the function.  One
+		 ;; that the body does more with than read, write and hand
+		 ;; on the same way is refused, and the text written again.
+		 ;;[ja] 行を共有する配列をそのまま受ける仮引数。型をテンプレート引数にする。
+		 (shared-ps
+		  (for/list ([i (sort (hash-ref shared-param-granted F '()) <)]
+			     #:when (let ([ok (and (< i (length params))
+						   (not (equal? (cname F) "main"))
+						   (let ([p (list-ref params i)])
+						     (and (symbol? p) (nested-rows? p) (rows-local? p E))))])
+				      (unless ok (shared-param-refuse! F i))
+				      ok))
+		    (list-ref params i)))
+		 (shared-port (unless (null? shared-ps) (set! port-o port-h)))
+		 (shared-names
+		  (let ([taken (map cname params)])
+		    (for/list ([p shared-ps] [k (in-naturals 1)])
+		      (let loop ([n (format "M~a" k)])
+			(if (member n taken) (loop (string-append n "_")) n)))))
+		 (mutated-params
 		  ;; The parameters this function may write, by name; the
 		  ;; summary stores indices so that alpha renaming cannot
 		  ;; desynchronise it. A function absent from the summary
@@ -4380,7 +4506,25 @@
 		    (and idxs
 			 (filter-map (lambda (i) (and (< i (length params)) (list-ref params i)))
 				     idxs))))
-		 (cargs-cstr (svars->cargs params #false mutated-params))
+		 (cargs-cstr
+		  (let* ([text (svars->cargs params #false mutated-params)]
+			 [pieces (string-split text " , " #:trim? #f)])
+		    (cond
+		      [(null? shared-ps) text]
+		      [(not (= (length pieces) (length params)))
+		       (for ([p shared-ps])
+			 (shared-param-refuse! F (index-of params p)))
+		       text]
+		      [else
+		       (string-join
+			(for/list ([piece pieces] [p params])
+			  (cond [(index-of shared-ps p)
+				 => (lambda (k)
+				      (format " ~a~a & ~a "
+					      (if (and mutated-params (not (memq p mutated-params))) "const " "")
+					      (list-ref shared-names k) (cname p)))]
+				[else piece]))
+			" , ")])))
 		 ;; A return type the inference did not settle used to become
 		 ;; a template parameter like any other unsettled type. In
 		 ;; return position that does not work: the parameter appears
@@ -4407,7 +4551,10 @@
 		 ;; Whether the function is a template is decided by the same
 		 ;; string the output uses: current-template-vars still holds
 		 ;; unpruned candidates at this point.
-		 (ctemplatedef (types->ctemplatedef-used current-template-types func-def-cstr))
+		 (ctemplatedef
+		  (types->ctemplatedef-names
+		   (append (types->ctemplatedef-used-names current-template-types func-def-cstr)
+			   (if (null? shared-ps) '() shared-names))))
 		 ;; Recorded before the body is emitted, which is what reads it.
 		 (template-names-here
 		  (set! current-template-names
@@ -4436,6 +4583,8 @@
 		    (set! current-fn-ret-void (equal? (cpptype lambda-ret-type) "void"))
 		    (set! cuda-sync-active (and (cuda-mode?) (memq F (cuda-active-fns)) #t))
 		    (set! current-top-fn (alias-name F))
+		    (hash-clear! shared-vars)
+		    (for ([p shared-ps]) (hash-set! shared-vars p 'param))
 		    (let ([body (with-fn-declared params (lambda () (cstat-ret (cons 'begin E))))]) ;;func body
 		      (set! current-fn-ret-void #f)
 		      (set! cuda-sync-active #f)
@@ -4466,7 +4615,7 @@
 	    (dec-lv)
 	    (c-fwd-decl-add
 	     (format "~a~a~a;~n"
-		     (types->ctemplatedef-used current-template-types func-def-cstr)
+		     ctemplatedef
 		     device-kw
 		     func-def-cstr))
 	    (set! pre-cfun "")
@@ -4782,7 +4931,7 @@
     (lambda (p) (read p)))) 
   (call-with-values 
       (lambda ()
-	(scm2cpp-match-values
+	(emit-settled
 	 (save-scm-maybe
 	 (lower-range-folds-maybe
 	 (note-defined-names!

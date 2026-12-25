@@ -370,10 +370,11 @@ run_case probe/range-fold-spellings.scm "-plain" "--plain"
 # std::vector<std::int64_t>, which does not convert.
 run_case probe/range-fold.scm "-omp" "-P omp"
 # probe/shared-rows.scm writes into rows that (make-vector n row) made
-# one vector in Scheme, and hands the array to a function, so the rows
-# are copies in C++: not an oracle case (the outputs differ by design),
-# but the translator must say so.  (An array that stays in its function
-# gets shared rows: probe/patterns-shared.scm.)
+# one vector in Scheme, and hands the array to a function that captures
+# it in a lambda, so the rows are copies in C++: not an oracle case (the
+# outputs differ by design), but the translator must say so.  (An array
+# that stays in its function, or goes to functions that only read,
+# write and hand it on, gets shared rows: probe/patterns-shared.scm.)
 cp probe/shared-rows.scm "$work/shared-rows.scm"
 if racket scm2cpp-file.scm -t scm2c.typ "$work/shared-rows.scm" >"$work/shared-rows.log" 2>&1 \
    && grep -q 'warning: the rows of g come from (make-vector n' "$work/shared-rows.log"; then
@@ -823,6 +824,33 @@ PY
         echo "PASS pymodule-templates" | tee -a "$OUT"; pass=$((pass+1))
     else
         echo "FAIL(pymodule-templates)   $(tail -1 "$work/tp.log")" | tee -a "$OUT"; fail=$((fail+1))
+    fi
+    # An entry's array beside an array of constant length: x and c go
+    # to the same two functions, and x took c's length (an array of
+    # exactly three) -- the caller's five elements were read as three.
+    mkdir -p "$work/el"
+    printf '%s\n' \
+        '(define (total v n) (let ((s 0)) (do ((i 0 (+ i 1))) ((= i n) s) (set! s (+ s (vector-ref v i))))))' \
+        '(define (scale! v n k) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* k (vector-ref v i)))))' \
+        '(define (both x n)' \
+        '  (let ((c (vector 1 2 3)))' \
+        '    (scale! c 3 2) (scale! x n 0.5)' \
+        '    (+ (total x n) (total c 3))))' \
+        >"$work/el/entry.scm"
+    if racket scm2cpp-file.scm -t scm2c.typ -M "$work/el/entry.scm" >"$work/el.log" 2>&1 \
+       && grep -q '^both( scm2cpp::span<double> x,' "$work/el/entry.hpp" \
+       && ! grep -q 'reinterpret_cast' "$work/el/entry_capi.cpp" \
+       && g++ -O2 -std=c++17 -shared -fPIC -I. -o "$work/el/libentry.so" \
+              "$work/el/entry_capi.cpp" >>"$work/el.log" 2>&1 \
+       && (cd "$work/el" && python3 - <<'PY') >>"$work/el.log" 2>&1; then
+import sys; sys.path.insert(0, ".")
+import numpy as np, entry
+x = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+assert entry.both(x, 5) == 19.5 and list(x) == [0.5, 1.0, 1.5, 2.0, 2.5]
+PY
+        echo "PASS pymodule-entry-length" | tee -a "$OUT"; pass=$((pass+1))
+    else
+        echo "FAIL(pymodule-entry-length)   $(tail -1 "$work/el.log")" | tee -a "$OUT"; fail=$((fail+1))
     fi
 else
     echo "SKIP pymodule-written (no numpy)" | tee -a "$OUT"

@@ -780,6 +780,9 @@
 ;;[ja]      それをテンプレート仮引数にする
 ;;[ja] 返り値: (環境 リスト, 最終式の型, unknown 一覧)
 ;;[ja] ============================================================
+(define (mentions-symbol? e x)
+  (cond [(pair? e) (or (mentions-symbol? (car e) x) (mentions-symbol? (cdr e) x))]
+        [else (eq? e x)]))
 (define (derive-type-hm expr env-init)
   (set! subst (make-hasheq))
   (set! all-bindings (make-hasheq))
@@ -811,9 +814,38 @@
         [_ en])))
   ;; Unification is monotone, so repeating a few times propagates information
   ;; so that x in (square x) becomes double once a later (square guess) is seen.
+  ;; A function nothing in the program calls is an entry (every function
+  ;; of a -M kernel is one): what its vector parameters are is the
+  ;; caller's business, their length above all.  When such a parameter
+  ;; goes to a function that also gets an array of constant length, the
+  ;; unification gave it that length -- (define (both x n) .. (scale! c 3 2)
+  ;; (scale! x n 0.5)) took an x of exactly three elements.  Its extent is
+  ;; opened again after every round, and kept open: the function they
+  ;; share takes a view of either.
+  ;;[ja] どこからも呼ばれない関数(-M の入口)のベクタ仮引数は、長さを決めない。
+  ;;[ja] 定数長の配列と同じ関数に渡ると単一化でその長さになっていたので、周ごとに開き直す。
+  (define entry-params
+    (if (and (pair? expr) (eq? (car expr) 'begin))
+        (for*/list ([f forms]
+                    [name (in-value (match f [`(define (,(? symbol? n) ,_ ...) ,_ ...) n] [_ #f]))]
+                    #:when (and name
+                                (not (for/or ([g forms] #:unless (eq? g f)) (mentions-symbol? g name)))
+                                (fun-type? (env-ref env1 name)))
+                    [pt (cadr (env-ref env1 name))])
+          pt)
+        '()))
+  (define (open-entry-params!)
+    (for ([pt entry-params])
+      (let ([t (walk pt)])
+        (when (and (vec-type? t) (exact-integer? (cadr t)) (not (hash-ref kept-open t #f)))
+          (let ([open (list 'make-vector 'unsized (caddr t))])
+            (hash-set! kept-open open #t)
+            (for ([(k v) subst])
+              (when (eq? v t) (hash-set! subst k open))))))))
   (define ret
     (for/fold ([t Void]) ([i (in-range 3)])
-      (for/fold ([t2 Void]) ([f forms]) (infer env1 f))))
+      (begin0 (for/fold ([t2 Void]) ([f forms]) (infer env1 f))
+        (open-entry-params!))))
   (for ([t open-beside-void])
     (when (tvar? (walk t)) (unify! t Void)))
   ;; Defaulting. An array's element type can be left open by a program that
