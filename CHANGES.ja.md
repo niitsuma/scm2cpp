@@ -6287,3 +6287,39 @@ Racket と一致が 753 本、行が写しになると翻訳時に警告した�
 | `(let ((a (let (..) (vector ..)))) ..)` の `a` に式の中で書き込む | コンパイルできない | 3 |
 | 書き込まない行列の行を、副作用のある引数と並べて関数に渡す | コンパイルできない | 1 |
 | 推論が整数の配列とした `(vector -5 v b)` に実数の要素がある | コンパイルできない | 1 |
+
+### 225. Python パッケージの `__init__.py` を系統ごとに分ける
+
+`python/scm2cpp-learn` の推定器は 72 クラスが 5,433 行の `__init__.py` 1 つに並んでいた。系統ごとの
+16 個のモジュールと、それらが共有する 3 個に分け、`__init__.py` は名前と版だけにした。いちばん長い
+モジュールで約 900 行。
+
+| モジュール | 中身 |
+|---|---|
+| `_backends.py` | 翻訳したライブラリの読み込みと、fit がどれを使うか(BLAS かループか、デバイスか CPU か) |
+| `_numerics.py` | X'X と X'y、中心化、ridge の連立方程式、CSR 行列の積 |
+| `_common.py` | 2 クラスのラベル、乱数の種、交差検証の fold、反復上限の警告 |
+| `_lasso.py`, `_group_lasso.py`, `_ridge.py`, `_linear.py`, `_lars.py` | 線形回帰の系統 |
+| `_logistic.py`, `_glm.py`, `_svm.py`, `_sgd.py` | 分類と一般化線形モデル |
+| `_decomposition.py`, `_pls.py`, `_lda.py`, `_mixture.py`, `_graphical_lasso.py` | 行列分解、PLS、判別分析、混合、グラフィカル lasso |
+| `_selection.py`, `_timeseries.py` | 特徴選択、時系列(ラグの設計、変化点) |
+
+系統どうしは互いを使わず、共有の 3 個だけを使う。
+
+- 計算は変えていない。定義 123 個(クラス 72、関数 43、残りは定数)のうち 106 個は構文木がそのまま同じで、
+  残りはライブラリの読み込み方の書き換え。読み込みは 10 か所に 3 通りの書き方であり、うち 2 か所
+  (`CDGraphicalLasso` と `GramOMP`)は共通の関数を通っていなかった。1 つの関数(`_library`)にまとめた。
+- `LBFGSPoissonRegressor` は説明の文字列がクラス変数の後ろにあり、`help()` に出なかった。先頭に移した。
+- 使う側から見て変わるのは `__module__` だけ(`scm2cpp_learn.GramRidge` の定義場所が
+  `scm2cpp_learn._ridge` になる)。以前の版で保存した pickle は読める。この版で保存した pickle は
+  0.25.0 以前では読めない。
+- 下線で始まる名前は公開していないが、パッケージの外のスクリプトが使っていた `_gram`、`_center`、
+  `_classifier_kernels` は、これまでどおり `scm2cpp_learn` から取り込める。ほかは移った先から取る
+  (`check-gpu.py`、`check-derived.py`、`bench/cv-grid-designs.py` を直した)。
+- 新しいモジュールに、`setup.py` の拡張と同じ名前(`_lagops`、`_changepoint` など)は付けられない。
+  Python が拡張の方を取り込もうとするため。
+
+確かめたこと: 公開名 71 個とその引数は同じ。推定器 63 種に同じデータを当てはめた答えは、分ける前と
+ビット単位で同じ。公開版 0.25.0 で保存した 63 種の pickle を読んだ答えも同じ。scikit-learn の
+`check_estimator` は 55 種すべて ok。scikit-learn なしでも動く。当てはめと予測の時間の差は
+測定のばらつきの中(±6%)、`import` は 73 ms が 76 ms。

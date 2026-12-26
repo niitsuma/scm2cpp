@@ -340,7 +340,14 @@ when scikit-learn is installed and from a numpy-only stand-in when it
 is not (`_compat.py`); scikit-learn stays an optional dependency.
 `__init__` stores its arguments untouched (conversions such as
 `float(C)` happen in `fit`), inputs go through `fit_xy` / `fit_x` /
-`pred_x`, and a new estimator gets a line in `check-sklearn.py`.
+`pred_x`.  They stand by family in `_lasso.py`, `_ridge.py`, `_svm.py` and
+so on (section 7 of `FILES.md`), over `_backends.py` (which library a
+fit runs on), `_numerics.py` and `_common.py`; `__init__.py` only names
+them.  A new estimator goes into its family's module, its name into
+`__init__.py` (the import and `__all__`), and gets a line in
+`check-sklearn.py`.  A module there may not have the name of an extension
+in `setup.py` (`_lagops`, `_changepoint`, ..): Python would import the
+library in its place.
 
 ## Branches: ja and master
 

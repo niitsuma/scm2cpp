@@ -57,7 +57,7 @@ Take `scm2cpp-learn/` as the template; the parts are:
 | `src/<pkg>/_libfind.py` | Finds the built extension by its stem whatever ABI tag the interpreter gave it, and reports which optional variants were built. |
 | `setup.py` | One `Extension` per `_capi.cpp`, `include_dirs=[_generated]`; optional pieces (a CUDA library through `nvcc`, a BLAS variant through a compile-and-link probe) are tried and skipped, never required. |
 | `pyproject.toml` | Metadata, `numpy` as the dependency, and `package-data` listing `_generated/**/*.hpp` and `*.cpp` so that sdists carry them. |
-| `src/<pkg>/__init__.py` | The classes users call: validate shapes, lay the arrays out as the kernel wants them (`np.ascontiguousarray(X.T)` for a column-major design), preallocate the outputs, call the loader's function, reshape the result. |
+| `src/<pkg>/__init__.py` | The classes users call: validate shapes, lay the arrays out as the kernel wants them (`np.ascontiguousarray(X.T)` for a column-major design), preallocate the outputs, call the loader's function, reshape the result.  (`scm2cpp-learn`, which has seventy, keeps them in modules by family and only names them here; such a module must not have the name of an extension.) |
 | `check-*.py` | A script that runs the package against a reference (numpy, scikit-learn, or the package's own other route) on random data and prints the differences; run in the venv after every reinstall. |
 
 Reinstall after any change under `src/` (`pip install .`, not `-e`):

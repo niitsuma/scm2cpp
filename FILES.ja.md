@@ -327,7 +327,15 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 312。`--part 1` �
 | `python/PACKAGING.md`, `PACKAGING.ja.md` | Scheme のカーネルから `pip install` まで: `-M` 向けの書き方、写すべきパッケージ配置、suite への組み込み、公開。 |
 | `python/generate.sh` | 2 つのパッケージの `regenerate.sh` が読み込む共通部分: `unit` は `examples/kernel-only/` のカーネルをライブラリ 1 つ分のソースとローダに翻訳し(他の unit と並べて走る)、`generated` は全部が終わるのを待つ。 |
 | `scm2cpp-learn/regenerate.sh`, `scm2cpp-tfs/regenerate.sh` | パッケージの `_generated/` を作り直す: ライブラリごとに `unit` の行が 1 つあり、カーネルと旗を並べる。Racket が要るのはこの手順だけ。 |
-| `scm2cpp-learn/src/scm2cpp_learn/__init__.py` | `CovLasso`, `CovLassoCV`, `CovRidge`, `CovLogistic`, `CovGroupLasso`, `CovMultiTaskLasso`, `CovMultiTaskLassoCV`: 翻訳した `cov_descend`/`enet_descend`/`mt_descend` 上の covariance 経路推定器; `fit_path_batch`、`bootstrap`、CV 格子は `_grid_descend` 経由で GPU へ。 `DerivedLasso`: X と y を渡すと導出カーネル(`lasso-kernel.scm --derive` の cuBLAS / CBLAS / ループ版)が残りを全部やる。`CovBayesianRidge`: `BayesianRidge` の反復を X'X の固有基底で(numpy)。`LinearSVM`、`KernelSVM`、`LinearSVR`、`KernelSVR`、`L1LogisticRegression`: `classifiers.*` の翻訳した liblinear / libsvm ソルバ。`CDNMF`: 導出した `nmf-cd.scm`(`nmf_cublas/`、`nmf_blas/`、`nmf_loops/`)。`CDGraphicalLasso`、`GramOMP`(`gramops_*/`)、`LinearRANSAC`、`SGDLinearClassifier`、`SGDLinearRegressor`、`GramLars`、`GramLassoLars`(`classifiers.*` の中)。 |
+| `scm2cpp-learn/src/scm2cpp_learn/__init__.py` | 公開名(`__all__`)と版。名前はどれも下の各モジュールから取り込むだけで、ここでは何も定義しない。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_backends.py` | 翻訳したライブラリをローダ経由で読み、fit がどれを使うかを決める: デバイスが答えるか(`cuda_available`)、導出した lasso と NMF の版(`derived_backend`、`nmf_backend`)、大きな問題での `--cuda` 版と `--cublas` 版(`_gpu_or_cpu`、`_accel`)、`batch_capi.cu` のバッチ(`_grid_descend`)。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_numerics.py` | Gram 経路の推定器が共有する計算: 密または CSR の設計行列の X'X と X'y(中心化した写しを作らずに中心化する)、ridge の連立方程式。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_common.py` | 2 クラスのラベル、ソルバの乱数の種、scikit-learn と同じ fold、反復上限で止まったときの警告。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_lasso.py`, `_group_lasso.py` | `CovLasso`、`CovLassoCV`、`GramLasso`、`GramElasticNet`: 翻訳した `cov_descend` / `enet_descend` の上の covariance 経路。`fit_path_batch`、`bootstrap`、CV 格子は `_grid_descend` 経由で GPU へ。`DerivedLasso`、`DesignLasso`: X と y を渡すと導出カーネル(`lasso-design.scm --derive` の cuBLAS / CBLAS / ループ版)が残りをすべて行う。group lasso と、`mt_descend` の上の multi-task lasso・elastic net。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_ridge.py`, `_linear.py`, `_lars.py` | ridge(パス、1 つの罰則、leave-one-out、ベイズ、ARD)。最小二乗、分位点損失、RANSAC、Theil-Sen。直交マッチング追跡、LARS とそれによる lasso、それらの交差検証と情報量規準による選択。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_logistic.py`, `_glm.py`, `_svm.py`, `_sgd.py` | L-BFGS、liblinear の手順、優関数によるロジスティック回帰。Poisson、Gamma、Tweedie、Huber の損失。liblinear の線形 SVM と、カーネル行列全体の上の libsvm。確率的勾配降下。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_decomposition.py`, `_pls.py`, `_lda.py`, `_mixture.py`, `_graphical_lasso.py` | NMF(導出した `nmf-cd.scm`)、PCA、カーネル PCA、打ち切り SVD、因子分析、ICA。PLS と CCA。線形判別分析。混合ガウス。グラフィカル lasso。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_selection.py`, `_timeseries.py` | F 値、それによる選択と再帰的な消去。ラグの設計(`lag_moments`、`LagRidge`)と変化点(`Pelt`、`Binseg`)。 |
 | `scm2cpp-learn/src/scm2cpp_learn/batch_capi.cu` | CUDA カーネル: `scm2cpp_cv_descend`(問題 1 つにブロック 1 つ、fold 索引 Gram; スレッド版フォールバック)、`scm2cpp_batch_descend`(問題 1 つにスレッド 1 本、比較用に残置)。 |
 | `scm2cpp-learn/src/scm2cpp_learn/_generated/` | `lasso-cov.scm` の翻訳出力(`lasso_cov.cpp/.hpp`, `_capi.cpp`, `_loader.py`)、`lasso-kernel.scm` の `--derive --cublas` / `--derive --blas` / `--derive` の翻訳出力(`derived_cublas/`、`derived_blas/`、`derived_loops/`、それぞれの `_loader_derived_*.py`)、`svm-liblinear.scm` + `svm-smo.scm` + `logistic-l1.scm` + `svr-liblinear.scm` + `ransac.scm` + `sgd.scm` + `lars.scm` + `svm-l1.scm` + `theilsen.scm` を 1 つにした翻訳出力(`classifiers.cpp/.hpp`、`_capi.cpp`、`_loader_classifiers.py`)、`nmf-cd.scm` の `--derive --cublas` / `--derive --blas` / `--derive` の翻訳出力(`nmf_cublas/`、`nmf_blas/`、`nmf_loops/`、それぞれの `_loader_nmf_*.py`)、`graphical-lasso.scm` + `omp.scm` + `lbfgs-objectives.scm` + `gmm.scm` + `fastica.scm` + `pca.scm` + `ard.scm` + `fscore.scm` + `rfe.scm` + `gram.scm` + `ridge-gcv.scm` + `kernel-pca.scm` + `lda.scm` + `truncated-svd.scm` + `pls.scm` + `fa.scm` + `linreg.scm` + `sparse.scm` + `quantile.scm` の `--blas` / 普通の翻訳出力(`gramops_blas/`、`gramops_loops/`)、`fscore.scm` + `rfe.scm` + `pca.scm` + `gram.scm` の `--cublas` の翻訳出力(`accel_cublas/`)、`fastica.scm` + `gmm.scm` + `lbfgs-objectives.scm` の `--cuda` の翻訳出力(`gpu_cuda/`、nvcc で `libscm2cpp_gpu.so` に)、`lag-gram.scm` の `--derive` の翻訳出力(`lagops.cpp/.hpp`, `lagops_capi.cpp`, `_loader_lagops.py`)、`changepoint.scm` の `-I y,r` の翻訳出力(`changepoint.cpp/.hpp`, `changepoint_capi.cpp`, `_loader_changepoint.py`)、`scm2cpp.hpp`・`scm2cpp-blas.hpp`・`scm2cpp-cublas.hpp` の写し; pip に Racket が要らないようコミット済み。`regenerate.sh` が更新。 |
 | `scm2cpp-learn/src/scm2cpp_learn/_libfind.py` | ビルド済み共有ライブラリを探し C の入口を名前で束縛; `derived_backend()` がどちらの導出版が入ったかを返す。 |
@@ -389,7 +397,8 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 312。`--part 1` �
   モデル、`probe/matmul.scm` にケース。
 - Python 向けの新カーネル: `examples/kernel-only/` に `.scm`、
   `regenerate.sh` の `unit` の行でパッケージの `_generated/` に `-M` 出力、
-  `__init__.py` に推定器、GPU 経路があれば `check-gpu.py` に 1 行。
+  系統ごとのモジュール(`_linear.py`、`_svm.py` など)に推定器、`__init__.py` にその名前、
+  GPU 経路があれば `check-gpu.py` に 1 行。
 - provide された Racket 関数の変更: `scribblings/scm2cpp.scrbl` の
   `@defproc` 例。
 - モジュールの追加・改名、`require` の変更: ここと `FILES.md` の行

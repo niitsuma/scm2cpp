@@ -32,7 +32,7 @@ import time
 import numpy as np
 
 from scm2cpp_learn import CovLasso, DerivedLasso, derived_backend, cuda_available
-from scm2cpp_learn import _DERIVED
+from scm2cpp_learn._backends import _DERIVED
 
 LIMIT = 1e-5
 
