@@ -638,6 +638,12 @@
                                        (f u u 8) (h u w 8)))))
   (check-false (verdict two 'f))
   (check-equal? (verdict two 'h) '())
+  ;; ... also where that one is in a box, twice by one name or by two
+  (check-false (verdict `(begin (define (f x y n) ,shift)
+                                (define (main) (let ((u (scm2cpp-box (make-vector 9 0.0)))) (f (scm2cpp-unbox u) (scm2cpp-unbox u) 8))))
+                        'f))
+  (check-false (verdict `(begin (define (f b n) (let ((x (scm2cpp-unbox b)) (y (scm2cpp-unbox b))) ,shift))) 'f))
+  (check-equal? (verdict `(begin (define (f b c n) (let ((x (scm2cpp-unbox b)) (y (scm2cpp-unbox c))) ,shift))) 'f) '())
   ;; a row bound by a let is a row of its array
   (check-false (verdict '(begin (define (f m n)
                                   (do ((i 0 (+ i 1))) ((= i n))

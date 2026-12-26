@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=395 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 330)
+$ ./run-tests.sh                         # PASS=407 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 342)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -328,6 +328,40 @@ C++ は `main` を実行し、トップレベルの文もそこで動きます�
 名前付き let、`do` ループ、内部の関数 define は自由変数をもともと参照で
 持つので、ループの変数は箱に入りません。
 
+ベクタ、リスト、ハッシュ表は参照で捕まえます。作られたスコープが続いている
+あいだはそれで正しいのですが、返されるクロージャや、外に置かれるクロージャ
+(大域変数、外のベクタや表、promise に入るもの)は、そのあとも残ります。
+そこで、そういうクロージャが読むものも箱に入れます。
+
+```scheme
+(define (mk n)
+  (let ((a (make-vector n 0.0)))
+    (fill! a n)
+    (lambda (i) (vector-ref a i))))
+```
+
+```cpp
+scm2cpp::box< std::vector<double> > a_box = scm2cpp::make_box (std::vector<double>(n,0.0));
+std::vector<double> & a = scm2cpp::unbox (a_box);
+fill(a,n)  ;
+```
+
+`a` は、ループや呼び出す関数から見れば普通のベクタです。クロージャは `a_box`
+を持ち、その複製もすべて同じ箱を持ちます。1 本のベクタを読む 2 つのクロージャは
+箱を共有します。クロージャが読む変数がループの変数なら、ループは箱を次の回へ
+渡し、自分を呼ぶ関数も同じです。そのベクタを返す関数は箱を返すので、呼び出した側が
+書いた値をクロージャも読みます。`(getter (make-vector 4 2.0))` のようにベクタが
+引数のときは、呼び出しを関数の本体で置き換えます。大域変数や呼び出し側の
+ベクタのように、いずれにせよ残るものは、その場所のまま読みます。そういうベクタと、
+その場で作ったベクタのどちらかを条件やループで選ぶ場合は、箱に入れられないので、
+クロージャが消えたベクタを読むという警告が出ます。写しを読ませてください:
+`(let ((v (vector-copy v))) (lambda (i) (vector-ref v i)))`
+(`probe/patterns-closures.scm`、`probe/patterns-closures-2.scm`)。
+
+表そのものを読むクロージャや promise の表は、その関数の中で使い終わるか、関数の
+戻り値になるだけなら、箱が要りません。C++ は受け取る側の場所に表を作るからです。
+箱に入れると、表とクロージャが互いを持ち合うので、解放されません。
+
 非対応: 継続、一般の末尾呼び出し除去、提供されるリスト型・ストリーム型を
 超える任意のヒープ確保再帰データ、および上記以外の R7RS。末尾位置の
 相互再帰でスタックが伸びないのは、C++ コンパイラが呼び出しをジャンプに
@@ -336,9 +370,10 @@ C++ は `main` を実行し、トップレベルの文もそこで動きます�
 promise はメモ化する呼び出し可能オブジェクトで、promise のベクタは遅延表に
 なります。`(make-vector n (delay 0))` に、他のセルを force する `(delay ..)`
 を詰めれば、依存順に埋まる動的計画法で、各本体は 1 回だけ走ります
-(`probe/promise-table.scm`)。force は const 解析で書き込みとして扱われ
-(`const` 参照越しに force した promise は毎回計算し直す)、promise の表は
-可変参照で捕獲されます。
+(`probe/promise-table.scm`)。別の変数、クロージャの中、ベクタの写しのように
+名前がいくつあっても promise は 1 つで、複製は状態を共有します
+(`probe/patterns-promises.scm`)。force は書き込みとして数えるので、promise を
+force するループは並列にならず、promise の表は可変参照で捕獲されます。
 
 ハッシュ表は鍵型と値型を 1 つずつ持ち、どちらも使われ方から推論されます。
 `(make-hash)` は `std::unordered_map<K,V>` に、鍵自体がコンテナなら
@@ -459,7 +494,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=395 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=407 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ

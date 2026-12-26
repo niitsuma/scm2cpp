@@ -86,6 +86,7 @@
 (require "rewrite-rangefold.scm")
 (require "rewrite-cxx.scm")
 (require "rewrite-forms.scm")
+(require "closure-boxes.scm")	; long-lived-closures, long-lived-vectors
 (require "write-analysis.scm")
 (require "loop-dependence.scm")
 (require "shared-rows.scm")
@@ -174,15 +175,14 @@
 
 ;; a fixed-length array of more elements than this is made on the heap
 (define large-array-elements 100000)
-(define global-variable-names (make-hasheq))	; top-level variables, not functions
+(define global-variable-names (make-hasheq))	; the top-level variables
 (define (note-global-variables! expr)
   (hash-clear! global-variable-names)
   (match expr
     [(list 'begin forms ...)
      (for ([f forms])
        (match f
-         [(list 'define (? symbol? n) v ...)
-          (unless (match v [(list (list* 'lambda _)) #t] [_ #f]) (hash-set! global-variable-names n #t))]
+         [(list 'define (? symbol? n) _ ...) (hash-set! global-variable-names n #t)]
          [_ (void)]))]
     [_ (void)])
   expr)
@@ -2375,6 +2375,9 @@
      	    (cons (format "( ~a )" (cexp (last E)))
      		  (make-list (- (length E) 1) ")")))))
      	  " : ( "))]
+     [`(set! ,(? symbol? X) (make-hash)) (format "~a = ~a()" (cexp X) (sexp->cpptype X))]
+     [`(scm2cpp-set-box! ,X (make-hash))
+      (format "scm2cpp::set_box(~a,~a())" (cexp X) (match (expr->type X) [`(scm2cpp-box ,T) (cpptype T)]))]
      [`(set! ,X ,Y) (format "~a = ~a" (cexp X) (if (view-name? X) (cexp Y) (cowned Y)))]
      ;; << binds tighter than a comparison
      [`(display ,(and X (list (? op-num-num-bool? _) _ _)))
@@ -2532,10 +2535,15 @@
       ;; it reached the output as a raw s-expression before.
       (format "~a ~a(~a,~a)" (vector-of (vector-elem-cpptype X V)) (cexp X) (cexp N)
 	      (cexp-typed V (elem-type-of X)))]
-     ;; A hash table is declared empty from its inferred type; (make-hash)
-     ;; has no type of its own, so it only appears as an initialiser.
-     [`(define ,(? symbol? X) (make-hash))
+     ;; A hash table is declared empty from its inferred type, in its box,
+     ;; too; (make-hash) has no type of its own, so it only appears as an
+     ;; initialiser, or given to a variable.
+     [`(define ,(? symbol? X) ,(or '(make-hash) '(scm2cpp-box (make-hash))))
       (format "~a ~a" (sexp->cpptype X) (cexp X))]
+     ;; A vector of the top level that is in a box: a name for it.
+     [`(define ,(? symbol? X) (scm2cpp-unbox ,(? symbol? B)))
+      #:when (hash-ref global-variable-names X #f)
+      (format "~a & ~a = ~a" (sexp->cpptype X) (cexp X) (cexp `(scm2cpp-unbox ,B)))]
      ;; A vector of integer literals whose elements a later write makes
      ;; real is an array of double: the literal says so too (it was
      ;; make_array<int>, which does not convert).
@@ -2571,6 +2579,8 @@
   ;; What the runtime has under a name of its own.
   (define (cexp-runtime-call expr)
     (match expr
+     ;; the promise holds the closure itself, not a std::function of it
+     [`(make-promise (let ((,L ,(and thunk `(lambda () ,_ ...)))) ,L)) (format "make_promise(~a)" (cexp thunk))]
      [`( ,(? cpp-function-name-correspond-alist? f) ,E ... )
       (format "~a (~a)" 
 	      (cpp-function-name-in-correspond-alist f)
@@ -3063,12 +3073,18 @@
 	     (ormap walk args))]
 	[(? pair?) (or (walk (car e)) (walk (cdr e)))]
 	[_ #f])))
-  ;; ... and what is in the box B, which a lambda may assign: SCOPE neither
-  ;; assigns it nor calls a function that is not the program's own
+  ;; ... and what is in the box B: nothing assigns it, or SCOPE does not,
+  ;; nor calls a function that is not the program's own
   (define (steady-box? b scope)
-    (not (or (sexp-has? scope '(scm2cpp-set-box!))
-	     (for/or ([x (remove-duplicates (flatten-symbols scope))])
-	       (match (vtype x) [`(lambda ,_ ...) (not (hash-has-key? mutation-summary (alias-name x)))] [_ #f])))))
+    (define (assigned? e)
+      (match e
+	[`(scm2cpp-set-box! ,(== (alias-name b)) ,_) #t]
+	[(cons x y) (or (assigned? x) (assigned? y))]
+	[_ #f]))
+    (or (not (assigned? (cons (hash-ref top-function-forms current-top-fn #f) top-other-forms)))
+	(not (or (sexp-has? scope '(scm2cpp-set-box!))
+		 (for/or ([x (remove-duplicates (flatten-symbols scope))])
+		   (match (vtype x) [`(lambda ,_ ...) (not (hash-has-key? mutation-summary (alias-name x)))] [_ #f]))))))
   ;; X has a copy of the vector NAMED names, where Scheme has one vector.
   ;; That is the same unless SCOPE writes it under either name.
   (define (warn-copied x named scope)
@@ -4121,7 +4137,9 @@
 	 (one-function-per-vector-shape	; a copy per element type of vector argument
 
 	 (assign-convert
+	 (long-lived-vectors
 	 (index-repointed-rows
+	 (long-lived-closures
 	 (rewrite-named-let
 	  (lift-letrecs
 	  (note-big-elements!
@@ -4137,7 +4155,7 @@
 	    (lower-blas-maybe
 	     (derive-source-maybe scmcode-pre-expand-macro-str)))
 	  ")")
-	   (lambda (p) (read p)))))))))))))))))
+	   (lambda (p) (read p)))))))))))))))))))
     (lambda (h c)
       (let ([h (cpp-code-string-indent h)] [c (cpp-code-string-indent c)])
 	;; The copies one-function-per-vector-shape made, as one template
@@ -4225,7 +4243,7 @@
 (module+ test
   ;; the tests of the modules this file is built on run with its own
   (require (submod "scope.scm" test) (submod "rewrite-cxx.scm" test)
-	   (submod "rewrite-forms.scm" test) (submod "shape-templates.scm" test)
+	   (submod "rewrite-forms.scm" test) (submod "closure-boxes.scm" test) (submod "shape-templates.scm" test)
 	   (submod "write-analysis.scm" test) (submod "loop-dependence.scm" test)
 	   (submod "shared-rows.scm" test)
 	   (submod "integral-image.scm" test) (submod "sexp-walk.scm" test)))

@@ -83,11 +83,9 @@
 
 ;; Forcing a promise writes it: the runtime's promise memoises into
 ;; itself, so (force p) mutates p, and (force (vector-ref tab i)) mutates
-;; tab. Left out of the write analysis, a promise reached through a
-;; const capture or parameter went to force's const overload, which
-;; forces a copy -- correct value, no memoisation, and a table of
-;; promises silently exponential. The variable a force reaches is the
-;; root of its argument's access path.
+;; tab: no loop that forces one runs on threads, and none is reached
+;; through a const name. The variable a force reaches is the root of its
+;; argument's access path.
 ;;[ja] force の引数 e がたどるアクセス経路の根にある変数を返す。
 ;;[ja] vector-ref や car などを剥がして根の記号に至れなければ #f。
 ;;[ja] 実行時の promise は自分自身にメモ化するので force は書き込み扱い。
@@ -159,6 +157,7 @@
   (match e
     [(? symbol?) (list e)]
     [`(vector-ref ,_ ,_) (list e)]
+    [`(scm2cpp-unbox ,b) (value-names b)]
     [`(if ,_ ,a ,b) (append (value-names a) (value-names b))]
     [`(cond (,_ ,ess ...) ...) (append-map (lambda (es) (if (pair? es) (value-names (last es)) '())) ess)]
     [`(do ,_ (,_ ,_ ... ,r) ,_ ...) (value-names r)]
@@ -193,7 +192,8 @@
       [_ #f])))
 ;; May X, bound to INIT in a let whose body is BODY, be a reference?
 (define (row-alias-ok? x init body)
-  (define root (and (pair? init) (eq? (car init) 'vector-ref) (vref-root init)))
+  (define (in-box? e) (match e [`(vector-ref ,y ,_) (in-box? y)] [`(scm2cpp-unbox ,_) #t] [_ #f]))
+  (define root (and (pair? init) (eq? (car init) 'vector-ref) (not (in-box? init)) (vref-root init)))
   (define depth (vref-depth init))
   (and (symbol? root) (>= depth 1) (not (eq? root x))
        (let walk ([e body])
@@ -456,7 +456,7 @@
   (define (vector-names a)
     (match a
       [(? symbol?) (list a)]
-      [`(vector-ref ,_ ,_) (let ([r (vref-root a)]) (if (symbol? r) (list r) '()))]
+      [`(,(or 'vector-ref 'scm2cpp-unbox) ,_ ,_ ...) (let ([r (vref-root a)]) (if (symbol? r) (list r) '()))]
       [`(if ,_ ,x ,y) (append (vector-names x) (vector-names y))]
       [_ '()]))
   (define (site! f h args) (set! sites (cons (list f h (map vector-names args)) sites)))
@@ -961,4 +961,15 @@
   ;; the statements of the top level are main's
   (compute-param-liveness! '(begin (define g (make-vector 3 0)) (define h g) (let ((d g)) (vector-set! d 0 1)) (define (f a) a)))
   (check-equal? (alias-roots 'd 'main) '(d g))
-  (check-equal? (alias-roots 'd 'f) '(d)))
+  (check-equal? (alias-roots 'd 'f) '(d))
+  ;; what is in a box goes by the name of the box
+  (compute-param-liveness!
+   '(begin (define (put! v) (vector-set! v 0 1.0))
+           (define (clear! b) (let ((v (scm2cpp-unbox b))) (put! v)))
+           (define (main) (let ((a (scm2cpp-box (make-vector 3 0.0)))) (put! (scm2cpp-unbox a)) (clear! a)))))
+  (check-equal? (function-written-params 'clear!) '(0))
+  (check-equal? (alias-roots 'v 'clear!) '(v b))
+  (check-equal? (alias-roots '(vector-ref (scm2cpp-unbox a) 1) 'main) '(a))
+  ;; a row of what is in a box, which a closure may give another matrix, is no reference
+  (check-not-false (row-alias-ok? 'r '(vector-ref m (scm2cpp-unbox k)) '((f) (vector-ref r 0))))
+  (check-false (row-alias-ok? 'r '(vector-ref (scm2cpp-unbox m) 0) '((f) (vector-ref r 0)))))

@@ -30,7 +30,7 @@
          ;; the names whose elements are 64-bit integers
          int64-elem-names add-int64-elem-names! int64-now int64-elem
          ;; readers of forms the emitter shares
-         sexp-free-var sexp-free-var? sexp-occurs? bound-names assigned-names)
+         sexp-free-var sexp-free-var? sexp-occurs? bound-names assigned-names body-defined)
 
 ;;[ja] 式 expr をアルファ変換にかけ、その自由変数の名前リストを返す。
 ;;[ja] 束縛されずに残った変数の一覧を alpha-conv の結果から取り出す。
@@ -534,22 +534,6 @@
     [`(set! ,(? symbol? x) ,v) (cons x (assigned-names v))]
     [(? pair?) (append (assigned-names (car e)) (assigned-names (cdr e)))]
     [_ '()]))
-;; A vector made by a let whose value is a lambda reading it: the lambda
-;; outlives the let, and a closure holds containers by reference -- to a
-;; vector that is gone.  The box is held by every copy of the closure.
-;;[ja] let で作ったベクタを、その let が返す lambda が読むとき。クロージャは
-;;[ja] 容器を参照で持つので、let を抜けると参照先が消える。箱に入れて共有する。
-(define (in-returned-lambda? y body)
-  (and (pair? body) (not (memq y (body-defined body)))
-       (let tail ([e (last body)])
-         (match e
-           [`(lambda ,ps ,_ ...) (and (not (binds? ps y)) (sexp-has? e (list y)))]
-           [`(begin ,_ ... ,z) (tail z)]
-           [`(if ,_ ,a ,b) (or (tail a) (tail b))]
-           [`(,(or 'let 'let* 'letrec) ,(? list? bs) ,b ...)
-            (and (not (assq y bs)) (in-returned-lambda? y b))]
-           [_ #f]))))
-
 ;; What the rest of the translator reads by name, written so that it can:
 ;;   - an operator handed over as a value, (fold + 0 v n), becomes a
 ;;     lambda calling it: the C++ operator has no name to pass;
@@ -643,10 +627,7 @@
        `(let ,name ,(map (lambda (y v) (list y (conv v boxed))) ys vs)
           ,@(conv-body body (unbind (cons name ys) boxed)))]
       [(list* 'let (list (list ys vs) ...) body)
-       (let* ([need (for/list ([y ys] [v vs]
-			       #:when (or (needs-box? y body)
-					  (and (fresh-vector? v) (in-returned-lambda? y body))))
-		      y)]
+       (let* ([need (filter (lambda (y) (needs-box? y body)) ys)]
               [inner (append (map (lambda (y) (cons y y)) need) (unbind ys boxed))])
          `(let ,(for/list ([y ys] [v vs])
                   (let ([v2 (conv v boxed)]) (list y (if (memq y need) `(scm2cpp-box ,v2) v2))))

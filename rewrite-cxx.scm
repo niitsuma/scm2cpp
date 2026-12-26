@@ -47,13 +47,16 @@
          own-functions-apart fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters names-by-let keep-replaced-vectors check-assigned-parameters check-written-results value-or do-results
          order-arguments distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
-         vref-root vref-depth fresh-vector? sexp-has? flatten-symbols param-names names-bound-in)
+         vref-root vref-depth fresh-vector? sexp-has? flatten-symbols param-names names-bound-in
+         walk-forms map-subexprs program-forms with-forms with-names value-tails vector-variables vector-operators
+         list-operators made-list? table-operators made-table?
+         vector-flow flow-flows written?)
 
 ;; (vector-set! (vector-ref m i) j x) writes m: the root of the chain,
 ;; and how many levels down
 ;;[ja] vector-ref の連なりの根と深さ。
 (define (vref-root x)
-  (match x [`(vector-ref ,y ,_) (vref-root y)] [_ x]))
+  (match x [(or `(vector-ref ,y ,_) `(scm2cpp-unbox ,y)) (vref-root y)] [_ x]))	; a box goes by its name
 (define (vref-depth x)
   (match x [`(vector-ref ,y ,_) (+ 1 (vref-depth y))] [_ 0]))
 ;; a vector made on the spot
@@ -922,7 +925,8 @@
 ;;   (define (f v) (set! g (make-vector 5 2.0)) (vector-ref v 0)) .. (f g)
 ;; has given g another one, v is the old one in Scheme; C++ has that no
 ;; more, and v shows the new one or nothing.  The same goes for a row where
-;; a function called puts another row, and for a list.  The name gets a
+;; a function called puts another row, for a list and a hash table.  The
+;; name gets a
 ;; copy: (f (vector-copy g)).  Where the vector is written as well while the
 ;; name is in use a copy is not the same, and a warning says so.
 ;;   A place is (X . PATH): X's vector at (x), m's row i at (m i), element j
@@ -945,6 +949,7 @@
   (define assigned (assigned-names forms))
   (define vectors (vector-variables forms (program-functions forms)))
   (define lists (vector-variables forms (program-functions forms) list-operators made-list?))
+  (define tables (vector-variables forms (program-functions forms) table-operators made-table?))
   (define functions (make-hasheq))      ; name -> (params . body); a lambda without one gets one here
   (define lambdas (make-hasheq))        ; ... and is found by it: the expression -> the name
   (define as-value (names-as-values forms))
@@ -1036,7 +1041,7 @@
     (match e
       [(list 'set! (? symbol? x) v) (if (equal? (value-tails (list v)) (list x)) '() (list (list x)))]
       [(list 'vector-set! a i _) (where a (list (index i)))]
-      [(list 'vector-fill! a _) (where a (list #f))]
+      [(or (list 'vector-fill! a _) (list 'hash-set! a _ _)) (where a (list #f))]
       [(list* h (? list? args))
        (if (and (symbol? h) (binding-op? h))
            (append-map (lambda (a) (where a (list #f))) args)
@@ -1162,7 +1167,7 @@
       [(list 'vector-ref _ _) (format "a row of ~a" (scope-spelling (vref-root v)))]
       [_ (string-join (map said (filter names-vector? (value-tails (list v)))) " or ")]))
   (define (names-vector? v) (ormap (lambda (t) (match t [(or (? symbol?) (list 'vector-ref _ _)) #t] [_ #f])) (value-tails (list v))))
-  (define (vector-name? x) (or (hash-ref vectors x #f) (hash-ref lists x #f)))
+  (define (vector-name? x) (or (hash-ref vectors x #f) (hash-ref lists x #f) (hash-ref tables x #f)))
   (define (blurred done xs) (map (lambda (d) (cons (car d) (map (lambda (i) (if (memq i xs) #f i)) (cdr d)))) done))
   ;; X gets V by a let or a do, whose variables XS change from round to round;
   ;; LATER: the values of the other names, SCOPE: the forms that see X
@@ -1222,6 +1227,8 @@
           [else (round (cdr hows))])))
 (define list-operators '(car cdr cadr cddr caddr null? pair? length list-ref list-tail reverse append))
 (define (made-list? v) (match v [(list* (or 'list 'cons 'make-list 'reverse 'append 'cdr 'cddr 'list-tail) _) #t] [_ #f]))
+(define table-operators '(hash-ref hash-set! hash-has-key? hash-count))
+(define (made-table? v) (equal? v '(make-hash)))
 
 ;; What the rewriting above leaves: a call that hands back a vector
 ;; that was there before it -- one of two arguments, a row picked by a

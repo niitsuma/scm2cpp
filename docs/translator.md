@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=395 FAIL=0 (330 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=407 FAIL=0 (342 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -358,6 +358,43 @@ an accumulator written from `vector-for-each` is seen afterwards
 `do` loops and internal function defines hold their free variables by
 reference already, so the variables of a loop stay plain.
 
+A vector, a list or a hash table is captured by reference, which is right
+as long as the scope it was made in lasts.  A closure that is returned, or
+stored where it stays -- in a global, in a vector or a table from outside,
+in a promise -- lives on after that, so what it reads is in a box, too.
+
+```scheme
+(define (mk n)
+  (let ((a (make-vector n 0.0)))
+    (fill! a n)
+    (lambda (i) (vector-ref a i))))
+```
+
+```cpp
+scm2cpp::box< std::vector<double> > a_box = scm2cpp::make_box (std::vector<double>(n,0.0));
+std::vector<double> & a = scm2cpp::unbox (a_box);
+fill(a,n)  ;
+```
+
+To the loops and the functions called `a` is a vector like any other; the
+closure holds `a_box`, and so does every copy of it.  Two closures over one
+vector have the same box, a loop whose variable a closure reads afterwards
+hands the box on, and so does a function that calls itself.  A function
+that returns the vector returns the box: what its caller writes, the
+closure reads.  Where the vector is an argument, `(getter (make-vector 4
+2.0))`, the call is replaced by the function's body.  A vector that is
+there in any case, a global or the caller's, is read where it is.  Where a
+test or a loop chooses between such a vector and one made there, no box
+can take both, and a warning says that the closure reads the vector after
+it is gone: let it read a copy, `(let ((v (vector-copy v))) (lambda (i)
+(vector-ref v i)))` (`probe/patterns-closures.scm`,
+`probe/patterns-closures-2.scm`).
+
+A table of closures or promises that read the table itself needs no box as
+long as it stays in its function, or is what the function returns: C++
+makes it where it goes.  In a box, the table and its closures hold one
+another, and it is never freed.
+
 Not supported: continuations, general tail-call elimination, arbitrary
 heap-allocated recursive data beyond the provided list and stream types, and
 the parts of R7RS outside the above.  Mutual recursion in tail position
@@ -367,10 +404,11 @@ jumps, which g++ does at `-O2` and above.
 A promise is a memoising callable, and a vector of promises is a lazy
 table: `(make-vector n (delay 0))` filled with `(delay ..)` cells whose
 bodies force other cells is dynamic programming in dependency order,
-each body run once (`probe/promise-table.scm`). Forcing counts as a
-write for the constness analysis -- a promise forced through a `const`
-reference would compute again on every force -- so a table of promises
-is captured by mutable reference.
+each body run once (`probe/promise-table.scm`). A promise under several
+names -- a second variable, in a closure, in the copy of a vector -- is
+one promise: its copies share one state (`probe/patterns-promises.scm`).
+Forcing counts as a write, so a loop that forces a promise does not run on
+threads, and a table of promises is captured by mutable reference.
 
 A hash table holds one key type and one value type, both inferred from
 its uses: `(make-hash)` becomes `std::unordered_map<K,V>`, or
@@ -503,7 +541,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=395 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=407 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

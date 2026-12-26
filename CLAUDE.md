@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=395 FAIL=0 (330 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=407 FAIL=0 (342 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=395 FAIL=0 (330 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=407 FAIL=0 (342 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -443,7 +443,7 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    `gensym` or `scope-respell`.
 2b. **Pre-pass** (`rewrite-named-let` in `rewrite-forms.scm`, with
    `operator-values`, `lift-letrecs`, `index-repointed-rows`,
-   `assign-convert` and
+   `assign-convert`, the two passes of `closure-boxes.scm` (below) and
    `one-function-per-vector-shape`, which copies a function called with
    vectors of several element types, one copy per type; the copies are
    written as one C++ template at the very end, on the finished text,
@@ -664,6 +664,23 @@ inside `scm2cpp-match.scm`:
   the program, captured, handed back) and the arrays do not go to a
   device (`shared-here?`); otherwise a warning says that C++ has a copy
   per slot.
+- **A closure that outlives its scope** (`closure-boxes.scm`): a closure
+  holds vectors, lists and hash tables by reference, and one that is
+  returned, or stored where it stays, would read what is gone.
+  `long-lived` finds those, a fixpoint over the program: what the closures
+  in a function's result, and in what it puts into variables from outside,
+  read, in the words of a call.  `long-lived-vectors` puts that in a box
+  beside the name, `(let ((a-box (scm2cpp-box V))) (let ((a (scm2cpp-unbox
+  a-box))) ..))`: `a` is a C++ reference, so the loops and calls know no
+  box, and the closure holds `a-box`.  Before it `long-lived-closures`
+  replaces a call that hands such a vector to a function whose closure
+  reads it by the function's body, and makes lambdas of the local functions
+  that live on.  A function whose value is such a vector gives the box
+  (`gives`), so that the caller's writes and the closure's are one
+  vector's; a vector that is just the function's value, a table of closures
+  that read the table, needs none as long as the variable it goes to stays
+  (`moved`).  What is in a box goes by the box's name in the analyses
+  (`vref-root`, `value-names`).
 - **Integral images** (`integral-image.scm`, `integ-*`): `-I` recognises box-sum-from-origin
   nests of any rank (the rank is discovered by peeling loops, not
   declared) and rewrites them to summed-area-table build+query.
@@ -676,8 +693,8 @@ inside `scm2cpp-match.scm`:
 
 The runtime is a single header, `scm2cpp.hpp`: streams
 (`stream_cell<T>`), memoising promises (`promise<F,T>`/`make_promise` --
-promises of vectors work, and `force` takes its promise by reference so
-that the memoisation lands in the caller's promise rather than a copy),
+promises of vectors work, and the copies of a promise, in a closure or in
+the copy of a vector, have one state: the body runs once),
 `integral_image<T,N>`, `make_array` for `(vector ...)` literals. Non-template functions emitted into the header
 get `inline` (ODR plus real performance: a non-inlined per-element
 helper cost 3x).
