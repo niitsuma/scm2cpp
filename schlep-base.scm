@@ -31,10 +31,7 @@
  *schlep-input-name*
  *schlep-output-name*
  *procedure*
- set!*procedure*
  *output-line*
- inc-*output-line*
- set!*output-line*
 )
 
 
@@ -63,14 +60,3 @@
   (lambda args
     (for-each (lambda (x) (write x) (display #\space)) args)
     (newline)))
-
-
-;;;----additiocal module for diviede to sub 
-
-(define (inc-*output-line*)
- (set! *output-line* (+ 1 *output-line*))
-)
-
-(define (set!*output-line* x) (set! *output-line* x))
-
-(define (set!*procedure* x) (set! *procedure* x))

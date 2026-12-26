@@ -35,19 +35,13 @@
 ;;;; SVM's is (anew - old) y_i) -- and under a scratch verdict
 ;;;; from the liveness pass the caller may drop that one loop.
 
+(require (only-in (file "sexp-walk.scm") walk-collect subst))
 (provide incrementalize degree
          ;; analysis helpers, shared with rewrite-precompute.scm
-         walk-collect written-vars coordinate-vars bound-vars
-         free-symbols coordinate-extent pure? pure-heads subst)
+         written-vars coordinate-vars bound-vars
+         free-symbols coordinate-extent pure? pure-heads)
 
 ;; ---------------- facts about the sweep ----------------
-
-(define (walk-collect f e)
-  (let loop ([e e] [acc '()])
-    (let ([acc (if (f e) (cons e acc) acc)])
-      (if (pair? e)
-          (loop (cdr e) (loop (car e) acc))
-          acc))))
 
 ;; Variables the sweep writes: targets of set! and of the array forms.
 (define (written-vars sweep)
@@ -247,11 +241,6 @@
 (define sq-norm-usable? (delay (sq-norm-identity-holds?)))
 
 ;; ---------------- the derivation ----------------
-
-(define (subst what for e)
-  (cond [(equal? e what) for]
-        [(pair? e) (cons (subst what for (car e)) (subst what for (cdr e)))]
-        [else e]))
 
 (define (swap-syms e a b)
   (subst '%%swap%% b (subst b a (subst a '%%swap%% e))))

@@ -75,7 +75,8 @@
 ;;;; what a ragged array folds to.  What the table changes is the order
 ;;;; of the additions: exact for integers, rounding-level for doubles.
 
-(require racket/match)
+(require racket/match
+         (only-in (file "sexp-walk.scm") plus minus unit-offset))
 
 (provide lower-range-folds)
 
@@ -91,34 +92,6 @@
         [(pair? e) (or (mentions? (car e) names) (mentions? (cdr e) names))]
         [else #f]))
 
-;; Index arithmetic, folding numbers: A + B and A - B.
-(define (plus a b)
-  (cond [(and (number? a) (number? b)) (+ a b)]
-        [(eqv? b 0) a] [(eqv? a 0) b]
-        [else `(+ ,a ,b)]))
-(define (minus a b)
-  (cond [(and (number? a) (number? b)) (- a b)]
-        [(eqv? b 0) a]
-        [(equal? a b) 0]
-        [else `(- ,a ,b)]))
-
-;; IX as S*K + D, S = 1 or -1 and D free of K: (S . D), or #f.
-(define (unit-offset ix k)
-  (define (free? e) (not (mentions? e (list k))))
-  (cond
-    [(eq? ix k) (cons 1 0)]
-    [(free? ix) #f]
-    [else
-     (match ix
-       [`(+ ,a ,b)
-        (cond [(free? b) (let ([r (unit-offset a k)]) (and r (cons (car r) (plus (cdr r) b))))]
-              [(free? a) (let ([r (unit-offset b k)]) (and r (cons (car r) (plus a (cdr r)))))]
-              [else #f])]
-       [`(- ,a ,b)
-        (cond [(free? b) (let ([r (unit-offset a k)]) (and r (cons (car r) (minus (cdr r) b))))]
-              [(free? a) (let ([r (unit-offset b k)]) (and r (cons (- (car r)) (minus a (cdr r)))))]
-              [else #f])]
-       [_ #f])]))
 
 ;; The range of IX = S*K + D as K runs over [LO, HI): (LO' HI').
 (define (index-range ix k lo hi)
@@ -218,10 +191,6 @@
         (list ls bs e2 add (cons acc accs))]
        [_ #f])]
     [_ #f]))
-
-;; the counting loops of the helpers below, under a name raise-fold's
-;; own LOOPS does not shadow
-(define (nest-loops vars los his body) (loops vars los his body))
 
 ;; E with the row bindings put back in
 (define (resolve e binds)

@@ -12,10 +12,10 @@
 ;;;; are the backticked names in the third cell of its row -- the row
 ;;;; whose first cell begins with the module's path or file name.  The
 ;;;; two sets, compared by file name without extension, must be equal;
-;;;; names in the cell that are not modules of the tree (rkanren, a
-;;;; PLaneT package) are commentary and ignored.  A module without a
-;;;; row, or a row whose first cell names a module file that does not
-;;;; exist, fails too, so a rename cannot leave the inventory behind.
+;;;; names in the cell that are not modules of the tree (rkanren) are
+;;;; commentary and ignored.  A module without a row, or a row whose
+;;;; first cell names a module file that does not exist, fails too, so a
+;;;; rename cannot leave the inventory behind.
 
 (define here (path-only (path->complete-path (find-system-path 'run-file))))
 (define (in-tree p) (build-path here p))
@@ -60,8 +60,6 @@
 (define (file-refs e)
   (cond [(and (pair? e) (eq? (car e) 'file) (pair? (cdr e)) (string? (cadr e)))
          (list (cadr e))]
-        ;; a PLaneT package names a file that is not in the tree
-        [(and (pair? e) (eq? (car e) 'planet)) '()]
         [(string? e) (if (regexp-match? #rx"[.](scm|rkt)$" e) (list e) '())]
         [(pair? e) (append (file-refs (car e)) (file-refs (cdr e)))]
         [else '()]))

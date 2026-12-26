@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=205 FAIL=0 と出れば成功 (CUDA なしなら 183、cblas.h もなければ 156、OpenMP がなければさらに 9 少ない)
+$ ./run-tests.sh                         # PASS=375 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 310)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -77,7 +77,7 @@ $ ./sample
 | `-I NAMES` | 指定した配列に対する「原点からの箱和」ループ入れ子を、面積和テーブル (summed-area table) への問い合わせに書き換える。NAMES は空白かコンマで区切り(`-I "v w"`、`-I v,w`)、各要素は `NAME` か `NAME:RANK`、あるいは `auto`。階数 (走査和なら 1、画像なら 2、以下同様) は入れ子自身から発見されるので、`:RANK` は「そうであるはず」という主張であり、食い違えば書き換えを拒否します |
 | `--cost OBJ` | 導出 driver が何を最適化するか: `speed`(既定)か `memory`。`memory` では確保セル数が先に判定し、時間コストは同点の決着にだけ使われます。表 1 本とループを交換する候補は時計には得でも損と判定され、見送られます |
 | `--blas` | 縮約(`contract`、numpy の einsum: 導出が外へ出す Gram・メモ・復元と、手書きカーネルが `matmul` で書く積)を CBLAS 呼び出し — それぞれ `dgemm`・`dgemv`・`dsyrk` 1 回、転置フラグは和を取る添字が各オペランドのどこにあるかから読む、スラブのバッチは `dgemm` のループ(`--cublas` では `cublasDgemmStridedBatched` 1 回)— として、binding `bindings/cblas-binding.scm` 経由で出す。利用者自身の C++ と同じ custom-binding 機構なので、3 つの演算は他と同じく宣言・モデル化・検査される。生成ヘッダは `scm2cpp-blas.hpp` を include し、`-lopenblas`(または手元の CBLAS)でリンクする。指定しなければ積は従来どおりループ入れ子で、頼まない限りプログラムは BLAS に依存しない。式のオペランドは先に実体化され、和を取る添字がオペランドの途中にある縮約は展開のまま |
-| `--cuda` | 依存解析で並列にできると分かったループ(各反復が自分の要素だけを書き、持ち越すスカラーは和だけ)のうち、本体がスカラーと配列要素だけを計算するものを CUDA カーネルとして出す(1 反復 1 スレッド、和は atomic add)。反復回数が `SCM2CPP_CUDA_MIN`(既定 4096)以上で起動し、それ未満はホストのループ。積はデバイス上の配列に対する cuBLAS(`bindings/cuda-binding.scm`)。配列は文をまたいでデバイスに置き、デバイスの文は足りないものだけ送り、ホストの文は足りないものだけ戻してから書いたものを記録する(`scm2cpp-cuda.hpp`)。反復のホスト側が小さな配列しか触らなければ、大きな配列は動かない。`nvcc -x cu` でコンパイルし `-lcublas` をリンク。`-M` のラッパは各 view の長さを受け取り、戻る前に呼び出し側の配列を戻す |
+| `--cuda` | 依存解析で並列にできると分かったループ(各反復が自分の要素だけを書き、持ち越すスカラーは和だけ)のうち、本体がスカラーと配列要素だけを計算するものを CUDA カーネルとして出す(1 反復 1 スレッド、和は atomic add)。反復回数が `SCM2CPP_CUDA_MIN`(既定 4096)以上で起動し、それ未満はホストのループ。積はデバイス上の配列に対する cuBLAS(`bindings/cuda-binding.scm`)。配列は文をまたいでデバイスに置き、デバイスの文は足りないものだけ送り、ホストの文は足りないものだけ戻してから書いたものを記録する(`scm2cpp-cuda.hpp`)。反復のホスト側が小さな配列しか触らなければ、大きな配列は動かない。デバイスの文がどこにあっても(式の途中で呼ばれる関数、クロージャや promise の中、大域変数の値の計算)同じように扱う(Scheme が共有する行は、ここでは警告を出して写しになる)。`nvcc -x cu` でコンパイルし `-lcublas` をリンク。`-M` のラッパは各 view の長さを受け取り、戻る前に呼び出し側の配列と大域の配列を戻す |
 | `--cublas` | 同じ積を `bindings/cublas-binding.scm` 経由で cuBLAS 呼び出しに出す。関数が読むだけの行列は `with-arrays` スコープの先頭で一度アップロードされ(`dmat-upload`)、書く行列は呼び出しごとにコピー、各演算はデバイスで走って結果を戻します。ヘッダは `scm2cpp-cublas.hpp` を include。CUDA の include パスを付けて `-lcublas -lcudart` をリンク(ホストコンパイラで足ります。カーネルは何もありません)。積が支配的なときだけ得 — コピーが代金です |
 | `--derive` | 関数が宣言した配列の形(本体先頭の `with-arrays`: 階数 2 は行列、階数 1 はベクトル)から座標降下の covariance 形を導出する。残差の掃引を配列代数へ持ち上げ、作業ベクトルの更新(減らす側でも増やす側でも)を差分化して、外へ出した Gram 行列で保守するメモに置き換え、呼び出し元が残差を読むなら最後に復元します(生存解析が決める)。導出後の本体は `(if (< p n) ..)` の下で走り(p と n は作業ベクトルを行または列で更新する行列の宣言の形から読む)、else 側は書かれたままの掃引: scikit-learn の `precompute='auto'` の規則です。作業領域はベクタでも、行や列ごとに更新する行列でも、fiber ごとに更新するテンソルでも構いません(テンソルの積は他の軸を平坦化した行列の上に書かれます)。設計行列の向きはどちらでも構いません: p 行 n 列(`x[j*n+i]`、掃引は行を歩く)でも n 行 p 列(`x[i*p+j]`、numpy の C 順、掃引は列 `(col x j)` を歩く)でも、積は転置が反対側に付いた形(`x' x`、`x' r`、`r -= x d`)で出て、同じ BLAS 呼び出しに下ります。その前に、ループが書かない配列の積 -- そのような X からループが集めた列の `(matmul (transpose xk) xk)`、`xk[i,c] = x[i, idx[c]]` -- を X'X として一度だけ作り、添字で引くようにします(ログに `invariant`、後述)。宣言のない関数には触れず、宣言のないプログラムはバイト単位で同じ翻訳になります。標準エラーの `derive: NAME: raise differencing` が発火を報告し、`-S` で導出後のプログラムを Scheme として保存できます |
 | `--binding FILE` | 宣言された演算を FILE に従いユーザ提供の C++ ヘッダへ対応づける。`examples/custom-template/` を参照 |
@@ -303,6 +303,20 @@ memo-propose: accepted -> faster.scm
 投げます。`dynamic-wind` は after をガードのデストラクタで実行するので、
 return でも例外でも実行されます。
 
+数は `std::int64_t` か `double` です。正確な分数は、整数どうしの `/` の結果と
+同じく double になります。`1/3` は C++ の整数の割り算ではなく `(1.0/3)` と
+書かれます。`quotient`、`remainder`、`modulo` などの整数演算は、double を
+それが表す整数として受け取ります。`(quotient 7.0 2)` は 3 で、返す値は整数
+です。`(vector ..)` リテラルに double が 1 つでもあれば要素はすべて double
+になり、リテラルで書いた行列ではどの行もそうなります
+(`probe/patterns-expr-2.scm`)。
+
+C++ は `main` を実行し、トップレベルの文もそこで動きます。プログラムは
+`main` を定義するだけでも、自分から `(main)` と呼んでも構いません。呼んだ
+場合、本体はその呼び出しの位置(ほかの文の間)に置かれます。C++ の大域変数は
+`main` の前に値が決まるので、値が前の文に左右されうる定義では、それより前の
+文を値の計算の一部として実行します(`double y = y_value();`)。
+
 クロージャは値で捕まえるので、`lambda` が捕まえ、かつ `set!` で変える
 変数は、型推論の前の処理(代入変換)で箱に入れます。箱は
 `scm2cpp::box<T>` という 1 つのヒープ上のセルで、定義した側、クロージャ、
@@ -427,18 +441,22 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
   付けて出力する: `new` は `new_scm` になる。ヘッダが宣言する C ライブラリの
   関数名(`rand`、`time` など)と `omp.h` の名前空間(`omp`、`ompx`)も同じ扱いで、
   C++、`-M` のラッパ(`scm2cpp_omp_scm`)、Python のローダのどれでもこの名前になる。
+  `--cuda` では CUDA のヘッダの型(`half`、`dim3`、`int2` など)と同じ名前も同様。
 
 ## テスト
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=205 FAIL=0 と報告 (cuBLAS、cblas.h、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
-$ TIMEOUT=600 ./run-tests.sh /tmp/result.txt      # 制限時間を延ばし、ログ先を指定
+$ ./run-tests.sh                     # PASS=375 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
+$ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
+$ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
 ```
 
-スイートの 194 の検査は、`CASES=` に並ぶ 37 本のプログラム、`probe/` のプログラムを
-`--derive`、`--blas`、`--cublas`、`--cuda` で訳し直した回、`CASES=` のプログラムを関係的な推論で
-訳し直した回、そして単体テストです。
+スイートの検査は、`CASES=` に並ぶプログラムと `probe/patterns-*.scm` の小さなプログラム、
+同じプログラムを関係的な推論で訳し直した回、小さなプログラムを `-P omp` で訳し直した回、
+カーネルの probe をそれぞれの行に書いた回(素、`--derive`、`--blas`、`--cublas`、`--cuda`、
+`-P omp`)で訳したもの、Python から呼ぶ `-M` のラッパ、バインディング、そして単体テストです。
 各プログラムは翻訳され、コンパイルされ、実行され、そして
 **その出力が、同じプログラムを Racket で走らせた結果と比較されます**。
 4 段階すべてが成功しなければなりません。最初の 3 つは処理系がまだ動くことを

@@ -7,7 +7,7 @@
 (require (file "rewrite-raise.scm")
          (file "rewrite-driver.scm")
          (only-in (file "rewrite-derive.scm") derive-forms derive-log)
-         (only-in (file "rewrite-incremental.scm") walk-collect)
+         (only-in (file "sexp-walk.scm") walk-collect)
          (only-in (file "scm-include.rkt") read-source-forms))
 
 (define dims '((x (p nobs))))

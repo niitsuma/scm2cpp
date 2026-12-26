@@ -16,13 +16,18 @@
 //   the arrays it may write (dev_ok false).
 //
 // So an array the host never touches between device statements stays on
-// the device, and one only the host uses never goes there.  A fresh
+// the device, and one only the host uses never goes there.  Where a
+// device statement runs in the middle of a host one -- a function called
+// in an expression -- then(value, sync) hands its value on after sync()
+// has made the host copies good again.  A fresh
 // allocation calls fresh(v), which drops a mirror left at the same
-// address by an array that no longer exists.  end_call() -- at the
+// address by an array that no longer exists; argument(e) does so for an
+// array made in the argument list of a call.  end_call() -- at the
 // return of every extern "C" entry -- forgets what the host has not
 // seen and frees every mirror; the caller may change its arrays before
 // the next call, and nothing survives it.  (The wrapper first brings back
-// the caller's arrays with need_host; end_call itself copies nothing.)
+// the caller's arrays and the top-level ones with need_host; end_call
+// itself copies nothing.)
 //
 // Compile with nvcc; link with -lcublas.
 #ifndef SCM2CPP_CUDA_HPP
@@ -34,6 +39,7 @@
 #include <cstdlib>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 
 namespace scm2cpp {
 namespace cu {
@@ -76,23 +82,32 @@ inline std::unordered_map<const void*, mirror>& registry() {
   return r;
 }
 
-// Containers are anything with data() and size(); a scalar takes the
-// no-op overloads, so the translator may pass every variable a statement
-// mentions without knowing which are arrays.
+// The arrays that have a mirror are those of numbers.  An array, list or
+// hash table of arrays has none of its own: what the host needs of it, it
+// needs of every array in it (one handed to a function is a device array
+// there).  Anything else a statement mentions is passed over.
 template <class V, class = void>
 struct is_array : std::false_type {};
 template <class V>
-struct is_array<V, std::void_t<decltype(std::declval<V&>().data()),
-                               decltype(std::declval<V&>().size())>> : std::true_type {};
-
-// An array of arrays has no buffer of its own to mirror: its rows have
-// the mirrors (a row handed to a function is a device array there), so
-// what the host needs of it, it needs of every row.
+struct is_array<V, std::void_t<decltype(std::declval<V&>().size()),
+                               typename std::enable_if<std::is_arithmetic<typename std::decay<
+                                   decltype(*std::declval<V&>().data())>::type>::value>::type>>
+    : std::true_type {};
 template <class V, class = void>
-struct has_rows : std::false_type {};
+struct is_range : std::false_type {};
 template <class V>
-struct has_rows<V, std::void_t<decltype(std::declval<V&>()[0].data()),
-                               decltype(std::declval<V&>()[0].size())>> : is_array<V> {};
+struct is_range<V, std::void_t<decltype(std::declval<V&>().begin()),
+                               decltype(std::declval<V&>().end())>> : std::true_type {};
+
+template <class V, class F>
+inline void each_array(V& v, F f) {
+  if constexpr (is_array<V>::value) f(v);
+  else if constexpr (is_range<V>::value) for (auto& x : v) each_array(x, f);
+}
+template <class K, class T, class F>  // an entry of a hash table
+inline void each_array(std::pair<K, T>& entry, F f) { each_array(entry.second, f); }
+template <class K, class T, class F>
+inline void each_array(const std::pair<K, T>& entry, F f) { each_array(entry.second, f); }
 
 template <class V>
 inline mirror& entry(V& v) {
@@ -131,49 +146,48 @@ inline void wrote_dev(V& v) {
 }
 
 template <class V>
-inline typename std::enable_if<is_array<V>::value && !has_rows<V>::value>::type need_host(V& v) {
-  auto& r = registry();
-  auto it = r.find((const void*)v.data());
-  if (it == r.end() || it->second.host_ok) return;
-  if (debug()) std::fprintf(stderr, "cu: download %p %zu bytes (span %zu)\n", (const void*)v.data(), it->second.bytes, v.size() * sizeof(*v.data()));
-  check(cudaMemcpy((void*)v.data(), it->second.d, it->second.bytes, cudaMemcpyDeviceToHost),
-        "download");
-  it->second.host_ok = true;
-}
-template <class V>
-inline typename std::enable_if<!is_array<V>::value>::type need_host(const V&) {}
-template <class V>
-inline typename std::enable_if<has_rows<V>::value>::type need_host(V& v) {
-  for (size_t i = 0; i < v.size(); i++) need_host(v[i]);
+inline void need_host(V& v) {
+  each_array(v, [](auto& a) {
+    auto it = registry().find((const void*)a.data());
+    if (it == registry().end() || it->second.host_ok) return;
+    if (debug()) std::fprintf(stderr, "cu: download %p %zu bytes (span %zu)\n", (const void*)a.data(), it->second.bytes, a.size() * sizeof(*a.data()));
+    check(cudaMemcpy((void*)a.data(), it->second.d, it->second.bytes, cudaMemcpyDeviceToHost),
+          "download");
+    it->second.host_ok = true;
+  });
 }
 
 template <class V>
-inline typename std::enable_if<is_array<V>::value && !has_rows<V>::value>::type wrote_host(V& v) {
-  auto& r = registry();
-  auto it = r.find((const void*)v.data());
-  if (it == r.end()) return;
-  it->second.dev_ok = false;
-  it->second.host_ok = true;
-}
-template <class V>
-inline typename std::enable_if<!is_array<V>::value>::type wrote_host(const V&) {}
-template <class V>
-inline typename std::enable_if<has_rows<V>::value>::type wrote_host(V& v) {
-  for (size_t i = 0; i < v.size(); i++) wrote_host(v[i]);
+inline void wrote_host(V& v) {
+  each_array(v, [](auto& a) {
+    auto it = registry().find((const void*)a.data());
+    if (it == registry().end()) return;
+    it->second.dev_ok = false;
+    it->second.host_ok = true;
+  });
 }
 
 template <class V>
-inline typename std::enable_if<!has_rows<V>::value>::type fresh(V& v) {
-  auto& r = registry();
-  auto it = r.find((const void*)v.data());
-  if (it == r.end()) return;
-  cudaFree(it->second.d);
-  r.erase(it);
+inline void fresh(V& v) {
+  each_array(v, [](auto& a) {
+    auto it = registry().find((const void*)a.data());
+    if (it == registry().end()) return;
+    cudaFree(it->second.d);
+    registry().erase(it);
+  });
 }
-template <class V>
-inline typename std::enable_if<has_rows<V>::value>::type fresh(V& v) {
-  for (size_t i = 0; i < v.size(); i++) fresh(v[i]);
+
+// An argument, handed on as it came: an array made in the argument list
+// (it lives to the end of the call's expression) is a fresh one.
+template <class T>
+inline T&& argument(T&& t) {
+  if constexpr (!std::is_lvalue_reference<T>::value) fresh(t);
+  return static_cast<T&&>(t);
 }
+// The value of a device function, handed on once sync() has brought back
+// the arrays the rest of the expression uses.
+template <class T, class F>
+inline T then(T x, F sync) { sync(); return x; }
 
 // Every mirror goes, nothing copied back: the end of one extern "C" call,
 // after the wrapper has called need_host on the caller's own arrays (the

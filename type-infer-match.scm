@@ -4,6 +4,7 @@
 
 
  quick-derive-return-type
+ settled-type
  derive-type
  infer-type-from-org-expr
 
@@ -53,7 +54,6 @@
 ;(require "./cl2scm/bsort.scm")
 
 
-(require "schlep-name.scm")
 (require "alpha-conv.scm")
 (require "type-symbols.scm")
 
@@ -143,16 +143,25 @@
      [`(hash-ref ,(? symbol? H) ,_ . ,_)
       (match (assoc H env)
         [`(,_ hash ,_ ,V) V]
-        [_ (let*-values ([(type1 ret1 unk1) (derive-type expr env)]) ret1)])]
+        [_ (part-type expr env)])]
      [`(hash-has-key? ,_ ,_) Bool]
      [`(hash-count ,_) Int]
      [`(memo-call ,_ ,E . ,_) (quick-derive-return-type E env)]
 
-     [_  
-      (let*-values ([(type1 ret1 unk1) (derive-type expr env)])
-	ret1
-	)]
-))
+     [_ (part-type expr env)]))
+
+;; The type of a part of the program whose names have the types ENV
+;; says, by Hindley-Milner; #f when something in it stays open.
+(define (settled-type expr env)
+  (define (has? t x) (if (pair? t) (or (has? (car t) x) (has? (cdr t) x)) (eq? t x)))
+  (define-values (types t open) (derive-type-hm expr env))
+  (and (not (ormap (lambda (u) (has? t u)) open)) t))
+
+;; What the text alone does not say, or the older deriver's answer below
+;; where that leaves the type open.
+(define (part-type expr env)
+  (or (settled-type `(let () ,expr) env)
+      (let-values ([(types t open) (derive-type expr env)]) t)))
 
 
 	     
@@ -195,7 +204,6 @@
   (define (add-return-type t)
     (lstack-push! t function-return-type-list)
     ;(set! function-return-type-list (cons t function-return-type-list))
-    ;(display (list 'add-return-type t function-return-type-list))(newline)
     )
 
 
@@ -291,7 +299,6 @@
 	  )))
 
   (define (var-set-E v E)
-    ;(display (list 'var-set-E v E))(newline)
     (let* ([tv (vart v)][tE (inf-as-ref E (vart v))])
       (add-rel-constraints ( =or tv tE)) 
       ;(add-rel-constraints ( == tv tE)) 
@@ -333,14 +340,11 @@
   	    (set! VectorLength ''length)
 	    (set! VectorMap ''map)
 	    )
-      ;(display (list 'inf-vec-like0 Vector MakeVector t-ref expr ))(newline)
   ; (define-macro (inf-vec-like cont expr t-ref Vector MakeVector VectorRef VectorSet VectorLength)
    `(let ([t-return (t-ref-var t-ref)])
-      ;(display (list 'inf-vec-like ,Vector ,MakeVector ,t-ref ,expr ))(newline)
      (match 
      ,expr
      [`(,,Vector ,E ...)
-      ;(display (list 'inf-vev-vec E ))(newline)	
       (let* ((es (map inf E))
 	     ;(r	(if (list-all-equal? es)
 		;    `(,,MakeVector ,(length es) ,(car es))
@@ -366,13 +370,11 @@
 	 ;;    t-return
 	 ;;    )
 	)
-	;(display (list 'inf-vev-vec r ))(newline)	
 	;(typeup-ref r t-ref)
 	;(unless (equal? t-ref NoType) (typeup r t-ref))
 	;r
 	]
      [`(,,VectorLength ,X) ;;;;????/ not work list length???
-      ;(display (list 'inf-vec-len X ,VectorLength ))(newline)
       (let ([x (inf X)])
       (add-rel-constraints
        ;; (membero (inf X) (list
@@ -385,11 +387,9 @@
        ))
       Int]
      [`(,,MakeVector ,N ,V)
-      ;(display (list 'inf-make-vec-non-num-n N V ))(newline)
       (typeup `(,,MakeVector ,(index-t-expr N) ,(inf V)) t-return)
       ]
      [`(,,VectorSet ,X ,N ,V)
-      ;(display (list 'inf-vec-set X N V))(newline)
       (inf-as-ref `(,,VectorRef ,X ,N) (inf V))
       ;; (let* (
       ;; 	     (n (index-t-expr N))
@@ -414,7 +414,6 @@
       ;; 	       ))))	)
 	Void]
      [`(,,VectorRef ,X ,N)
-      ;(display (list 'inf-vec-ref X N ))(newline)
       (let* (
 	     (n (index-t-expr N))
 	     (x (inf X))
@@ -447,7 +446,6 @@
       ]
      ;; [`(vector-map ,F ,X ...) ]
      [ _ 
-       ;(display (list 'inf-vec-lasr ,expr ))(newline)
        (,cont ,expr ,t-ref)]
      )
      )
@@ -455,7 +453,6 @@
   ) 
 
   (define (inf-base cont expr t-ref)
-    ;(display (list 'inf-base expr)) (newline)
   (let ([t-return (t-ref-var t-ref)])
    (match
      expr
@@ -501,7 +498,6 @@
      [`(define (,(? symbol? F) ,params ...) ,E ... ) 
       ;(for-each vart params) 
       (let ((r (inf `(begin . ,E))))
-	;;;;(display (list 'inf-define F params r env))(newline)
 	(add-return-type r)
 	(typeup (vart F) `(lambda ,(map vart params) ,r))
 	)
@@ -536,7 +532,6 @@
 	     ;[tr (vart r)]
 	     [targs
 	      (map (lambda (x) (let ([tx (inf x)])
-				 ;(display tx)(newline)
 				 ;(add-rel-constraints (conde [succeed][(membero tx number-type-order-list)]))
 				 ;(add-rel-constraints (conde [(varo tx)][(membero tx number-type-order-list)]))
 				 ;(add-rel-constraints (conde [succeed][(=or tx Int)]));;bug of =or
@@ -550,7 +545,6 @@
 				 tx))
 				 E)]
 	    )
-	;(display (list 'inf-op-num-num-num E targs ))(newline)
 
 	;(most-general-number-type arg-types)
 	;(most-general-type arg-types env-rel)
@@ -591,7 +585,6 @@
 
      [`(begin ,E) (inf-as-ref E t-ref)]
      [`(begin ,E0 ,E ...)
-      ;(display `(begin . ,E)) (newline) #()
       (inf E0)
       (inf-as-ref `(begin . ,E) t-ref)
       ]
@@ -608,7 +601,6 @@
      ;; 	   ))]
 
      [`(let ,(? symbol? v) ,bindings ,E ... )  ;;named let
-      ;(display (list 'named-let-inf v bindings E))(newline)      
       (for-each (lambda (e) (var-set-E (car e) (cadr e))) bindings)
       (let* (
 	     (r  (inf-as-ref `(begin . ,E) t-ref))
@@ -626,7 +618,6 @@
 	  (cadr e)
 	  [`(lambda ,Params ,E0 ... )
 	   ;(inf `(define (,(car e) ,@(Params)) . ,E0))
-	   ;(display `(define ,(cons (car e) Params) . ,E0))(newline)
 	   (inf `(define ,(cons (car e) Params) . ,E0))
 	   ]
 	  [_  (var-set-E (car e) (cadr e))])) 
@@ -636,10 +627,8 @@
      [`(letrec ,E ... ) (inf-as-ref `(let . ,E) t-ref)]
      [`(letrec* ,E ... ) (inf-as-ref `(let . ,E) t-ref)]
      [`(do  ,bindings ,pred ,E ... )
-      ;(display (list 'do-inf bindings pred E))(newline)
       (for-each (lambda (e) (var-set-E (car e) (cadr e)) (var-set-E (car e) (caddr e)) ) bindings)
       (inf (car pred))
-      ;(display (list 'do-pred pred))(newline)
       (let ((r1 Void))
         (when ( >  (length pred) 1)
           (set! r1 (inf-as-ref (cadr pred) t-ref))) 
@@ -753,7 +742,6 @@
       ]
 
      [`(if ,E1 ,E2 ,E3)	
-      ;(display (list 'if-inf E1 E2 E3))(newline)
       ;(add-rel-constraints (conde [succeed][(=or (inf E1) Optional)]))
       ;(add-rel-constraints (conde [succeed][(== (inf E1) Optional)]))
       ;(inf-as-ref E1 Bool)
@@ -802,9 +790,6 @@
 		))
 	  rel-constraints0
 	      ))
-	;(display t-ref)(newline)
-	;(display rr)(newline)
-	;(display rl)(newline)
 	;;(typeup-ref r1 rr)
 	;;(typeup-ref r2 rr) 
 	;;(display (list 'type-if r1 r2  t-ref))(newline)
@@ -817,7 +802,6 @@
       ]
      
      [`(cond (,p1  ,e1 ...) (else ,er ... ))
-      ;(display (list 'cond-else-inf p1 e1 er))(newline)
 	(match 
 	 e1
 	 [`(=> ,ea)
@@ -828,7 +812,6 @@
 	   `(if ,p1 (begin . ,e1) (begin . ,er) ) t-ref)]  )      
       ]
      [`(cond (,p1  ,e1 ...) )
-      ;(display (list 'cond1-inf p1 e1))(newline)
 	(match 
 	 e1
 	 [`(=> ,ea)
@@ -840,7 +823,6 @@
       ]
 
      [`(cond (,P  ,E ...) ... )      
-      ;(display (list 'cond-inf (map cons P E)))(newline)
       (let ([p1 (car P)][e1 (car E)][pr (cdr P)][er (cdr E)])
       ;(lambda (p e0 pr er t-ref)
 	(match 
@@ -904,7 +886,6 @@
       ]
      )))
   (define (inf-last expr t-ref)
-    ;(display (list 'inf-last t-ref expr)) (newline)
     (let ([t-return (t-ref-var t-ref)])
     (match 
      expr
@@ -933,11 +914,9 @@
 
      [`(,E0 . ,Es)
       (let* ((et (expand-t (inf E0))))
-	;(display (list 'fnc-call-inf-ref E0 Es et)) (newline)      
 	(match 
 	 et
 	 [`(lambda ,P ,R )
-	  ;(display (list 'fnc-call1-inf-ref1 E0 Es P R)) (newline)      
 	  (last `(lambda 
 		     ,(map (lambda (p pr) 
 			     (typeup p (inf pr))
@@ -949,7 +928,6 @@
                   ;(r2 (inf E0))
                   ;(r3 (var E0)) 
                   )
-             ;(display (list 'fnc-call-inf-ref2 E0 r r1 r2 r3)) (newline)      
               ;(last r3)
 	     r
 	      ) ]))
@@ -1000,7 +978,6 @@
 	  v)]
        [_ (cont expr t-ref)])))
   (define (inf-as-ref expr1 [t-ref NoType] )
-     ;(display (list 'inf-as-ref t-ref expr1 env))(newline)
     (inf-base
      (lambda (expr t-ref) 
        (inf-vec-like 
@@ -1020,13 +997,7 @@
      expr1 t-ref))	 
   (define (inf expr1) (inf-as-ref expr1 NoType))
     
-  (display 'derive-type)(newline)
 
-  (display expr-input)(newline)
-
-  ;(display (list function-return-type-list (cons FunctionReturns function-return-type-list)))(newline) 
-
-  ;(display (list env-ck1 env-ck2 env-union env-union-rel-var env-union-rel env-rel))(newline) 
   
   (let* ([r (inf-as-ref 
 	     ;expr
@@ -1061,9 +1032,6 @@
     ;;  ret-env-type-rel-result
     ;;  )
 
-    ;(display 'derive-type)(newline)
-    ;(display ret-env-type-rel-result)(newline)
-    (display (length ret-env-type-rel-result))(newline)
 
     ;ret-env-type-rel-result
     (let*-values
@@ -1137,9 +1105,7 @@
       (set! number-typed-list
 	  (map car (filter
 	   (lambda (kv)
-	     ;(display kv)(newline)
 	     (let ([k (car kv)][v (cdr kv)])
-	       ;(display (list k v))(newline)
 	       (if (list? v)
 		   (if
 		    (equal? 
@@ -1228,8 +1194,6 @@
   ;;    `((int . ,Int) (float . ,Float) (double . ,Double) )
   ;;    (alpha-free->type-env env-alpha-inv env-free-inv)))
 
-  ;(display (list 'env-init-type env-init-type)) (newline)
-  ;(display (cl:sublis  `((int . ,Int)) env-init-type) )(newline)
   (define env-type
     (cl:sublis
      `((int . ,Int) (float . ,Float) (double . ,Double) )
@@ -1237,12 +1201,6 @@
       (alpha-free-exp->init-type-full-env  env-alpha-inv env-free-inv expr-alpha))))
   ;display (list 'env-type env-type expr-alpha)) (newline)
 
-  ;(display (list expr-alpha env-type  unknown-typed-list)) (newline)
-  ;(display (list expr-alpha env-type  unknown-type-list)) (newline)
-  ;; (display env-alpha-inv)
-  ;; (display env-free-inv)
-  ;; (display env-init-type )
-  ;; (display env-type) (newline) 
   (let-values ([(dpends-ret 
 		 depends mutables refereds 
 		 funcalls lambdas 
@@ -1302,7 +1260,6 @@
 	;; 			 )]
 	;; 	   )
 	;; ;(display (list 'env-diff (lset-difference equal? env1 env) (lset-difference equal? env env1)))(newline)
-	;; 	  (display (list 'env-diff1 (lset-difference equal? env2 env) ))(newline)
 	;; 	  (display (list 'env-diff2 (lset-difference equal? env env2) ))(newline)
 	;; 	  (if ( >  (length (flatten env1))
 	;; 		   (length (flatten env)))

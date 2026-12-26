@@ -6,7 +6,8 @@
 ;;;; actually contain the hoisted Gram kernel -- otherwise "derived" was
 ;;;; an identity.
 
-(require (file "rewrite-incremental.scm"))
+(require (file "rewrite-incremental.scm")
+         (only-in (file "sexp-walk.scm") walk-collect))
 
 ;; the sweep of naive-kernel-arrays / the fold doorway, verbatim algebra
 (define sweep

@@ -67,7 +67,8 @@
 ;;;; keeps most of each axis.  No guard is derived for that, and the
 ;;;; memo grows with the distinct keys of the loop (no eviction).
 
-(require (only-in (file "rewrite-incremental.scm") walk-collect written-vars))
+(require (only-in (file "rewrite-incremental.scm") written-vars)
+         (only-in (file "sexp-walk.scm") walk-collect))
 
 (provide hoist-invariant-products memo-invariant-calls program-context)
 
@@ -172,9 +173,9 @@
       [_ (void)]))
   (reverse out))
 
-(define (subst e from to)
+(define (rename-symbol e from to)
   (cond [(eq? e from) to]
-        [(pair? e) (map (lambda (x) (subst x from to)) e)]
+        [(pair? e) (map (lambda (x) (rename-symbol x from to)) e)]
         [else e]))
 
 (define (occurrences v e) (length (walk-collect (lambda (x) (eq? x v)) e)))
@@ -402,7 +403,7 @@
           (define mapped
             (for/list ([y ys] [gv gs])
               (match (car (carriers y))
-                [(list 'gather e v _) (subst e v gv)]
+                [(list 'gather e v _) (rename-symbol e v gv)]
                 [_ gv])))
           (define inner `(vector-set! ,g ,(build-index gs gd) (vector-ref ,t ,(build-index mapped tdims))))
           `(begin

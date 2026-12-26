@@ -22,10 +22,18 @@ only (`probe/patterns-*.scm` and the loop and form probes, `-P omp`
 included). `git config core.hooksPath tools/hooks` makes it a pre-commit
 hook; it does not replace the full suite.  `--part 1` and `--part 2` are
 the two halves CI runs side by side; every check is in exactly one.
+`--only REGEX` runs the checks whose names match (`--only derive-lasso`:
+that probe in all its rounds) and `-j N` sets how many run at a time (one
+per processor by default, at most six).  Every check writes under
+`$SCM2CPP_WORK` (`/tmp/scm2cpp-t`), its files named after it; two suites
+at once need two such directories and two result files.  The script runs
+`raco make` first; by hand in a fresh copy of the tree do the same
+(`raco make scm2cpp-file.scm`), or every translation compiles the
+translator in memory, 16 seconds instead of under 2.
 
-Translate and run one program (this is also how to run a single test case
-from the suite -- the suite is just this loop over the files listed in
-`CASES=` inside `run-tests.sh`):
+Translate and run one program (what the suite does with each file of
+`CASES=` in `run-tests.sh`, and then compares the output with Racket's by
+`test-oracle.rkt`):
 
 ```console
 $ racket scm2cpp-file.scm -t scm2c.typ prog.scm      # writes prog.hpp + prog.cpp
@@ -364,7 +372,8 @@ Comments and identifiers
 in committed code are ASCII; `CHANGES.ja.md` is the one exception (it is
 the Japanese changelog, and substantive changes get a numbered section
 there). New subset features get a case under `probe/` and a line in
-`run-tests.sh`'s `CASES=`. `scm2cpp-match.scm` carries `module+ test`
+`run-tests.sh`'s `CASES=`; a kernel gets a `kernel` line there, which
+names its rounds. `scm2cpp-match.scm` carries `module+ test`
 submodules (`raco test scm2cpp-match.scm`, the suite's `match-unit`)
 for the examples whose output is fixed; an example whose C++ carries
 a numbered template type (`Unknown_typeNNNType`, a counter) stays a
@@ -400,7 +409,10 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    own `define-macro`s are expanded first.
 2. **What C++ would read differently** (`same-in-cxx`, `rewrite-cxx.scm`)
    -- source-to-source passes on the expanded program, each leaving it
-   alone unless it has the form in question: constant arithmetic beyond
+   alone unless it has the form in question: an exact fraction (a
+   division of ints in C++), a second name for a top-level vector, a
+   definition that stands after a statement of the top level (C++ gives
+   the globals their values before `main` runs), constant arithmetic beyond
    32 bits, a function that hands back its own argument or a top-level
    vector (a copy in C++: the call is rewritten to name the vector, and
    where that cannot be done and the result is written through, the
@@ -412,7 +424,8 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    the symbol, never by `(function . name)`, and make new names with
    `gensym` or `scope-respell`.
 2b. **Pre-pass** (`rewrite-named-let` in `rewrite-forms.scm`, with
-   `operator-values`, `lift-letrecs`, `assign-convert` and
+   `operator-values`, `lift-letrecs`, `index-repointed-rows`,
+   `assign-convert` and
    `one-function-per-vector-shape`, which copies a function called with
    vectors of several element types, one copy per type; the copies are
    written as one C++ template at the very end, on the finished text,
@@ -547,26 +560,38 @@ call (`gram-ridge-solve`); the
    `Unknown_typeNNNType` and become template parameters.
 5. **Emission** (`scm2cpp-match-port` in `scm2cpp-match.scm`, one large
    scope) -- per top-level form.  Under `--cuda` (SCM2CPP_PARALLEL=cuda)
-   a loop that `loop-independent?` accepts and whose body is scalars
+   a loop that `loop-independent?` (`loop-dependence.scm`) accepts and whose body is scalars
    and array elements (`cuda-kernel-ok?`) becomes a `__global__`
    kernel defined before its function (`cuda-kernel-code`, launched
    above `cu::min_trip()`, the host loop below), and in every function
    that reaches a device statement (`cuda-active-fns`) each other
    statement is bracketed by `cu::need_host` / `cu::wrote_host`
-   (`cuda-wrap`); the runtime is `scm2cpp-cuda.hpp`, a registry of
+   (`cuda-wrap`; of a statement with device statements inside, what it
+   evaluates itself, `cuda-head`; after a device call in the middle of
+   an expression, `cuda-then`; at the end of a loop's body,
+   `cuda-loop-end`; around a top-level variable, `cuda-definition`);
+   the runtime is `scm2cpp-cuda.hpp`, a registry of
    device mirrors keyed by data pointer (spans carry their length for
-   it).  `SCM2CPP_CUDA_DEBUG=1` synchronises and reports every launch
-   and transfer. Functions go through `cdeffun`;
+   it), so **whatever makes an array must `cu::fresh` it**: a dead
+   array's mirror may be at the same address (`cuda-declared`, and
+   `cu::argument` for one made in an argument list).
+   `SCM2CPP_CUDA_DEBUG=1` synchronises and reports every launch
+   and transfer; `SCM2CPP_CUDA_MIN=1` puts every loop on the device,
+   which is how a program is tried against Racket. Functions go through `cdeffun`;
    expression-position lambdas and named lets become functor structs via
    `clambda`. `clambda` looks the loop's type up in the front-end's
    table rather than re-deriving it relationally (the relational
    deriver does not return on deeply nested bodies). Output is indented
    by `astyle` if present.
 
-Cross-cutting analyses inside `scm2cpp-match.scm`:
+Cross-cutting analyses.  What the text of the program answers without
+types is in `write-analysis.scm`, `loop-dependence.scm` and
+`shared-rows.scm` (each with a `module+ test`); what needs the types is
+inside `scm2cpp-match.scm`:
 
 - **Mutation summaries** (`compute-mutation-summaries!`,
-  `mutation-summary`, `stmt-writes?`): per function, which parameter
+  `mutation-summary`, `stmt-writes?`, in `write-analysis.scm`): per
+  function, which parameter
   indices it writes, as a fixpoint over calls. This drives everything
   const: container parameters a function never writes are emitted
   `const T&`; functor captures the body never writes are `const T&`
@@ -574,22 +599,35 @@ Cross-cutting analyses inside `scm2cpp-match.scm`:
   whose per-parameter constness is reconstructed from the summary --
   get this wrong and real functions stop converting to the
   `boost::function` type.
+- **The dependence test** (`loop-independent?`, in
+  `loop-dependence.scm`): the one answer behind `-P omp`, `gpu`, `acc` and
+  `--cuda` to whether a loop may run in parallel, and with which
+  reductions.  It must never accept what it does not understand; a new
+  shape gets a check in its `module+ test`, accepted and nearly so.
 - **Containers cross by reference** (`container-type?`): vectors, lists
   and binding-declared types pass by `&` so callee writes reach the
   caller. Streams and integral images are deliberately not in this set
   (temporaries must still bind).
-- **Rows bound by a let are the array's rows** (`row-alias-root`,
-  `clet-binding`): `(let ((row (vector-ref m i))) ..)` is `const T &` or
+- **Rows bound by a let are the array's rows** (`row-alias-root` in
+  `write-analysis.scm`, `clet-binding`): `(let ((row (vector-ref m i))) ..)` is `const T &` or
   `T &` to `m[i]`, and a write through the row counts as a write of `m`
   (mutation summaries, `stmt-writes?`, the parallel-loop test). A row
   re-pointed by `set!`, captured by a lambda, or whose array is
   re-pointed, handed whole to a call or has the row replaced in scope
   stays a copy, with a warning -- except that a row re-pointed only to
   rows of the same place, or captured, is first rewritten to its index
-  (`index-repointed-rows`, before `assign-convert`). Writing into rows
-  that `(make-vector n row)` shares in Scheme, without replacing any,
-  draws a warning (C++ has a copy per slot).
-- **Integral images** (`integ-*`): `-I` recognises box-sum-from-origin
+  (`index-repointed-rows` in `rewrite-forms.scm`, before
+  `assign-convert`).
+- **One row in two places** (`shared-kind`, `clet-binding`; the
+  questions that need no types are `shared-rows.scm`'s): rows that
+  Scheme shares -- `(make-vector n row)`, a named vector put into a slot
+  and used again, a row moved to a second slot -- and that are written
+  are declared as `scm2cpp::shared` handles when the array stays in its
+  function (`rows-local?`: indexed, measured, handed to functions of
+  the program, captured, handed back) and the arrays do not go to a
+  device (`shared-here?`); otherwise a warning says that C++ has a copy
+  per slot.
+- **Integral images** (`integral-image.scm`, `integ-*`): `-I` recognises box-sum-from-origin
   nests of any rank (the rank is discovered by peeling loops, not
   declared) and rewrites them to summed-area-table build+query.
   Recognition is strict shape-matching; anything else is silently left
@@ -638,7 +676,8 @@ array names.
   So is a C library function's name (`rand`) and a namespace of
   `omp.h` (`omp`, `ompx`: GCC 16 declares them, and `scm2cpp.hpp`
   includes `omp.h` under OpenMP), also in the `-M` wrapper and loader:
-  `omp.scm`'s `omp` is `omp_scm`, `lib.omp_scm` in the package.
+  `omp.scm`'s `omp` is `omp_scm`, `lib.omp_scm` in the package.  Under
+  `--cuda` so is a type of CUDA's headers (`half`, `dim3`, `int2`).
 - Column-major flat matrices indexed `j*n+i` suit kernels whose sweeps
   touch one column at a time (see `examples/kernel-only/`).
 - A definition several programs share is written once and taken by
@@ -649,7 +688,8 @@ array names.
   `probe/hash-memo.scm`, through the `define-memo` macro of
   `probe/define-memo.scm`, taken by include). `probe/fib.scm` is fib
   both ways side by side; no rewrite finds either (the tabulation
-  rule went with the rule search). `even?` has no emission rule -- write
-  `(= (remainder n 2) 0)`; and `(let ((x (begin ..))) ..)` emits a
-  call to a nonexistent `begin`, so keep statements in statement
-  position.
+  rule went with the rule search).
+- A number is `std::int64_t` or `double`, an exact fraction a double
+  (`1/3` is `(1.0/3)`). `quotient`, `remainder`, `modulo`, `even?` and
+  the like take a double for the integer it holds (`cexp-int` in the
+  emitter casts an operand that is not known to be an integer).

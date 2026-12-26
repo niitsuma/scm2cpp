@@ -5,63 +5,34 @@
 (provide 
  listo
 
- cadro caddro
  eq-caro
  memo
- reverseo
-
- lasto
- last-pairo
 
  <=in-order-list
- 
- uniform-list-fn-o-n
- uniform-list-fn-o
- uniform-list-fno
- uniform-list-o-n
- uniform-list-o
- uniform-listo
 
-
- 
- mapo
- for-eacho
  reduceo
  foldlo
- 
- listo-ref
- listo-not-taged
 
  ;add-tailed-membero
- var-tailed-membero
 
  for-kanren
  for-conde-kanren
 
  reify-symbol?
- reify-symbol-n
 
  reify-lset-list-in-sexp
 
-
  list->correspond-rel
- list=>correspond-rel
 
  refine-rel-conditional-result
 
  ;type-env-match->type-env-rel-var
 
  scm?->rel
- debug-print-rel
- varo varnoto varo* varnoto*
- ==loose
+ varo varo*
  =<=force
- +==
  ;=/=regid
  ;==-instance
-
-
-
 )
 
 ;; (require "mk.scm")
@@ -75,7 +46,6 @@
 (require rkanren)
 
 (require "alist-util.scm")
-(require "cl-util.scm")
 (require "list-util.scm")
 
 ; 3.5
@@ -91,27 +61,6 @@
 (define (eq-caro l x) (caro l x))
 ;;(run* (q) (eq-caro '(1 2) q)) ;;=> '(1)
 
-
-
-(define (cadro p b)
-  (fresh (a c)
-    (== `(,a ,b . ,c) p)))
-;; (cadr '(1 2 3));=>2
-;; (cadr '(1 2 ))
-;; (run* (q) (cadro '(1 2) q)) ;;=> '(2)
-;; (run* (q) (cadro '(1 2 3) q)) ;;=> '(2)
-
-
-(define (caddro p c)
-  (fresh (a b d)
-    (== `(,a ,b ,c . ,d) p)))
-;; (caddr '(1 2 3));=>3
-;; (caddr '(1 2 3 4));=>3
-;; (run* (q) (caddro '(1 2 3 4 5) q)) ;;=> '(3)
-;; (run* (q) (caddro '(1 2 3) q)) ;;=> '(3)
-
-
-
 (define (memo x l out)
   (conde
    ((nullo l) fail)
@@ -119,53 +68,6 @@
    ((fresh (d)
      (cdro l d)
      (memo x d out)))))
-
-(define (reverseo-rec l0 l1 y)
-  (fresh (c d z)
-   (conde 
-    [(nullo l0) (== y l1)]     
-    [(conso c d l0)
-     (conso c l1 z)
-     (reverseo-rec d z y)])))
-
-;; (run* (q) (reverseo-rec '(1 2 3) '() q)) ;=> '((3 2 1))
-
-(define (reverseo l x)  (reverseo-rec l '() x))
-
-;;(run* (x)(reverseo x `(pasta e fagioli))) ;=> fail
-;;(run* (x)(reverseo `(pasta e fagioli) x)) ;=> '((fagioli e pasta))
-
-
-(define (lasto l x)
-  (fresh (c d)
-	 (conda
-	  ;[(nullo l) (==  x l)]
-	  [(conso c d l)
-	   (conda
-	    [(nullo d)(== x c )  ]
-	    [(lasto d x)])]
-	  [(== l x)])))
-  
-;; (run* (q) (lasto '(1 2 3) q)  ) => '(3)
-;; (run* (q) (lasto '(1 2 3 . 4 ) q)  ) => '(4)
-
-
-
-(define (last-pairo l x)
-  (fresh (c d)
-	 (conda
-	  [(conso c d l)
-	   (conda 
-	    [(pairo d)
-	     (last-pairo d x)]
-	    [ (== x l)])]
-	  [(== l x)])))
-
-;;(run* (q) (last-pairo '(1 2 3) q)  )  ;=> '((3))
-;; (run* (q) (last-pairo '(1 2 3 . 4 ) q)  ) ;=> '((3 . 4))
-;;(run* (q) (last-pairo '( (1 . 2) ( 3 . 4 ) ) q)  ) ;=> '(((3 . 4)))
-;;(run* (q) (last-pairo '( ( (1 . 2) ( 3 . 4 ) )) q)  )  ;=>  '((((1 . 2) (3 . 4))))
-
 
 ;; (define (last-pair-and-drop-reco l x y )
 ;;   (fresh (c d)
@@ -188,80 +90,6 @@
 ;(run* (q) (<=in-order-list 0 q '(1 2 3 4 5 6) ))
 ;(run* (q) (<=in-order-list 1 q '(1 2 3 4 5 6) ))
 
-
-(define (uniform-list-fn-o-n l fno o n)
-  (conde
-   ((nullo l) (== n 0))
-   ((fresh (c d m)
-     (conso c d l)
-     (fno c o)
-     (uniform-list-fn-o-n d fno o m)
-     (project (m) (== (add1 m) n)
-)))))
-
-
-(define (uniform-list-fn-o l fno o)
-  (conde
-   ((nullo l))
-   ((fresh (c d)
-     (conso c d l)
-     (fno c o)
-     (uniform-list-fn-o d fno o)))))
-
-(define (uniform-list-fno l fno)
-  (fresh (o)
-    (uniform-list-fn-o l fno o)))
-
-(define (uniform-list-o-n l o n)
-  (uniform-list-fn-o-n l == o n))
-(define (uniform-list-o l o)
-  (uniform-list-fn-o l == o))
-(define (uniform-listo l)
-  (uniform-list-fno l == ))
-
-
-;; (run* (q) (fresh (o n) (uniform-list-fn-o-n  '(a a a ) == o n)  (== q `(,o ,n)))) ;=> '((a 3))
-;; (run* (q) (fresh (o n) (uniform-list-o-n  '(a a a ) o n)  (== q `(,o ,n)))) ;=> '((a 3))
-
-;; (run* (q) (fresh (o n)
-;;  (uniform-list-fn-o-n '() caro o n) (== q `(,o ,n)))) ;;ok
-;; (run* (q) (fresh (o n )
-;;  (uniform-list-fn-o-n '((1 . 2)  (1 . 3)) caro o n) (== q `(,o ,n)))) ;o=1
-;; (run* (q) (fresh (o n)
-;;  (uniform-list-fn-o-n '((1 . 2)  (2 . 3)) caro o n) (== q `(,o ,n)))) ;fail
-;; (run* (q) (fresh (o)
-;;  (uniform-list-fn-o '() caro o) (== q o) )) ;;ok
-;; (run* (q) (fresh (o)
-;;  (uniform-list-fn-o '((1 . 2)  (1 . 3)) caro o) (== q o))) ;o=1
-;; (run* (q) (fresh (o)
-;;  (uniform-list-fn-o '((1 . 2)  (2 . 3)) caro o) (== q o))) ;fail
-;; (run* (q)(uniform-list-fno '((1 . 2)  (2 . 3)) caro));fail
-;; (run* (q)(uniform-list-fno '((1 . 2)  (1 . 3)) caro));#s
- ;; (run* (q) (fresh (o)
- ;;  (uniform-list-fn-o 
- ;;   '((1 . 2)  (1 . 2)) 
- ;;   (lambda (x y) (== x y))
- ;; o) (== q o))) 
-
-(define mapo
-  (lambda (fo ls q)
-    (conde
-      [(nullo ls ) (== q '())]
-      [(fresh (a d a^ d^)
-          (conso a  d ls)
-          (conso a^ d^ q)
-          (fo a a^)
-          (mapo fo d d^))])))
-
-;; (run* (q) (mapo caro '((a . 2)  (b . 3)) q))
-;; (run* (q) (mapo cdro '((a . 2)  (b . 3)) q))
-
-;; (run* (q) 
-;;       (mapo 
-;;        (lambda (x y) (fresh (z) (caro x z) (conso z 9 y)))  
-;;        '((a . 2)  (b . 3)) q)) ;=>'(((a . 9) (b . 9)))
-
-
 (define (foldlo fo e0 ls q)
     (conde
       [(nullo ls ) (== q e0)]
@@ -278,102 +106,6 @@
           (foldlo fo a d q)))
 
 ;; (run* (q) (reduceo conso '( () 1 2 3) q))
-
-
-
-(define for-eacho
-  (lambda (fo ls)
-    (conde
-      [(nullo ls )]
-      [(fresh (a d )
-          (conso a  d ls)
-          (fo a)
-          (for-eacho fo d))])))
-
-;(run* (q) (for-eacho (lambda (x) (scm?->rel number? x)) '(1 2 3)))
-;(run* (q) (for-eacho (lambda (x) (scm?->rel number? x)) '(1 2 a)))
-
-
-
-
-(define (listo-ref l n q)
-  (if (= n 0)
-      (caro l q)
-      (fresh (c d)
-	     (conso c d l)
-	     (listo-ref d (sub1 n) q))))
-
-;(run* (q) (listo-ref '(1 2 3 4) 3 q)) ;;=> '(4)
-
-
-
-(define (listo-not-taged l tag)
-  (fresh (x y)
-	 (== l `(,x . ,y))
-	 (=/= x tag)))
-
-
-
-	 
-
-
-(define (var-tailed-membero x l)
-  (fresh (c d)
-   (conso c d l)   
-   (conda
-    [(== x c)]
-    [(=/= x c)(var-tailed-membero x d)])))
-
-;; (run* (q)(var-tailed-membero 1 q ))
-;; (run* (q)(fresh (x)(var-tailed-membero x q ))) ;=>'((_.0 . _.1))
-;; (run* (q)(fresh (x y r)(var-tailed-membero x r ) (var-tailed-membero y r)(== q `(,x ,y ,r)  ))) ;=> '((_.0 _.0 (_.0 . _.1)))
-;; (run* (q)(fresh (x y r)(var-tailed-membero `(1 . ,x) r ) (var-tailed-membero `(2 . ,y) r)(== q `(,x ,y ,r)  )))
-;; ;=> '((_.0 _.1 ((1 . _.0) (2 . _.1) . _.2)))
-
-
-;; (define (add-tailed-membero x l)
-;;   (fresh (c d)
-;;    (conso c d l)
-;;    (conda
-;;     [(== c x)]
-;;     [
-;;      ;(=/= c x)
-;;      (conda
-;;       [
-;;        (varnoto d)
-;;        (add-tailed-membero x d)
-;;       ]
-;;       [(varo d)
-;;         (fresh (dc dd)
-;;            (conso dc dd d)
-;; 	   (== dc x))
-;;        ]
-;;       )      
-;;       ]
-;;     ;[(add-membero x d)]
-;;    )))
-
-;; (run* (q) 
-;;    (fresh (x y)
-;; 	  ;(== q `(, x . ,y ))	  
-;; 	  ;(== q `(3 1 . ,y ))
-;; 	  (add-taild-membero 1 q )
-;; 	  (add-tailedmembero 2 q )
-;; 	  ;(add-tailed-membero 2 q )
-;; ))
-;; ;=> '((1 2 . _.0))
-
-;; (run* (q) 
-;;    (fresh (x y)
-;; 	  ;(== q `(, x . ,y ))
-;; 	  (== q `(3 1 . ,y ))
-;; 	  (add-tailed-membero 1 q )
-;; 	  (add-tailed-membero 2 q )
-;; 	  ;(add-membero 2 q )
-;; ))
-;; ;=> '((3 1 2 . _.0))
-
-
 
 (define (for-kanren ps)
   (if 
@@ -469,96 +201,10 @@
 ;; ;;=> '(((z . 3) (y . a) (x . 1)))
 ;;(list->correspond-rel '(x . y) '(1 (a 3)))
 ;(list->correspond-rel '(x ) '(1 (a 3)))
-
-
-
-(define (list<->correspond-rel->envs l1 l2)
-  (let* ([env1 '()] [env2 '()]
-	 [ll1 (map-tree
-	       (lambda (x) 
-		 (let ([v (var x)])
-		   (set! env1 `( (,x . ,v)  . ,env1 ))
-		   v)) l1 ) ]
-	 [ll2 (map-tree
-	       (lambda (x) 
-		 (let ([v (var x)])
-		   (set! env2 `( (,x . ,v)  . ,env2 ))
-		   v)) l2 ) ]
-	 )
-    (run* (q) 
-	  (== ll1 ll2)
-	  ;(conda [(== ll1 l2)] [(== ll2 l1)])
-	  (== q (list env1 env2)))
-   ))
-
-;; (list<->correspond-rel->envs '(x (y z )) '(1 (a 3)))
-;; ;;=> '(((z . 3) (y . a) (x . 1)))
-;; (list<->correspond-rel->envs '(x . y) '(1 (a 3)))
-;; (list<->correspond-rel->envs '(x ) '(1 (a 3)))
-
-
-(define (list=>correspond-rel l1 l2)
-  (define (cons-reverse x) (cons (cdr x) (car x)))
-  (let ([envss (list<->correspond-rel->envs l1 l2)])
-    (if 
-     (null? envss)
-     envss
-     (let* (
-	    [envs (car envss)]
-	    [reifies (reify-lset-list-in-sexp envs)]
-	    [env1 (car envs)]
-	    [env2 (cadr envs)]
-	    [renv1 (map cons-reverse env1) ]
-	    [renv2 (map cons-reverse env2) ]
-	    [assings '()]
-	    )
-       ;(print envs)
-       (for-each
-	(lambda (r)
-	  (let (
-		[r1 (assoc r renv1)] 
-		[r2 (assoc r renv2)]
-		)
-	    (when 
-	     (and 
-	      (pair? r2) (not (pair? (cdr r2)))
-	      (pair? r1) (not (pair? (cdr r1)))
-	      )
-    	     (begin 
-    	       (set! assings `( (,r . ,(cdr r2)) .  ,assings ))
-    	       (set! renv2 (remove r2 renv2)))
-					;(when (and (pair? r1) (not (pair? (cdr r1))))
-					;   (set! assings `( (,r . ,(cdr r1)) .  ,assings ))
-					;  )
-    	     )))
-	reifies)
-       ;(print assings)
-       (set! renv1 (cl:sublis assings renv1))
-       ;(print renv1)
-       (set! renv2 (cl:sublis assings renv2))
-       ;(print renv2)
-       (append (map cons-reverse renv1) 
-	       (map cons-reverse renv2)
-	       ;renv2
-	       )
-       ))))
-
-;; (list=>correspond-rel '(x (y z )) '(1 (a 3)))
-;; (list=>correspond-rel '(x (y z )) '(1 3)) ;;=>'((z . _.0) (y . _.1) (x . 1) (3 _.1 _.0))
 ;; (list->correspond-rel '(x (y z )) '(1 3)) ;;fail
 ;; ;;=> '(((z . 3) (y . a) (x . 1)))
 ;; (list->correspond-rel '(x . y) '(1 (a 3)))
 ;; (list->correspond-rel '(x ) '(1 (a 3))) ;;fail '()
-
-	 
-;(define (list-correspond-vset l1 l2)
-  
-	 
-
-;; (list=>correspond-rel '(x (y z )) '(1 (a 3)))
-    
-
-
 
 (define (refine-rel-conditional-result l)
   (remove-duplicates
@@ -585,15 +231,7 @@
        (symbol->string x))
       false))
 
-(define (reify-symbol-n x)
-  (if (reify-symbol? x)
-      (string->number (cadr (regexp-split #rx"_." (symbol->string x)))) 
-      -1
-      ;false
-      ))
-
 ;(reify-symbol? '_.23)
-;(reify-symbol-n '_.23)
 ;#rx"aa?" 
 ;(regexp #rx"_.[0-9]+"  "_.123")
 ;(regexp-split #rx"_.[0-9]+"  "_.123a") 
@@ -605,13 +243,6 @@
 (define (reify-lset-list-in-sexp expr)
   (remove-duplicates (filter reify-symbol? (flatten expr))))
 
-
-(define (reify->var-sexp-env expr)
-  (let* ([vs (reify-lset-list-in-sexp expr)]
-	 [xvs (map (lambda (x) (cons x (var x))) vs)])
-    (values (cl:sublis xvs expr) xvs)))
-
-;(reify->var-sexp-env '(list x (list x y _.0 )))
 ;(reify-lset-list-in-sexp '(list x (list x y _.0 )))
 
     
@@ -684,11 +315,6 @@
 ;;       (conso x y q)
 ;;       ))
 
-
-
-(define (debug-print x) (display x)(newline) #t)
-(define (debug-print-rel  x) (scm?->rel debug-print x)) 
-
 (define (varo-c x)
  (lambdam@ (a : s c )
   (let ((x (walk x s)))
@@ -697,22 +323,10 @@
  (lambdam@ (a : s c )
   (let ((x (walk* x s)))
    (if (any/var? x) a #f))))
-(define (varnoto-c x)
- (lambdam@ (a : s c )
-  (let ((x (walk x s)))
-   (if (var? x) #f a))))    
-(define (varnoto*-c x)
- (lambdam@ (a : s c )
-  (let ((x (walk* x s)))
-   (if (any/var? x) #f a))))
 (define (varo x)
   (goal-construct (varo-c x)))
-(define (varnoto x)
-  (goal-construct (varnoto-c x)))
 (define (varo* x)
   (goal-construct (varo*-c x)))
-(define (varnoto* x)
-  (goal-construct (varnoto*-c x)))
 
 
 
@@ -724,56 +338,6 @@
 ;;     (varo q)
 ;;     (== q 3)  
 ;; )
-
-
-;; (run* (q)
-;;       (conde
-;;        ((== q 3))       
-;;        ;((varnoto q))
-;;        ((varo q))
-;;        )
-;;       ;)
-;;       (conde
-;;        ((== q 2))
-;;        ((varnoto q))
-;;       )
-;;       )
-
-
-
-
-(define ==loose (lambda (u v) (goal-construct (==loose-c u v))))
-
-(define ==loose-c
-  (lambda (u v)
-    (lambdam@ (a : s c)
-      (cond
-        ((unify `((,u . ,v)) s)
-         => (lambda (s^)
-              ((update-prefix s s^) a)))
-        (else 
-	 a ;;; always succeed
-	 )))))
-
-;; ;;; same without  goal-construct 
-;; (define (==loose u v) 
-;;   (lambdag@ (a)	   
-;;    (cond
-;;     ((
-;;       (lambdam@ (a : s c)
-;; 	(cond
-;;         ((unify `((,u . ,v)) s)
-;;          => (lambda (s^)
-;;               ((update-prefix s s^) a)))
-;;          (else a )))
-;; 	 a
-;; 	 )
-;; 	 => unitg)
-;;         (else (mzerog)))))
-
-;; (run* (q)       (==loose q 3)       (==loose q 5) ) ;=> 3
-;; (run* (q)       (== q 3)        (==loose q 5) ) ;=> 3
-;; (run* (q)       (==loose q 3)        (== q 5) ) ;=> '()
 
 
 ;(update-s `( ( ( ,(var 'x) . 1 )  ( ,(var 'y) . 2 ) ) . c))
@@ -842,12 +406,6 @@
 	    )
 	   ))) a)
 )))
-
-(define  +== =<=force)
-
-
-
-
 
 ;; (run* (q)
 ;;        (=<=force q 3)

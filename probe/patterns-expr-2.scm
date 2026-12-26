@@ -1,6 +1,26 @@
-;; Small programs, one form each: arithmetic, conditions, local functions and loops.
+;; Small programs, one form each: arithmetic, conditions, local functions and loops, exact fractions, vector literals, the top level.
 ;; Each prints its name and then its values; the names of its functions
 ;; carry the program's name in front.
+
+;; fractions
+;; an exact fraction is a double divided, quoted or not
+(define fractions-third 1/3)
+(define (fractions-simpson f a b) (* 1/6 (- b a) (+ (f a) (* 4 (f (* 1/2 (+ a b)))) (f b))))
+(define (fractions-thirds n) (make-vector n 1/3))
+(define (fractions-main)
+  (display (* 3.0 fractions-third)) (display " ") (display (fractions-simpson (lambda (x) (* x x)) 0.0 3.0)) (display " ")
+  (display (vector-ref (fractions-thirds 4) 2)) (display " ") (display (+ '1/4 0.25)) (display " ") (display (if (< 1/3 1/2) '5 6)) (newline)
+  0)
+
+;; int-ops-real
+;; n is a double where it meets one; what quotient and remainder take is an integer still
+(define (int-ops-real-half n) (* 1.0 n (quotient n 2)))
+(define (int-ops-real-digits x) (do ((k x (quotient k 10)) (s 0 (+ s (remainder k 10)))) ((= k 0) s)))
+(define (int-ops-real-main)
+  (display (int-ops-real-half 7)) (display " ") (display (quotient (floor 7.5) 2)) (display " ")
+  (display (modulo (floor -7.5) 3)) (display " ") (display (int-ops-real-digits (floor 1234.5))) (display " ")
+  (display (if (even? (round 3.7)) 1 2)) (newline)
+  0)
 
 ;; lambda-set
 (define (lambda-set-f n) (let ((c 0)) (let ((inc (lambda () (set! c (+ c 1))))) (do ((i 0 (+ i 1))) ((= i n)) (inc)) c)))
@@ -36,6 +56,27 @@
 (define (let-types-f x) (let ((a 1)) (let ((a 2.5)) (let ((a (> a 2.0))) (if a (* x 2) x)))))
 (define (let-types-main)
   (display (let-types-f 21)) (newline)
+  0)
+
+;; let-value
+;; what a let inside an expression comes to: a quotient of integers is a double, a vector has its place's elements
+(define (let-value-half a) (+ 1.5 (let ((b (+ a 1))) (/ b 8))))
+(define (let-value-scaled a) (* (let ((b 3)) (/ a b)) 2.0))
+(define (let-value-pick k) (+ 0.5 (let ((v (vector 1 2 3)) (w (vector 0.25 0.5 0.75))) (* (vector-ref v k) (vector-ref w k)))))
+(define (let-value-main)
+  (display (let-value-half 9)) (display " ") (display (let-value-scaled 12)) (display " ")
+  (display (let-value-pick 2)) (display " ") (display (* 2.0 (let ((x 4)) (- (/ x 8) 1)))) (newline)
+  0)
+
+;; let-local-fn
+;; a let inside an expression that calls a function defined in the function
+(define (let-local-fn-bump! v) (vector-set! v 0 (+ 1.0 (vector-ref v 0))) (vector-ref v 0))
+(define (let-local-fn-f n)
+  (define u (make-vector n 1.5))
+  (define (peek i) (* 0.5 (vector-ref u i)))
+  (+ (if (< (- (let-local-fn-bump! u) (peek 0)) 1.0) 100.0 200.0) (let ((x (peek 1)) (y (peek 2))) (set! x (+ x y)) (+ x (peek 0)))))
+(define (let-local-fn-main)
+  (display (let-local-fn-f 4)) (newline)
   0)
 
 ;; letrec1
@@ -173,6 +214,28 @@
   (display (str1-g "ab" "cd")) (newline)
   0)
 
+;; top-level
+;; statements of the top level between the definitions run in their order; w is v, and r a row of m
+(define top-level-x 1)
+(define top-level-v (make-vector 4 1))
+(define top-level-w top-level-v)
+(define top-level-m (vector (vector 1 2) (vector 3 4)))
+(define top-level-r (vector-ref top-level-m 1))
+(define top-level-first (vector-ref top-level-v 0))
+(define top-level-twice (lambda (x) (* 2 x)))
+(define (top-level-fill! a n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! a i (* i i))))
+(set! top-level-x 5)
+(top-level-fill! top-level-w 4)
+(vector-set! top-level-r 0 9)
+(define top-level-y (+ top-level-x 1))
+(define top-level-sum (do ((i 0 (+ i 1)) (s 0 (+ s (vector-ref top-level-v i)))) ((= i 4) s)))
+(define top-level-z (begin (set! top-level-x 7) (top-level-twice top-level-x)))
+(define (top-level-main)
+  (display top-level-y) (display " ") (display top-level-sum) (display " ") (display top-level-z) (display " ")
+  (display top-level-first) (display " ") (display (vector-ref (vector-ref top-level-m 1) 0)) (display " ")
+  (display (top-level-twice 1.5)) (newline)
+  0)
+
 ;; trig
 (define (trig-f x) (+ (sin x) (cos x) (exp x) (log (+ x 2.0)) (atan x 2.0)))
 (define (trig-main)
@@ -191,11 +254,54 @@
   (display (vec-fill-f 4)) (newline)
   0)
 
+;; vec-lengths
+;; vectors of constant length and of one known when the program runs, to the same parameters in either order, and after another function has seen both
+(define vec-lengths-n 4)
+(define (vec-lengths-copy! v w n)
+  (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (vector-ref w i))))
+(define (vec-lengths-sum v n)
+  (let ((s 0.0)) (do ((i 0 (+ i 1))) ((= i n)) (set! s (+ s (vector-ref v i)))) s))
+(define (vec-lengths-last v n) (vector-ref v (- n 1)))
+(define (vec-lengths-main)
+  (let ((a (make-vector 4 1.5)) (b (make-vector vec-lengths-n 0.25)) (c (make-vector 4 2.0)))
+    (display (vec-lengths-last c 4)) (display " ")
+    (vec-lengths-copy! a b 2) (vec-lengths-copy! a c 1)
+    (display (vec-lengths-sum b 4)) (display " ") (display (vec-lengths-sum a 4)) (display " ")
+    (display (vec-lengths-last b 4)) (newline)
+    0))
+
+;; vec-lit-mixed
+;; the numbers of a literal, its rows included, are doubles where one of them is
+(define (vec-lit-mixed-scale x) (* 2.5 x))
+(define (vec-lit-mixed-trace m n) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref (vector-ref m i) i)))) ((= i n) s)))
+(define (vec-lit-mixed-sum v n) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i n) s)))
+(define (vec-lit-mixed-fill n k) (make-vector n (+ k 1)))
+(define (vec-lit-mixed-main)
+  (let ((m (vector (vector 1 0) (vector 0 0.5))))
+    (display (vec-lit-mixed-trace m 2)) (display " ")
+    (display (vec-lit-mixed-trace (vector (vector 1 2) (vector 1 (vec-lit-mixed-scale 1.5))) 2)) (display " ")
+    (display (vector-ref (vector 1 (vec-lit-mixed-scale 1.5)) 1)) (display " ")
+    (display (vec-lit-mixed-sum (vector (vector-length m) 2.5) 2)) (display " ")
+    (display (vec-lit-mixed-sum (make-vector 3 (* 2 (vec-lit-mixed-scale 1.5))) 3)) (display " ")
+    (display (vector-ref (vec-lit-mixed-fill 4 6) 3)) (newline))
+  0)
+
 ;; vec-ret
 (define (vec-ret-mk n) (let ((v (make-vector n 0))) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* i i))) v))
 (define (vec-ret-f n) (let ((v (vec-ret-mk n))) (+ (vector-ref v (- n 1)) (vector-length v))))
 (define (vec-ret-main)
   (display (vec-ret-f 6)) (newline)
+  0)
+
+;; vec-ret-arg
+;; a vector a function hands back goes straight to one that writes into it, of a constant length and not
+(define (vec-ret-arg-three x) (let ((w (make-vector 3 x))) (vector-set! w 1 0.5) w))
+(define (vec-ret-arg-tripled v n) (let ((w (make-vector n 0.0))) (do ((i 0 (+ i 1))) ((= i n) w) (vector-set! w i (* 3 (vector-ref v i))))))
+(define (vec-ret-arg-scale! v c) (vector-set! v 0 (* c (vector-ref v 0))) (+ (vector-ref v 0) (vector-ref v 1)))
+(define (vec-ret-arg-main)
+  (display (vec-ret-arg-scale! (vec-ret-arg-three 1.5) 2.0)) (display " ")
+  (display (vec-ret-arg-scale! (vec-ret-arg-tripled (vector 1 2 3) 3) 2.0)) (display " ")
+  (display (+ 1 (let ((v (vec-ret-arg-three 2.0))) (vec-ret-arg-scale! v 3.0)))) (newline)
   0)
 
 ;; vec-swap-fn
@@ -219,6 +325,10 @@
   0)
 
 (define (main)
+  (display "fractions") (newline)
+  (fractions-main)
+  (display "int-ops-real") (newline)
+  (int-ops-real-main)
   (display "lambda-set") (newline)
   (lambda-set-main)
   (display "let-body-seq") (newline)
@@ -231,6 +341,10 @@
   (let-star-main)
   (display "let-types") (newline)
   (let-types-main)
+  (display "let-value") (newline)
+  (let-value-main)
+  (display "let-local-fn") (newline)
+  (let-local-fn-main)
   (display "letrec1") (newline)
   (letrec1-main)
   (display "list-loop") (newline)
@@ -269,14 +383,22 @@
   (set-param-main)
   (display "str1") (newline)
   (str1-main)
+  (display "top-level") (newline)
+  (top-level-main)
   (display "trig") (newline)
   (trig-main)
   (display "vec-copy-alias") (newline)
   (vec-copy-alias-main)
   (display "vec-fill") (newline)
   (vec-fill-main)
+  (display "vec-lengths") (newline)
+  (vec-lengths-main)
+  (display "vec-lit-mixed") (newline)
+  (vec-lit-mixed-main)
   (display "vec-ret") (newline)
   (vec-ret-main)
+  (display "vec-ret-arg") (newline)
+  (vec-ret-arg-main)
   (display "vec-swap-fn") (newline)
   (vec-swap-fn-main)
   (display "vec2") (newline)
@@ -284,3 +406,5 @@
   (display "while-like") (newline)
   (while-like-main)
   0)
+;; the program calls its main itself, as Scheme programs do
+(main)

@@ -6,15 +6,12 @@
 ;; macro-debugger/stepper is the graphical stepper, and requiring it
 ;; initialised GTK, so the translator would not start without a display.
 
-(require mzlib/defmacro)
-(require  mzlib/compat)
-(require mzlib/string)
+(require mzlib/compat)
 
 (require racket/system)
 
 (provide 
  s-read-div-define
- s-read-file-div-define
  s-readed-div-define-to-expand-code-str
  scheme-code-string-macro-expand
 )
@@ -46,15 +43,6 @@
                    (loop macro-define-sexp-list define-sexp-list (cons s other-sexp-list) (read))
                    ))))))
 
-(define (s-readed-div-define-result-recompose-list slst)
-  (let ((macro-name-list (map car  (car slst)) ))
- (append
-  (list '('require 'mzlib/defmacro))
-  (list (cons 'provide  macro-name-list))
-  (map cdr  (car slst))
-  (cadr slst)
-  (caddr slst))))
-  
 (define (s-readed-div-define-to-expand-code-str slst)
   ;(display slst)
   (let* ((macro-name-symbol-list 
@@ -85,12 +73,6 @@
      (caddr slst)
      )
     ))
-  
-
-  
-(define (s-read-file-div-define file-name)
-  (with-input-from-file file-name s-read-div-define))
-  
 
 ;; The built-in macro layer: the define-macro forms of array-macros.scm,
 ;; seeded into every expansion whose source mentions one of their names.

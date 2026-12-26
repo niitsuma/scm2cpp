@@ -27,8 +27,8 @@
 ;;;; refuse rather than half-fire: a failed lowering leaves its fill
 ;;;; exactly as written.
 
-(require (only-in (file "rewrite-incremental.scm")
-                  incrementalize subst walk-collect)
+(require (only-in (file "rewrite-incremental.scm") incrementalize)
+         (only-in (file "sexp-walk.scm") subst walk-collect)
          (only-in (file "rewrite-precompute.scm")
                   precompute-const table-subset-plan apply-table-merge
                   dead-fill-plan)
@@ -40,7 +40,7 @@
                   program-cost program-space poly<? poly-eval)
          (only-in (file "rewrite-raise.scm") raise-loops))
 
-(provide derive-fixpoint derive-fixpoint/log
+(provide derive-fixpoint/log
          try-differencing try-merge try-precompute try-prefix try-lower try-dead-fill
          speculation-ok?)
 
@@ -393,16 +393,3 @@
           [(try-dead-fill stmts outs) => (lambda (s) (fire 'dead-fill s))]
           [else (values stmts (reverse fired))])))
 
-(define (derive-fixpoint stmts v beta
-                         #:restore? [restore? #t]
-                         #:extents [base-exts '()]
-                         #:live-out [live-out #f]
-                         #:dims [dims '()]
-                         #:sizes [sizes #f])
-  (let-values ([(s _) (derive-fixpoint/log stmts v beta
-                                           #:restore? restore?
-                                           #:extents base-exts
-                                           #:live-out live-out
-                                           #:dims dims
-                                           #:sizes sizes)])
-    s))

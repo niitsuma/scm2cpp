@@ -23,11 +23,6 @@ git checkout-index -a --prefix="$tmp/tree/" || exit 1
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX
 cd "$tmp/tree" || exit 1
 echo "pre-commit: ./run-tests.sh --quick (git commit --no-verify skips it)" >&2
-raco make scm2cpp-file.scm test-oracle.rkt >"$tmp/make.log" 2>&1 || {
-    echo "pre-commit: the translator does not compile" >&2
-    tail -n 5 "$tmp/make.log" >&2
-    exit 1
-}
 if SCM2CPP_WORK="$tmp/work" ./run-tests.sh --quick "$tmp/result" >"$tmp/log" 2>&1; then
     tail -n 1 "$tmp/log" >&2
 else

@@ -4,7 +4,7 @@
 ;;;; Each scenario is a tiny whole program; expectations are exact.
 ;;;; Exits nonzero on the first miss, printing what differed.
 
-(require (file "scm2cpp-match.scm"))
+(require (file "write-analysis.scm"))
 
 (define failures 0)
 (define (chk name prog fn outs scr)

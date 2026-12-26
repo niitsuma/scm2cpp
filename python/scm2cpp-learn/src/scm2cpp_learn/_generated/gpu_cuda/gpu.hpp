@@ -74,7 +74,7 @@ std::int64_t
 lb_direction( scm2cpp::cspan<double> w,  scm2cpp::cspan<double> g,  scm2cpp::span<double> d,  scm2cpp::span<double> q,  scm2cpp::span<double> e,  scm2cpp::cspan<double> smem,  scm2cpp::cspan<double> ymem,  scm2cpp::cspan<double> rho,  scm2cpp::span<double> al,  scm2cpp::span<double> bm,  scm2cpp::span<double> sb,  double  theta,  std::int64_t  col,  std::int64_t  head,  std::int64_t  m,  std::int64_t  ib,  double  lbv,  std::int64_t  nv );
 std::int64_t
 lbfgs( std::int64_t  kind,  scm2cpp::span<double> w,  scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  const std::array<double,4> & aux,  scm2cpp::span<double> work,  scm2cpp::span<double> out,  std::int64_t  m,  std::int64_t  maxiter,  double  pgtol,  double  ftol,  std::int64_t  maxls,  std::int64_t  ib,  double  lbv,  std::int64_t  nv,  std::int64_t  n,  std::int64_t  p,  std::int64_t  k );
-SCM2CPP_FN double
+double
 lbfgs_fg( std::int64_t  kind,  scm2cpp::cspan<double> w,  scm2cpp::span<double> g,  scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  const std::array<double,4> & aux,  scm2cpp::span<double> work,  std::int64_t  n,  std::int64_t  p,  std::int64_t  k );
 
 
@@ -181,8 +181,8 @@ sym_eigen( scm2cpp::span<double> a,  scm2cpp::span<double> v,  scm2cpp::span<dou
         ;
         ;
     }  ;
-    scm2cpp::cu::wrote_host(e);
     scm2cpp::cu::wrote_host(a);
+    scm2cpp::cu::wrote_host(e);
     scm2cpp::cu::wrote_host(ev);
     scm2cpp::cu::need_host(ev);
     ev[ 0 ] = 0.0   ;
@@ -336,8 +336,8 @@ sym_eigen( scm2cpp::span<double> a,  scm2cpp::span<double> v,  scm2cpp::span<dou
         }  ;
         ;
     }  ;
-    scm2cpp::cu::wrote_host(e);
     scm2cpp::cu::wrote_host(ev);
+    scm2cpp::cu::wrote_host(e);
     scm2cpp::cu::wrote_host(v);
     scm2cpp::cu::need_host(v);
     for( std::int64_t i = 0 ; !(i == m) ; i = (i+1) ) {
@@ -2484,6 +2484,7 @@ huber_fg( scm2cpp::cspan<double> coef,  scm2cpp::span<double> g,  scm2cpp::cspan
     g[ p ] = ( ( fitint == 1 ) ? (csum) : (0.0) )   ;
     scm2cpp::cu::wrote_host(g);
     scm2cpp::cu::need_host(g);
+    scm2cpp::cu::wrote_host(g);
     double sqloss = (sq/sigma);
     double eps2 = (epsilon*epsilon);
     g[ (p+1) ] = ((double(n)-(double(nout)*eps2))-(sqloss/sigma))   ;
@@ -3185,9 +3186,7 @@ lb_hv( scm2cpp::span<double> q,  scm2cpp::cspan<double> smem,  scm2cpp::cspan<do
 {   for( std::int64_t ii = 0 ; !(ii == col) ; ii = (ii+1) ) {
         std::int64_t slot = ((head+((col-1)-ii)) % m);
         scm2cpp::cu::need_host(rho);
-        scm2cpp::cu::need_host(smem);
-        scm2cpp::cu::need_host(q);
-        double a = (rho[slot]*lb_dot_row(smem,slot,q,nv));
+        double a = (rho[slot]*scm2cpp::cu::then(lb_dot_row(smem,slot,q,nv), [&] { scm2cpp::cu::need_host(rho); }));
         scm2cpp::cu::need_host(al);
         al[ slot ] = a   ;
         scm2cpp::cu::wrote_host(al);
@@ -3226,9 +3225,7 @@ lb_hv( scm2cpp::span<double> q,  scm2cpp::cspan<double> smem,  scm2cpp::cspan<do
     for( std::int64_t ii = 0 ; !(ii == col) ; ii = (ii+1) ) {
         std::int64_t slot2 = ((head+ii) % m);
         scm2cpp::cu::need_host(rho);
-        scm2cpp::cu::need_host(ymem);
-        scm2cpp::cu::need_host(q);
-        double bb = (rho[slot2]*lb_dot_row(ymem,slot2,q,nv));
+        double bb = (rho[slot2]*scm2cpp::cu::then(lb_dot_row(ymem,slot2,q,nv), [&] { scm2cpp::cu::need_host(rho); }));
         {
             long scm2cpp_cnt = (long)(nv) - (long)(0);
             if (scm2cpp_cnt >= scm2cpp::cu::min_trip()) {
@@ -3281,13 +3278,10 @@ lb_vbv( scm2cpp::cspan<double> v,  scm2cpp::cspan<double> smem,  scm2cpp::cspan<
         }  ;
         for( std::int64_t jj = 0 ; !(jj == ii) ; jj = (jj+1) ) {
             std::int64_t sj = ((head+jj) % m);
-            scm2cpp::cu::need_host(bm);
-            scm2cpp::cu::need_host(smem);
             scm2cpp::cu::need_host(sb);
             scm2cpp::cu::need_host(rho);
-            scm2cpp::cu::need_host(ymem);
-            double cb = (lb_dot_rows(bm,jj,smem,si,nv)/sb[jj]);
-            double cy = (rho[sj]*lb_dot_rows(ymem,sj,smem,si,nv));
+            double cb = (scm2cpp::cu::then(lb_dot_rows(bm,jj,smem,si,nv), [&] { scm2cpp::cu::need_host(sb); scm2cpp::cu::need_host(rho); })/sb[jj]);
+            double cy = (rho[sj]*scm2cpp::cu::then(lb_dot_rows(ymem,sj,smem,si,nv), [&] { scm2cpp::cu::need_host(sb); scm2cpp::cu::need_host(rho); }));
             scm2cpp::cu::need_host(bm);
             scm2cpp::cu::need_host(ymem);
             for( std::int64_t j = 0 ; !(j == nv) ; j = (j+1) ) {
@@ -3297,16 +3291,15 @@ lb_vbv( scm2cpp::cspan<double> v,  scm2cpp::cspan<double> smem,  scm2cpp::cspan<
             ;
             ;
         }  ;
-        sb[ ii ] = lb_dot_rows(bm,ii,smem,si,nv)   ;
+        scm2cpp::cu::need_host(sb);
+        scm2cpp::cu::wrote_host(sb);
+        sb[ ii ] = scm2cpp::cu::then(lb_dot_rows(bm,ii,smem,si,nv), [&] { scm2cpp::cu::need_host(sb); scm2cpp::cu::wrote_host(sb); })   ;
+        scm2cpp::cu::wrote_host(sb);
         ;
     }  ;
-    scm2cpp::cu::need_host(v);
     double acc = (theta*lb_dot(v,v,nv));
     for( std::int64_t ii = 0 ; !(ii == col) ; ii = (ii+1) ) {
         std::int64_t si2 = ((head+ii) % m);
-        scm2cpp::cu::need_host(bm);
-        scm2cpp::cu::need_host(v);
-        scm2cpp::cu::need_host(ymem);
         double bv = lb_dot_row(bm,ii,v,nv);
         double yv = lb_dot_row(ymem,si2,v,nv);
         scm2cpp::cu::need_host(sb);
@@ -3400,7 +3393,7 @@ lb_direction( scm2cpp::cspan<double> w,  scm2cpp::cspan<double> g,  scm2cpp::spa
         if( (tl <= 0.0 && gs >= 0.0) ) {
             fixed = 1  ;
         } else {
-            struct let8652 {
+            struct let436 {
                 std::int64_t & nv;
                 std::int64_t & m;
                 std::int64_t & head;
@@ -3412,19 +3405,14 @@ lb_direction( scm2cpp::cspan<double> w,  scm2cpp::cspan<double> g,  scm2cpp::spa
                 scm2cpp::cspan<double> ymem;
                 scm2cpp::cspan<double> smem;
                 scm2cpp::cspan<double> g;
-                let8652( std::int64_t & nv,  std::int64_t & m,  std::int64_t & head,  std::int64_t & col,  double & theta,  scm2cpp::span<double> sb,  scm2cpp::span<double> bm,  scm2cpp::cspan<double> rho,  scm2cpp::cspan<double> ymem,  scm2cpp::cspan<double> smem,  scm2cpp::cspan<double> g ):nv(nv),m(m),head(head),col(col),theta(theta),sb(sb),bm(bm),rho(rho),ymem(ymem),smem(smem),g(g)  {}
-                double operator()( double  arg8447  )
-                {   scm2cpp::cu::need_host(g);
-                    scm2cpp::cu::need_host(smem);
-                    scm2cpp::cu::need_host(ymem);
-                    scm2cpp::cu::need_host(rho);
-                    scm2cpp::cu::need_host(bm);
-                    scm2cpp::cu::need_host(sb);
-                    double arg8448 = lb_vbv(g,smem,ymem,rho,bm,sb,theta,col,head,m,nv);
-                    return (arg8447/arg8448) ;
+                let436( std::int64_t & nv,  std::int64_t & m,  std::int64_t & head,  std::int64_t & col,  double & theta,  scm2cpp::span<double> sb,  scm2cpp::span<double> bm,  scm2cpp::cspan<double> rho,  scm2cpp::cspan<double> ymem,  scm2cpp::cspan<double> smem,  scm2cpp::cspan<double> g ):nv(nv),m(m),head(head),col(col),theta(theta),sb(sb),bm(bm),rho(rho),ymem(ymem),smem(smem),g(g)  {}
+                double operator()( double  arg431  )
+                {
+                    double arg432 = lb_vbv(g,smem,ymem,rho,bm,sb,theta,col,head,m,nv);
+                    return (arg431/arg432) ;
                 }
             }  ;
-            dtm = let8652(nv,m,head,col,theta,sb,bm,rho,ymem,smem,g)(lb_dot(g,g,nv))  ;
+            dtm = let436(nv,m,head,col,theta,sb,bm,rho,ymem,smem,g)(lb_dot(g,g,nv))  ;
             if( (gs > 0.0 && dtm >= (tl/gs)) ) {
                 fixed = 1  ;
                 delta = (0.0-tl)  ;
@@ -3480,9 +3468,8 @@ lb_direction( scm2cpp::cspan<double> w,  scm2cpp::cspan<double> g,  scm2cpp::spa
             scm2cpp::cu::need_host(d);
             if( (w[ib]+d[ib]) < lbv ) {
                 scm2cpp::cu::need_host(d);
-                scm2cpp::cu::need_host(g);
                 scm2cpp::cu::need_host(w);
-                double ddp = ((lb_dot(d,g,nv)-(d[ib]*gs))+((lbv-w[ib])*gs));
+                double ddp = ((scm2cpp::cu::then(lb_dot(d,g,nv), [&] { scm2cpp::cu::need_host(d); scm2cpp::cu::need_host(w); })-(d[ib]*gs))+((lbv-w[ib])*gs));
                 if( ddp > 0.0 ) {
                     scm2cpp::cu::need_host(d);
                     scm2cpp::cu::need_host(w);
@@ -3622,12 +3609,6 @@ lbfgs( std::int64_t  kind,  scm2cpp::span<double> w,  scm2cpp::cspan<double> x, 
     double theta = 1.0;
     std::int64_t nfg = 0;
     std::int64_t done = 0;
-    scm2cpp::cu::need_host(w);
-    scm2cpp::cu::need_host(g);
-    scm2cpp::cu::need_host(x);
-    scm2cpp::cu::need_host(y);
-    scm2cpp::cu::need_host(aux);
-    scm2cpp::cu::need_host(work);
     double f = lbfgs_fg(kind,w,g,x,y,aux,work,n,p,k);
     nfg = 1  ;
     scm2cpp::cu::need_host(g);
@@ -3659,8 +3640,6 @@ lbfgs( std::int64_t  kind,  scm2cpp::span<double> w,  scm2cpp::cspan<double> x, 
                 scm2cpp::cu::wrote_host(gold);
             }
         }  ;
-        scm2cpp::cu::need_host(d);
-        scm2cpp::cu::need_host(g);
         double fold = f;
         double dnorm = sqrt(lb_dot(d,d,nv));
         double gdold = lb_dot(g,d,nv);
@@ -3852,17 +3831,19 @@ lbfgs( std::int64_t  kind,  scm2cpp::span<double> w,  scm2cpp::cspan<double> x, 
 }
 
 
-SCM2CPP_FN inline double
+inline double
 lbfgs_fg( std::int64_t  kind,  scm2cpp::cspan<double> w,  scm2cpp::span<double> g,  scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  const std::array<double,4> & aux,  scm2cpp::span<double> work,  std::int64_t  n,  std::int64_t  p,  std::int64_t  k )
-{
-    if( kind == 0 ) {
+{   if( kind == 0 ) {
+        scm2cpp::cu::need_host(aux);
         return logistic_fg(w,g,x,y,work,aux[0],( ( aux[1] == 1.0 ) ? (1) : (0) ),( ( aux[2] == 1.0 ) ? (1) : (0) ),n,p,k) ;
     }
     else {
         if( kind == 1 ) {
+            scm2cpp::cu::need_host(aux);
             return huber_fg(w,g,x,y,work,aux[0],aux[1],( ( aux[2] == 1.0 ) ? (1) : (0) ),n,p) ;
         }
         else {
+            scm2cpp::cu::need_host(aux);
             return glm_fg(w,g,x,y,work,std::int64_t(aux[1]),aux[3],aux[0],( ( aux[2] == 1.0 ) ? (1) : (0) ),n,p) ;
         }
     }

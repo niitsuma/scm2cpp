@@ -29,8 +29,9 @@
 ;;;; these two alternate with normalization until nothing fires.
 
 (require (only-in (file "rewrite-incremental.scm")
-                  walk-collect written-vars coordinate-vars bound-vars
-                  free-symbols coordinate-extent pure? pure-heads subst))
+                  written-vars coordinate-vars bound-vars
+                  free-symbols coordinate-extent pure? pure-heads)
+         (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
 (provide precompute-const const-candidates
          table-subset-plan apply-table-merge
@@ -193,9 +194,6 @@
   ;; read rewrite targets it by name
   (let ([bigs (map cadr absorbed)])
     (filter (lambda (m) (not (memq (car m) bigs))) absorbed)))
-
-(define (tree-map f e)
-  (f (if (list? e) (map (lambda (x) (tree-map f x)) e) e)))
 
 ;; Rewrite every read of a merged table into the read of its absorber:
 ;; the index map, inverted positionally, says which of the small read's

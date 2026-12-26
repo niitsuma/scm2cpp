@@ -27,13 +27,10 @@
 ;;;; program (would need reordering legality), and non-affine index
 ;;;; disciplines refuse rather than approximate.
 
-(require (only-in (file "rewrite-incremental.scm")
-                  walk-collect written-vars free-symbols subst))
+(require (only-in (file "rewrite-incremental.scm") written-vars free-symbols)
+         (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
 (provide contract-axis producer-of consumer-of)
-
-(define (tree-map f e)
-  (f (if (list? e) (map (lambda (x) (tree-map f x)) e) e)))
 
 ;; Every access of T in S sits in a recognized form with the binder in
 ;; the first axis; the occurrence count proves no bare or aliased use

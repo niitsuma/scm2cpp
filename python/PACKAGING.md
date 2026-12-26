@@ -52,7 +52,7 @@ Take `scm2cpp-learn/` as the template; the parts are:
 
 | file | what it does |
 |------|--------------|
-| `regenerate.sh` | Translates the Scheme into `src/<pkg>/_generated/` (`-M`, plus `--derive`/`--blas` if wanted), copies `scm2cpp.hpp` (and `scm2cpp-blas.hpp`) beside it, and rewrites the loader's `ctypes.CDLL(...)` line to go through `_libfind`.  The only step that needs Racket; its output is committed. |
+| `regenerate.sh` | Translates the Scheme into `src/<pkg>/_generated/`: a line `unit NAME "KERNEL.." "FLAG.." DIR LOADER FIND` per library (`-M` is always on; `--derive`/`--blas` among the flags if wanted), then `generated`, and a copy of `scm2cpp.hpp` (and `scm2cpp-blas.hpp`).  `unit`, from `python/generate.sh`, also rewrites the loader's `ctypes.CDLL(...)` line to go through `_libfind`.  The only step that needs Racket; its output is committed. |
 | `src/<pkg>/_generated/` | The translator's output, committed, so that `pip` needs a C++17 compiler and nothing else. |
 | `src/<pkg>/_libfind.py` | Finds the built extension by its stem whatever ABI tag the interpreter gave it, and reports which optional variants were built. |
 | `setup.py` | One `Extension` per `_capi.cpp`, `include_dirs=[_generated]`; optional pieces (a CUDA library through `nvcc`, a BLAS variant through a compile-and-link probe) are tried and skipped, never required. |
@@ -67,12 +67,13 @@ by name, so a stale library shows up as a missing symbol, not an error.
 ## 3. If the kernel lives in this repository
 
 - Put the Scheme under `examples/kernel-only/`, add a row to
-  `FILES.md` / `FILES.ja.md`, and have `regenerate.sh` copy it from
-  there.
-- Add a case to `run-tests.sh` that translates it with `-M`, builds
-  the `.so` and runs a small Python comparison (`pymodule-lasso` and
-  `pymodule-derived` are the two to copy), so that the suite catches a
-  signature change before the package does.
+  `FILES.md` / `FILES.ja.md`, and name it in a `unit` line of
+  `regenerate.sh`.
+- Add a probe under `probe/` with a `kernel` line in `run-tests.sh`, and
+  for a new kind of signature a check that translates it with `-M`,
+  builds the `.so` and runs a small Python comparison (`module_of` and
+  `calls` there do the work; `pymodule_written` is the one to copy), so
+  that the suite catches a signature change before the package does.
 - A numbered section in `CHANGES.ja.md`, and the version bumped in
   `pyproject.toml` and `__init__.py` together.
 

@@ -32,8 +32,8 @@
 ;;;; when it fails -- the same arrangement the squared-norm catalog
 ;;;; entry uses.
 
-(require (only-in (file "rewrite-incremental.scm")
-                  walk-collect free-symbols pure? subst))
+(require (only-in (file "rewrite-incremental.scm") free-symbols pure?)
+         (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
 (provide collect-fill-defs inline-normalize normalize-fold elem->vexpr)
 
@@ -114,9 +114,6 @@
       [_ #f])))
 
 ;; ---------------- inlining reads of defined arrays ----------------
-
-(define (tree-map f e)
-  (f (if (list? e) (map (lambda (x) (tree-map f x)) e) e)))
 
 ;; A bare array symbol inside a fold body is a whole-vector operand --
 ;; the scalar positions there are scale's first argument and index

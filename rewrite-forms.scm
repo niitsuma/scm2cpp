@@ -20,9 +20,11 @@
 (require (only-in "type-infer-hm.scm" derive-call-shapes))
 (require (only-in "scope.scm" resolve-scopes scope-local?))
 (require (only-in "schlep-name.scm" schlep-symbol-str))
+;; non-mutating-heads, and which names a scope uses as vectors
+(require (only-in "write-analysis.scm" non-mutating-heads vector-use? compute-vector-params!))
 
 (provide one-function-per-vector-shape shape-copy-groups shape-copy-functions operator-values take-int64-elements note-big-elements! lift-letrecs rewrite-named-let
-         assign-convert
+         index-repointed-rows assign-convert
          ;; the names whose elements are 64-bit integers
          int64-elem-names add-int64-elem-names! int64-now int64-elem
          ;; readers of forms the emitter shares
@@ -309,6 +311,95 @@
 	   `(let ,name ,(map list vars inits*) ,@body*)))]
     [(? list?) (map rewrite-named-let expr)]
     [_ expr]))
+
+;;;; ---------------- a row named by its index ----------------
+;;;;
+;; A row bound by a let that the let's body re-points with set! or
+;; captures in a lambda cannot be a C++ reference (a reference does not
+;; re-point; a capture copies it).  When every re-pointing takes a row of
+;; the same array at the same place -- (set! row (vector-ref P e)) with the
+;; P the row was read through -- and nothing in the body can tell a row
+;; from its place (P's names are not assigned or rebound, the array is not
+;; re-pointed, handed whole to a call, nor has that row replaced), the row
+;; is its index: (let ((row (vector-ref P e0))) ..) becomes
+;; (let ((row-index e0)) ..), (set! row (vector-ref P e)) becomes
+;; (set! row-index e), and every other use of row is (vector-ref P
+;; row-index), so writes through it reach the array as in Scheme.
+(define (index-row? x init scope)
+  (match init
+    [`(vector-ref ,P ,_)
+     (define root (vref-root init))
+     (define depth (vref-depth init))
+     (define pnames (flatten-symbols P))
+     (and (symbol? root) (not (eq? root x))
+          (sexp-has? scope (list x))
+          ;; a row, not a scalar read out of the array: used as a vector
+          (vector-use? scope x)
+          (not (memq x (bound-names scope)))
+          (not (ormap (lambda (n) (memq n (append (assigned-names scope) (bound-names scope))))
+                      (remq* '(vector-ref) pnames)))
+          ;; worth it: re-pointed or captured
+          (or (memq x (assigned-names scope))
+              (let cap ([e scope])
+                (match e
+                  [`(quote ,_) #f]
+                  [`(lambda ,_ ...) (sexp-has? e (list x))]
+                  [(? pair?) (or (cap (car e)) (cap (cdr e)))]
+                  [_ #f])))
+          (let walk ([e scope])
+            (match e
+              [`(quote ,_) #t]
+              [`(set! ,(== x) ,v)
+               (match v
+                 [`(vector-ref ,P2 ,ek) (and (equal? P2 P) (walk ek))]
+                 [_ #f])]
+              [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
+               (and (not (and (eq? (vref-root tgt) root)
+                              (<= (+ 1 (vref-depth tgt)) depth)))
+                    (walk tgt) (andmap walk rest))]
+              [`(,(? symbol? f) ,args ...)
+               #:when (not (memq f non-mutating-heads))
+               (and (not (memq root args)) (andmap walk args))]
+              [(? pair?) (and (walk (car e)) (walk (cdr e)))]
+              [_ #t])))]
+    [_ #f]))
+(define (index-subst e x xi P)
+  (let sub ([e e])
+    (match e
+      [`(quote ,_) e]
+      [(== x) `(vector-ref ,P ,xi)]
+      [`(set! ,(== x) (vector-ref ,_ ,ek)) `(set! ,xi ,(sub ek))]
+      [(? pair?) (cons (sub (car e)) (sub (cdr e)))]
+      [_ e])))
+(define (index-repointed-rows prog)
+  (compute-vector-params! prog)
+  (define taken (flatten-symbols prog))
+  (define (fresh x)
+    (let loop ([k 0])
+      (let ([n (string->symbol (if (= k 0) (format "~a-index" x) (format "~a-index~a" x k)))])
+        (if (memq n taken) (loop (+ k 1)) (begin (set! taken (cons n taken)) n)))))
+  (let rw ([e prog])
+    (match e
+      [`(quote ,_) e]
+      [`(,(and L (or 'let 'let*)) ,(? list? bs) ,body ...)
+       #:when (andmap (lambda (b) (and (pair? b) (symbol? (car b)) (pair? (cdr b)))) bs)
+       (let loop ([bs (map (lambda (b) (list (car b) (rw (cadr b)))) bs)]
+                  [body (map rw body)] [done '()])
+         (if (null? bs)
+             `(,L ,(reverse done) ,@body)
+             (let* ([b (car bs)] [x (car b)] [init (cadr b)]
+                    [later (if (eq? L 'let*) (cdr bs) '())]
+                    [scope (append (map cadr later) body)])
+               (if (index-row? x init scope)
+                   (let* ([xi (fresh x)] [P (cadr init)]
+                          [bs2 (if (eq? L 'let*)
+                                   (map (lambda (b2) (list (car b2) (index-subst (cadr b2) x xi P))) (cdr bs))
+                                   (cdr bs))])
+                     (loop bs2 (map (lambda (f) (index-subst f x xi P)) body)
+                           (cons (list xi (caddr init)) done)))
+                   (loop (cdr bs) body (cons b done))))))]
+      [(? pair?) (cons (rw (car e)) (rw (cdr e)))]
+      [_ e])))
 
 ;;;; ---------------- assignment conversion ----------------
 ;;;;

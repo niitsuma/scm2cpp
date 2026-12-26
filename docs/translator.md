@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=205 FAIL=0 (183 without a CUDA device, 156 without cblas.h, 9 fewer without OpenMP)
+$ ./run-tests.sh                         # should report PASS=375 FAIL=0 (310 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -81,7 +81,7 @@ $ ./sample
 | `--cost OBJ` | what the derivation drivers optimise for: `speed` (default) or `memory`.  Under `memory` the allocated cells decide first and the time cost only breaks ties -- a candidate that trades a table for a loop, profitable to the clock, is then a loss and is left alone |
 | `--blas` | emit the contractions (`contract`, numpy's einsum: the Gram the derivation hoists, the memo, the restore, and whatever a hand-written kernel spells as `matmul`) as CBLAS calls -- one `dgemm`, `dgemv` or `dsyrk` each, the transposition flags read off where the summed index sits in each operand, a batch of slabs as a loop of `dgemm` (one `cublasDgemmStridedBatched` under `--cublas`) -- through the binding `bindings/cblas-binding.scm`, the same custom-binding mechanism a user's own C++ goes through, so the three ops are declared, modelled and checked like any other.  The generated header includes `scm2cpp-blas.hpp`; link with `-lopenblas` (or your CBLAS).  Off, each product is the loop nest it always was, so a program never depends on BLAS unless asked; an operand that is an expression is materialised first, and a contraction whose summed index sits in the middle of an operand is left to expand |
 | `--cublas` | the same products as cuBLAS calls through `bindings/cublas-binding.scm`: a matrix the function only reads is uploaded once at the head of its `with-arrays` scope (`dmat-upload`), one it writes is copied at each call, and each op runs on the device and copies its result back.  The header includes `scm2cpp-cublas.hpp`; compile with the CUDA include path and link `-lcublas -lcudart` (a plain host compiler suffices; nothing is a kernel).  Worth it only when the product dominates -- the copies are the price |
-| `--cuda` | emit every loop the dependence test accepts as parallel (each iteration writes its own elements, a carried scalar is a sum) and whose body computes only on scalars and array elements as a CUDA kernel, one thread per iteration, a sum by an atomic add, launched when the trip count reaches `SCM2CPP_CUDA_MIN` (default 4096) with the host loop below it; the products go to cuBLAS on device arrays (`bindings/cuda-binding.scm`).  Arrays stay on the device across statements: a device statement uploads what the device does not have, a host statement first downloads what the host does not have and then marks what it wrote (`scm2cpp-cuda.hpp`), so an iteration whose host part touches only small arrays never moves the large ones.  Compile with `nvcc -x cu`, link `-lcublas`; `-M` wrappers take each view's length and bring the caller's arrays back before they return |
+| `--cuda` | emit every loop the dependence test accepts as parallel (each iteration writes its own elements, a carried scalar is a sum) and whose body computes only on scalars and array elements as a CUDA kernel, one thread per iteration, a sum by an atomic add, launched when the trip count reaches `SCM2CPP_CUDA_MIN` (default 4096) with the host loop below it; the products go to cuBLAS on device arrays (`bindings/cuda-binding.scm`).  Arrays stay on the device across statements: a device statement uploads what the device does not have, a host statement first downloads what the host does not have and then marks what it wrote (`scm2cpp-cuda.hpp`), so an iteration whose host part touches only small arrays never moves the large ones.  This holds wherever the device statement stands: in a function called in the middle of an expression, in a closure or a promise, in the value of a top-level variable.  (Rows that Scheme shares are copies here, with a warning.)  Compile with `nvcc -x cu`, link `-lcublas`; `-M` wrappers take each view's length and bring the caller's arrays, and the top-level ones, back before they return |
 | `--derive` | derive the covariance form of a coordinate descent from the array shapes its function declares (`with-arrays` at the head of the body: rank two are matrices, rank one are vectors). The residual sweeps are raised to the array algebra, the scratch vector's update (a decrement or an increment) is differenced into a memo maintained by a hoisted Gram matrix, and the residual is restored at the end when the caller reads it (the liveness pass decides). The derived body runs under `(if (< p n) ..)`, p and n read off the declared shape of the matrix whose rows (or columns) update the scratch, with the sweep as written in the else branch: scikit-learn's `precompute='auto'` rule. The scratch may be a vector, a matrix updated a row or a column at a time, or a tensor updated a fiber at a time (its products are written over the matrices the other axes flatten to). The design may be stored either way: p rows of n (`x[j*n+i]`, the sweep walks a row) or n rows of p (`x[i*p+j]`, numpy's C order, the sweep walks a column, `(col x j)`); the products come out with the transposes on the other side (`x' x`, `x' r`, `r -= x d`) and lower to the same BLAS calls. Before that, a product of arrays a loop never writes -- `(matmul (transpose xk) xk)` over columns the loop gathers from such an X, `xk[i,c] = x[i, idx[c]]` -- is formed once as X'X and gathered by the indices instead (`invariant` in the log; see below). A function without a declaration is left alone; a program without one translates byte-identically. `derive: NAME: raise differencing` on stderr reports what fired; `-S` saves the derived program as Scheme |
 | `--binding FILE` | map declared operations onto a user-supplied C++ header per FILE; see `examples/custom-template/` |
 | `-M` | besides the executable sources, emit `NAME_capi.cpp` (extern "C" wrappers) and `NAME.py` (a ctypes loader), so the translated functions can be called from Python on numpy arrays |
@@ -330,6 +330,22 @@ integers.  `string->number` yields a double, NaN where Scheme yields
 with the message and irritants; `dynamic-wind` runs its after thunk
 from a guard's destructor, on return or on an exception.
 
+A number is a `std::int64_t` or a `double`.  An exact fraction is a
+double, as what `/` makes of two integers is: `1/3` is written
+`(1.0/3)`, not C++'s integer division.  `quotient`, `remainder`,
+`modulo` and the other integer operations take a double for the
+integer it holds, so `(quotient 7.0 2)` is 3; what they return is an
+integer.  A `(vector ..)` literal with one double in it holds doubles
+only, and so do all the rows of a literal matrix
+(`probe/patterns-expr-2.scm`).
+
+C++ runs `main`, and the statements of the top level run there.  A
+program may define `main` and leave it at that, or call `(main)` itself;
+the body then stands where the call is, among the other statements.
+C++ gives the global variables their values before `main` runs, so the
+statements that stand before a definition whose value could depend on
+them are run as part of that value (`double y = y_value();`).
+
 A closure captures by value, so a variable that a `lambda` captures
 and that `set!` changes is put in a box by a pass before inference
 (assignment conversion): one heap cell, `scm2cpp::box<T>`, shared by
@@ -467,19 +483,25 @@ meaning; the call is the same product from a library).
   emitted with the suffix `_scm`: `new` becomes `new_scm`. So is one
   that spells a C library function the headers declare (`rand`,
   `time` ..) or a namespace of `omp.h` (`omp`, `ompx`), in the C++, in
-  the `-M` wrapper (`scm2cpp_omp_scm`) and in its Python loader.
+  the `-M` wrapper (`scm2cpp_omp_scm`) and in its Python loader; under
+  `--cuda` also one of a type of CUDA's headers (`half`, `dim3`,
+  `int2` ..).
 
 ## Tests
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=205 FAIL=0 (fewer without cuBLAS, cblas.h or OpenMP); exits non-zero on any failure
-$ TIMEOUT=600 ./run-tests.sh /tmp/result.txt      # longer budget, chosen log
+$ ./run-tests.sh                     # reports PASS=375 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
+$ ./run-tests.sh --only derive-lasso # the checks whose names match
+$ ./run-tests.sh --quick             # the unit checks and the small programs
 ```
 
-The suite's 194 checks are the 37 programs listed in `CASES=`, the
-`probe/` programs again under `--derive`, `--blas`, `--cublas` and
-`--cuda`, the `CASES=` programs again under the relational inference,
+The suite's checks are the programs listed in `CASES=` and the small ones
+of `probe/patterns-*.scm`, the same programs under the relational
+inference, the small ones under `-P omp`, the kernels' probes in the
+rounds their lines name (plain, `--derive`, `--blas`, `--cublas`,
+`--cuda`, `-P omp`), the `-M` wrappers called from Python, the bindings,
 and the unit tests.  Each program is translated, compiled,
 run, and then **its output is compared against what the same program
 prints under Racket**. All four steps

@@ -37,7 +37,7 @@
 
 (require "type-symbols.scm")
 
-(provide load-binding! binding-loaded?
+(provide load-binding!
          binding-type? binding-type-cpp binding-type-header
          binding-op? binding-op-sig-args binding-op-sig-ret
          binding-op-cpp binding-op-headers binding-op-mutates
@@ -48,8 +48,6 @@
 (define models '())             ; alist name -> lambda-sexp
 (define tests '())              ; list of programs (lists of forms)
 (define loaded '())             ; paths read so far
-
-(define (binding-loaded?) (pair? loaded))
 
 ;; Sig types as written -> the inference's own symbols. The internal type
 ;; symbols are gensyms from type-symbols.scm, not the literal names, so the

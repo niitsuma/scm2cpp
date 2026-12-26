@@ -766,11 +766,15 @@
 (define ground-non-number?
   (ground-non-<type>? number?))
 
+;; A term that is a symbol (a number, in numbero) already stays one, so
+;; there is no constraint to keep: every later unification would check it
+;; again, and a whole-program inference makes thousands of them.
 (define symbolo
   (lambda (u)
     (lambdag@ (c : B E S D Y N T)
       (cond
         [(ground-non-symbol? u S) (mzero)]
+        [(symbol? (walk u S)) (unit c)]
         [(mem-check u N S) (mzero)]
         [else (unit `(,B ,E ,S ,D (,u . ,Y) ,N ,T))]))))
 
@@ -779,6 +783,7 @@
     (lambdag@ (c : B E S D Y N T)
       (cond
         [(ground-non-number? u S) (mzero)]
+        [(number? (walk u S)) (unit c)]
         [(mem-check u Y S) (mzero)]
         [else (unit `(,B ,E ,S ,D ,Y (,u . ,N) ,T))]))))
 ;; end moved

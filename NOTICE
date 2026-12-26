@@ -65,9 +65,9 @@ SLIB (Aubrey Jaffer)
 --------------------
 
 Original: https://people.csail.mit.edu/jaffer/SLIB
-slib-plt.scm provides SLIB compatibility bindings (slib:error, slib:eval,
-defmacro, macroexpand) for Racket. The same copyright notice and conditions as
-above apply.
+slib-plt.scm holds SLIB's filename patterns (filename:match??) and string
+search (substring?), adapted for Racket. The same copyright notice and
+conditions as above apply.
 
 On Lisp (Paul Graham)
 ---------------------

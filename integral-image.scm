@@ -1,0 +1,318 @@
+#lang racket
+;;;; Box folds as table reads (-I).
+;;;;
+;;;; A loop nest that fills s[i,j,..] with the fold of v over the box from
+;;;; the origin to (i,j,..) is recognised, whatever its rank, and written as
+;;;; a table built once (scm2cpp::integral_image, scm2cpp::monoid_table)
+;;;; and one read per element.
+;;;;
+;;;;   integ-boxsum-nest       the C++ of such a nest, or #f
+;;;;   with-integ-share-plan   nests of one sequence read one table
+;;;;
+;;;; The emitter's part, how a variable and an expression are written, is
+;;;; handed in.  (The range folds of rewrite-rangefold.scm are another
+;;;; rewrite, from Scheme to Scheme.)
+
+(require (only-in "write-analysis.scm" stmt-writes? alias-name))
+
+(provide integ-boxsum-nest with-integ-share-plan)
+
+;;;; The integral-image rewrite, selected through SCM2CPP_INTEG.
+;;;;
+;;;; The value is either "auto", applying the rewrite wherever a box-sum
+;;;; nest of any rank is recognised, or a space-separated list of NAME or
+;;;; NAME:RANK tokens naming the arrays it may be applied to. NAME alone
+;;;; matches at whichever rank the nest is actually found; NAME:RANK
+;;;; additionally asserts what that rank ought to be, and is rejected if
+;;;; the nest found does not match it. The names are hints: they may be
+;;;; written by hand, or proposed by a language model (--llm-hints), and a
+;;;; hint on an array whose loop nest does not match the shape is simply
+;;;; never used. The rewrite is valid when every write to the array
+;;;; precedes the nest, which the recogniser cannot see; that is what the
+;;;; hint asserts.
+(define (integ-hints)
+  (let ([m (getenv "SCM2CPP_INTEG")])
+    (cond [(not m) '()]
+	    [(string=? m "auto") 'auto]
+	    [else (map (lambda (tok)
+			 (let ([parts (string-split tok ":")])
+			   (cons (string->symbol (car parts))
+				 (and (pair? (cdr parts)) (string->number (cadr parts))))))
+		       (string-split m))])))
+;; The hint names arrays as they appear in the source, but by the time
+;; the nest is matched alpha conversion may have renamed the symbol (a
+;; local x alongside some function's parameter x, say), so compare on the
+;; original name that alias-name recovers.
+(define (integ-hinted? v rank)
+  (let ([h (integ-hints)])
+    (cond [(eq? h 'auto) #t]
+	    [(list? h) (let ([e (or (assq v h) (assq (alias-name v) h))])
+			 (and e (or (not (cdr e)) (= (cdr e) rank))))]
+	    [else #f])))
+;; The element type for the template argument, taken from the literal that
+;; initialises the accumulator: an exact zero accumulates ints, an inexact
+;; one doubles.
+(define (integ-elem-type z)
+  (if (and (real? z) (inexact? z)) "double" "int"))
+;; The rank-n box-sum-from-origin nest, generalising
+;;   (do ((i 0 (+ i 1))) ((= i n))
+;;     (do ((j 0 (+ j 1))) ((= j n))
+;;       (let ((acc 0))
+;;         (do ((a 0 (+ a 1))) ((= a (+ i 1)))
+;;           (do ((b 0 (+ b 1))) ((= b (+ j 1)))
+;;             (set! acc (+ acc (vector-ref v (+ (* a n) b))))))
+;;         (vector-set! s (+ (* i n) j) acc))))
+;; to n output loops (i, j, ...) and n matching accumulation loops (a, b,
+;; ...), one pair per axis, each accumulation loop k bounded by (+ Ik 1)
+;; where Ik is the output loop at the same position. n is discovered from
+;; the nest itself, not told to the recogniser: peeling stops as soon as
+;; the (let ((acc 0)) ...) at the centre is found. The two axes need not
+;; share a size; only that v and s are indexed by the same row-major
+;; flattening of the same n indices with the same per-axis sizes.
+;;
+;; Peel one output loop layer; returns (values I N body) or (values #f #f #f).
+(define (integ-peel-output expr)
+  (match expr
+    [`(do ((,I 0 (+ ,I2 1))) ((= ,I3 ,N)) ,B)
+     #:when (and (eq? I I2) (eq? I I3))
+     (values I N B)]
+    [_ (values #f #f #f)]))
+;; Peel one accumulation loop bounded by (+ IK 1); returns (values A body) or (values #f #f).
+(define (integ-peel-accum expr IK)
+  (match expr
+    [`(do ((,A 0 (+ ,A2 1))) ((= ,A3 (+ ,IK2 1))) ,B)
+     #:when (and (eq? A A2) (eq? A A3) (eq? IK2 IK))
+     (values A B)]
+    [_ (values #f #f)]))
+;; Peel one accumulation loop per entry of Is, in the same order; returns
+;; (values (list A ...) final-form) or (values #f #f).
+(define (integ-peel-accums body Is)
+  (if (null? Is)
+	(values '() body)
+	(let-values ([(A rest) (integ-peel-accum body (car Is))])
+	  (if (not A) (values #f #f)
+	      (let-values ([(As final) (integ-peel-accums rest (cdr Is))])
+		(if (not As) (values #f #f) (values (cons A As) final)))))))
+;; The operator catalogue: which folds may take the table route at
+;; all, what identity each demands at the centre, which C++ tag
+;; carries it, and which class it falls in. + keeps the historical
+;; integral_image emission; every other catalogued operator goes
+;; through monoid_table, whose prefix read needs no inverse -- which
+;; is exactly why the origin-anchored box form is answerable for any
+;; of these, while inclusion-exclusion over arbitrary boxes would
+;; demand the group and stays with +.
+(define integ-op-catalog
+  ;; op    identity-ok?                      C++ tag      class
+  `((+    ,(lambda (z) (and (real? z) (zero? z)))          #f     group)
+    (*    ,(lambda (z) (and (real? z) (= z 1)))            "mt_mul" monoid)
+    (min  ,(lambda (z) (and (real? z) (infinite? z)
+                            (positive? z)))                "mt_min" idempotent)
+    (max  ,(lambda (z) (and (real? z) (infinite? z)
+                            (negative? z)))                "mt_max" idempotent)))
+(define (integ-op-entry op) (assq op integ-op-catalog))
+;; identity literal, printable in C++
+(define (integ-id-cexp z)
+  (cond [(and (real? z) (infinite? z))
+         (if (positive? z)
+             "(std::numeric_limits<double>::infinity())"
+             "(-std::numeric_limits<double>::infinity())")]
+        [else (number->string z)]))
+;; Peel output loops until the (let ((acc 0)) accum-nest vector-set!) at
+;; the centre is found; returns (values Is Ns acc-var zero-lit accum-nest
+;; vector-set!-form) or six #f if the nest never bottoms out that way.
+(define (integ-discover expr)
+  (let loop ([e expr] [Is '()] [Ns '()])
+    (match e
+	[`(let ((,ACC ,(? number? Z))) ,ACCNEST ,VSET)
+	 ;; the seed literal is the fold's identity; which values are
+	 ;; legitimate depends on the operator, checked in match-nest
+	 ;; once the operator is known
+	 #:when (and (real? Z) (pair? Is))
+	 (values (reverse Is) (reverse Ns) ACC Z ACCNEST VSET)]
+	[_
+	 (let-values ([(I N body) (integ-peel-output e)])
+	   (if (not I) (values #f #f #f #f #f #f)
+	       (loop body (cons I Is) (cons N Ns))))])))
+;; Row-major flattening of VARS over per-axis sizes DIMS, as an s-expression
+;; matched against the source's own index expression: (v1*d2+v2)*d3+v3 ...
+(define (integ-flatten vars dims)
+  (let loop ([acc (car vars)] [vs (cdr vars)] [ds (cdr dims)])
+    (if (null? vs) acc
+	  (loop `(+ (* ,acc ,(car ds)) ,(car vs)) (cdr vs) (cdr ds)))))
+;; The same flattening, rendered as C++ text over already-formatted operands.
+(define (integ-cexp-flatten vars dims)
+  (let loop ([acc (car vars)] [vs (cdr vars)] [ds (cdr dims)])
+    (if (null? vs) acc
+	  (loop (format "(~a*~a+~a)" acc (car ds) (car vs)) (cdr vs) (cdr ds)))))
+;; Pure shape test: (values V S Is Ns Z OP) when EXPR is a box-fold
+;; nest under a catalogued operator whose centre seed is that
+;; operator's identity; six #f otherwise. No hint check and no include
+;; emission, so the share planner below can probe statements without
+;; side effects.
+(define (integ-match-nest expr)
+  (let-values ([(Is Ns ACC Z ACCNEST VSET) (integ-discover expr)])
+    (if (not Is)
+	  (values #f #f #f #f #f #f)
+	  (let-values ([(As final) (integ-peel-accums ACCNEST Is)])
+	    (if (not As)
+		(values #f #f #f #f #f #f)
+		(match (list final VSET)
+		  [(list `(set! ,ACC2 (,OP ,ACC3 (vector-ref ,V ,IDX)))
+			 `(vector-set! ,S ,OIDX ,ACC4))
+		   #:when (and (eq? ACC2 ACC) (eq? ACC3 ACC) (eq? ACC4 ACC)
+			       (symbol? V) (symbol? S)
+			       (symbol? OP)
+			       ;; the operator must be catalogued and the
+			       ;; seed must be ITS identity: a + fold
+			       ;; seeded with 1.0 is a different program
+			       (let ([e (integ-op-entry OP)])
+				 (and e ((cadr e) Z)))
+			       ;; With the same array as source and
+			       ;; destination the nest reads cells it has
+			       ;; already overwritten; a snapshot changes
+			       ;; the meaning, so no rewrite.
+			       (not (eq? V S))
+			       (equal? IDX (integ-flatten As Ns))
+			       (equal? OIDX (integ-flatten Is Ns)))
+		   (values V S Is Ns Z OP)]
+		  [_ (values #f #f #f #f #f #f)]))))))
+;;;; Sharing one table among sibling nests. When several statements of one
+;;;; sequence are box-sum nests over the same array with the same extents,
+;;;; and the span from the first to the last is write-free for that array,
+;;;; a single snapshot serves them all: the first nest declares and builds
+;;;; the table, without braces so it lives to the end of the enclosing
+;;;; scope, and the later nests only query it. integ-share-plan holds the
+;;;; decision while the sequence is being emitted (with-integ-share-plan);
+;;;; nested sequences shadow naturally, as do the identically named C++ declarations.
+(define integ-share-plan (make-parameter '()))  ; alist (V . OP) -> (vector table-name rank built?)
+(define (integ-plan-sequence Es cname)
+  (let* ([nests (filter values
+			  (for/list ([e Es] [i (in-naturals)])
+			    (let-values ([(V S Is Ns Z OP) (integ-match-nest e)])
+			      (and V (list i (list V (length Is) Ns OP))))))]
+	   [keys (remove-duplicates (map cadr nests))]
+	   [cands
+	    (filter-map
+	     (lambda (key)
+	       (let* ([v (car key)] [rank (cadr key)] [op (cadddr key)]
+		      [idxs (filter-map (lambda (n) (and (equal? (cadr n) key) (car n)))
+					nests)])
+		 (and (>= (length idxs) 2)
+		      (integ-hinted? v rank)
+		      (let ([lo (apply min idxs)] [hi (apply max idxs)])
+			(for/and ([e Es] [i (in-naturals)])
+			  (or (< i lo) (> i hi) (memq i idxs)
+			      (not (stmt-writes? e v)))))
+		      ;; two folds under different operators must not
+		      ;; share one table, so the key and the C++ name
+		      ;; both carry the operator
+		      (cons (cons v op)
+			    (vector (format "scm2cpp_ii_~a~a" (cname v)
+					    (if (eq? op '+) ""
+						(format "_~a" (cname op))))
+				    rank #f)))))
+	     keys)])
+    ;; The same (array, operator) wanted at two different extents
+    ;; cannot share one name; leave such an array to the per-nest path.
+    (filter (lambda (c)
+		(= 1 (length (filter (lambda (d) (equal? (car d) (car c))) cands))))
+	      cands)))
+(define (integ-emit V S Is Ns Z OP cname cexp)
+  (let* ([n (length Is)]
+	   [cis (map cname Is)] [cns (map cexp Ns)]
+	   [cv (cname V)] [cs (cname S)] [et (integ-elem-type Z)]
+	   [zeros (map (lambda (_) "0") cis)]
+	   [loops (string-join
+		   (map (lambda (ci cn) (format "for (int ~a = 0; ~a < ~a; ~a++)" ci ci cn ci))
+			cis cns)
+		   "\n")]
+	   [share (assoc (cons V OP) (integ-share-plan))]
+	   [tname (if share (vector-ref (cdr share) 0) "scm2cpp_ii")]
+	   [tag (caddr (integ-op-entry OP))]        ; C++ tag, #f for +
+	   [queries
+	    (if (eq? OP '+)
+		(format (string-append
+			 "~a {~n"
+			 "const int scm2cpp_lo[~a] = { ~a };~n"
+			 "const int scm2cpp_hi[~a] = { ~a };~n"
+			 "~a[ ~a ] = ~a.query(scm2cpp_lo, scm2cpp_hi);~n"
+			 "}")
+			loops
+			n (string-join zeros ", ") n (string-join cis ", ")
+			cs (integ-cexp-flatten cis cns) tname)
+		;; the origin-anchored fold is a single table read: no
+		;; inverse, hence any catalogued monoid
+		(format (string-append
+			 "~a {~n"
+			 "const int scm2cpp_hi[~a] = { ~a };~n"
+			 "~a[ ~a ] = ~a.prefix(scm2cpp_hi);~n"
+			 "}")
+			loops
+			n (string-join cis ", ")
+			cs (integ-cexp-flatten cis cns) tname))]
+	   [build
+	    (if (eq? OP '+)
+		(format (string-append
+			 "scm2cpp::integral_image<~a,~a> ~a;~n"
+			 "{ const int scm2cpp_dims[~a] = { ~a };~n"
+			 "~a.build(~a, scm2cpp_dims); }~n")
+			et n tname n (string-join (map (lambda (c) (format "int(~a)" c)) cns) ", ") tname cv)
+		(format (string-append
+			 "scm2cpp::monoid_table<~a,~a,scm2cpp::~a<~a>> ~a;~n"
+			 "{ const int scm2cpp_dims[~a] = { ~a };~n"
+			 "~a.build(~a, scm2cpp_dims, ~a); }~n")
+			et n tag et tname
+			n (string-join (map (lambda (c) (format "int(~a)" c)) cns) ", ")
+			tname cv (integ-id-cexp Z)))])
+    (cond
+     [(and share (vector-ref (cdr share) 2))
+	;; already built earlier in this write-free span; query only
+	queries]
+     [share
+	(vector-set! (cdr share) 2 #t)
+	(string-append build queries)]
+     [else (string-append "{ " build queries " }")])))
+(define (with-integ-share-plan Es cname thunk)
+  (parameterize ([integ-share-plan (append (integ-plan-sequence Es cname) (integ-share-plan))])
+    (thunk)))
+;; The C++ of EXPR as a table built and read, where it is a box-fold nest
+;; the hints allow; #f otherwise.  CNAME writes a variable, CEXP an
+;; expression, as the emitter does.
+(define (integ-boxsum-nest expr cname cexp)
+  (let-values ([(V S Is Ns Z OP) (integ-match-nest expr)])
+    (and V (integ-hinted? V (length Is))
+	 (integ-emit V S Is Ns Z OP cname cexp))))
+
+(module+ test
+  (require rackunit)
+  (define (nest op seed [v 'v] [s 's])
+    `(do ((i 0 (+ i 1))) ((= i n))
+       (do ((j 0 (+ j 1))) ((= j m))
+         (let ((acc ,seed))
+           (do ((a 0 (+ a 1))) ((= a (+ i 1)))
+             (do ((b 0 (+ b 1))) ((= b (+ j 1)))
+               (set! acc (,op acc (vector-ref ,v (+ (* a m) b))))))
+           (vector-set! ,s (+ (* i m) j) acc)))))
+  (define (matched e) (let-values ([(V S Is Ns Z OP) (integ-match-nest e)]) (list V S Is Ns Z OP)))
+  (check-equal? (matched (nest '+ 0)) '(v s (i j) (n m) 0 +))
+  ;; the seed must be the operator's identity, and the operator catalogued
+  (check-false (car (matched (nest '+ 1.0))))
+  (check-equal? (car (matched (nest '* 1.0))) 'v)
+  (check-false (car (matched (nest '- 0))))
+  ;; in place, the nest reads what it has overwritten
+  (check-false (car (matched (nest '+ 0 'v 'v))))
+  (define (emit e) (integ-boxsum-nest e symbol->string (lambda (x) (format "~a" x))))
+  (parameterize ([current-environment-variables (make-environment-variables)])
+    (check-false (emit (nest '+ 0)))		; no hint, no table
+    (putenv "SCM2CPP_INTEG" "v:3")
+    (check-false (emit (nest '+ 0)))		; a hint of another rank
+    (putenv "SCM2CPP_INTEG" "v")
+    (check-regexp-match #rx"integral_image<int,2> scm2cpp_ii;" (emit (nest '+ 0)))
+    (check-regexp-match #rx"monoid_table<double,2,scm2cpp::mt_mul<double>>" (emit (nest '* 1.0)))
+    ;; two nests over one array share a table: built once, unless v is written between
+    (define (builds Es)
+      (with-integ-share-plan Es symbol->string
+        (lambda () (map (lambda (e) (and (regexp-match? #rx"build" (or (emit e) "")) #t)) Es))))
+    (check-equal? (builds (list (nest '+ 0 'v 's) (nest '+ 0 'v 'u))) '(#t #f))
+    (check-equal? (builds (list (nest '+ 0 'v 's) '(vector-set! v 0 1) (nest '+ 0 'v 'u))) '(#t #f #t))
+    (check-equal? (integ-share-plan) '())))

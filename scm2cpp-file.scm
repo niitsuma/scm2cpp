@@ -365,6 +365,8 @@
                                                        [sz (format "  { scm2cpp::span<~a> s(~a, ~a); scm2cpp::cu::need_host(s); }\n" et n sz)]
                                                        [else (format "  scm2cpp::cu::need_host(~a_v);\n" n)])]
                                                 [_ ""])))
+                                     (apply string-append
+                                            (for/list ([g (capi-arrays)]) (format "  scm2cpp::cu::need_host(::~a);\n" g)))
                                      "  scm2cpp::cu::end_call();\n" post)
                                     post)
                                 (if (equal? (string-trim ret) "void") "" "  return scm2cpp_r;\n")))]

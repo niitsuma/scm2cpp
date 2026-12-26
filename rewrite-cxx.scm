@@ -8,6 +8,10 @@
 ;;;; all of them in order:
 ;;;;
 ;;;;   fold-big-constants      constant arithmetic beyond 32 bits
+;;;;   fractions-to-doubles    an exact fraction, 1/3: a division of ints
+;;;;   one-name-per-global     a second name for a top-level vector: a copy
+;;;;   top-level-in-order      a definition after a statement of the top
+;;;;                           level, a main that the program calls
 ;;;;   dynamic-when-resized    a constant-length vector assigned another length
 ;;;;   rows-from-the-start     a vector of numbers given rows later
 ;;;;   returned-parameters     a function handing back its own argument
@@ -32,7 +36,7 @@
 
 (provide same-in-cxx note-big-elements
          ;; the passes one by one, for tests
-         fold-big-constants dynamic-when-resized rows-from-the-start returned-parameters check-assigned-parameters check-written-results value-or do-results
+         fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters check-assigned-parameters check-written-results value-or do-results
          order-arguments distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
          vref-root vref-depth fresh-vector? sexp-has? flatten-symbols param-names)
@@ -117,6 +121,152 @@
 			 (if (null? ys) acc (let ([y (f x (car ys))]) (loop y (cdr ys) (cons y acc)))))])
 	 (if (andmap int32? partial) e (apply f a b)))]
       [_ e])))
+
+;; An exact fraction is a double divided: C++ reads 1/3 as a division of
+;; ints, 0.  C++ has no exact fractions, so what is computed with one is a
+;; double here, as the quotient of two integers is.  A number quoted, '5,
+;; is the number.
+(define (fractions-to-doubles e)
+  (match e
+    [(? number?)
+     (cond [(or (not (rational? e)) (inexact? e) (integer? e)) e]
+	   [(< (max (abs (numerator e)) (denominator e)) (expt 2 53)) ; both doubles exactly
+	    `(/ ,(exact->inexact (numerator e)) ,(denominator e))]
+	   [else (exact->inexact e)])]
+    [`(quote ,(? number? n)) (fractions-to-doubles n)]
+    [_ (map-subexprs fractions-to-doubles e)]))
+
+;; what a form of the top level defines, or #f
+(define (own-name f) (match f [(list* 'define (cons (? symbol? n) _) _) n] [(list* 'define (? symbol? n) _) n] [_ #f]))
+;; the names some set! of E assigns
+(define (assigned-names e)
+  (let ([h (make-hasheq)])
+    (let walk ([e e])
+      (match e [(list 'set! (? symbol? x) _) (hash-set! h x #t)] [(list* 'quote _) (void)] [_ (void)])
+      (when (pair? e) (walk (car e)) (walk (cdr e))))
+    h))
+;; E with X written as V, quoted data left
+(define (put-for x v e)
+  (let walk ([e e])
+    (cond [(eq? e x) v]
+	  [(and (pair? e) (eq? (car e) 'quote)) e]
+	  [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
+	  [else e])))
+
+;; A second name for a top-level vector, (define w v), or for a row of
+;; one, (define r (vector-ref m 1)), is that vector, where a C++ global
+;; would be a copy of it: the program is written with the first name.
+;; Not where one of the two is assigned, and a row only where r is seen
+;; to be a vector and m keeps its rows, being indexed and nothing else.
+(define (one-name-per-global prog)
+  (define assigned (assigned-names prog))
+  (define (steady? x) (not (hash-ref assigned x #f)))
+  (define (uses e x)			; how X is used: at, slot (a slot set), whole
+    (let walk ([e e])
+      (match e
+	[(? symbol?) (if (eq? e x) '(whole) '())]
+	[(list 'quote _) '()]
+	[(list 'define (== x) v) (walk v)]
+	[(list (or 'vector-ref 'vector-length) (== x) es ...) (cons 'at (append-map walk es))]
+	[(list 'vector-set! (== x) es ...) (cons 'slot (append-map walk es))]
+	[(cons a b) (let args ([us (walk a)] [b b]) (if (pair? b) (args (append us (walk (car b))) (cdr b)) (append us (walk b))))]
+	[_ '()])))
+  (let loop ([fs (program-forms prog)] [seen '()] [variables '()])
+    (match fs
+      ['() (if (= (length seen) (length (program-forms prog))) prog (with-forms prog (reverse seen)))]
+      [(cons (and f `(define ,(? symbol? w) ,v)) more)
+       (define others (append seen more))
+       (define second?
+	 (and (steady? w)
+	      (match v
+		[(? symbol?) (and (memq v variables) (steady? v))]
+		[`(vector-ref ,(? symbol? m) ,(? exact-integer?))
+		 (and (memq m variables) (steady? m)
+		      (pair? (remq* '(whole) (uses others w)))
+		      (andmap (lambda (u) (eq? u 'at)) (uses others m)))]
+		[_ #f])))
+       (if second?
+	   (loop (put-for w v more) (put-for w v seen) variables)
+	   (loop more (cons f seen) (cons w variables)))]
+      [(cons f more) (loop more (cons f seen) variables)])))
+
+;; C++ gives the globals their values, then runs main, and the statements
+;; of the top level are put in main (extract-main, alpha-conv.scm).  A
+;; definition after such a statement takes the statements since the last
+;; one with it, unless its value is made of constants:
+;;   (set! x 5) (define y (+ x 1))
+;; is
+;;   (define (y-value) (set! x 5) (+ x 1)) (define y (y-value))
+;; main is C++'s own, to be called by nobody: a program that calls its
+;; main in another way than by one (main) after the definitions gets it
+;; under the name main-program.  And (define f (lambda ..)) is a function.
+(define (top-level-in-order prog)
+  (define assigned (assigned-names prog))
+  (define forms
+    (map (lambda (f)
+	   (match f
+	     [`(define ,(? symbol? n) (lambda ,ps ,body ..1)) #:when (not (hash-ref assigned n #f)) `(define (,n . ,ps) ,@body)]
+	     [_ f]))
+	 (program-forms prog)))
+  (define tops (filter-map own-name forms))
+  (define used (all-symbols prog))
+  (define (fresh base)
+    (let ([s (string->symbol base)])
+      (cond [(hash-ref used s #f) (fresh (string-append base "-2"))]
+	    [else (hash-set! used s #t) s])))
+  (define constants (make-hasheq))	; the globals that are one number from the start on
+  (define (constant? v)
+    (match v
+      [(? symbol?) (hash-ref constants v #f)]
+      [(list 'quote _) #t]
+      [(list (and op (or '+ '- '* '/ 'sqrt 'exp 'log 'abs 'max 'min 'quotient 'remainder 'modulo 'expt)) es ...)
+       (and (not (memq op tops)) (andmap constant? es))]
+      [_ (not (pair? v))]))
+  (define (early? v)			; the same value before the statements as after them?
+    (match v
+      [(list* (or 'lambda 'delay 'make-promise) _) #t]
+      [(list (or 'vector 'make-vector 'list 'make-list 'make-hash) es ...) (andmap early? es)]
+      [_ (constant? v)]))
+  (define (definition? f) (and (pair? f) (memq (car f) '(define define-values define-record-type quote)) #t)) ; quote: a mark, '(int64-elements v)
+  ;; a statement inside an expression is a C++ lambda, which has nothing
+  ;; to capture outside a function
+  (define (statement-in? v)
+    (match v
+      [(list* 'begin _) #t]
+      [(list* (or 'quote 'lambda 'delay 'make-promise) _) #f]
+      [(list* (or 'let 'let* 'letrec 'letrec* 'do) (? list? bs) _)
+       (ormap (lambda (b) (and (list? b) (>= (length b) 2) (statement-in? (cadr b)))) bs)]
+      [(list es ...) (ormap statement-in? es)]
+      [_ #f]))
+  (define-values (definitions statements)
+    (let loop ([fs forms] [defs '()] [waiting '()])
+      (match fs
+	['() (values (reverse defs) (reverse waiting))]
+	[(cons `(define ,(? symbol? x) (begin ,ss ..1 ,v)) more)
+	 (loop (cons `(define ,x ,v) more) defs (append (reverse ss) waiting))]
+	[(cons (and f `(define ,(? symbol? x) ,v)) more)
+	 (when (and (constant? v) (not (hash-ref assigned x #f))) (hash-set! constants x #t))
+	 (if (or (early? v) (and (null? waiting) (not (statement-in? v))))
+	     (loop more (cons f defs) waiting)
+	     (let ([first (fresh (format "~a-value" x))])
+	       (loop more (list* `(define ,x (,first)) `(define (,first) ,@(reverse waiting) ,v) defs) '())))]
+	[(cons (? definition? f) more) (loop more (cons f defs) waiting)]
+	[(cons f more) (loop more defs (cons f waiting))])))
+  ;; the calls of main: one, by the last statements, is C++'s
+  (define (mentions e) (cond [(eq? e 'main) 1] [(pair? e) (if (eq? (car e) 'quote) 0 (+ (mentions (car e)) (mentions (cdr e))))] [else 0]))
+  (define own? (and (memq 'main tops) #t))
+  (define again? (and own? (> (- (mentions definitions) 1) 0)))
+  (define twice? (and own? (> (mentions statements) (if (member '(main) statements) 1 0))))
+  (define ordered
+    (cond [(or again? twice?)
+	   (let ([other (fresh "main-program")])
+	     (append (put-for 'main other definitions)
+		     (put-for 'main other statements)
+		     (if (member '(main) forms) '() (list (list other)))))]
+	  [else (append definitions statements)]))
+  (cond [(equal? ordered (program-forms prog)) prog]
+	;; nothing moved but statements among the definitions: as it was
+	[else (with-forms prog (if (and (null? statements) (or again? twice?) (member '(main) forms)) (append ordered (list '(define (main) 0))) ordered))]))
 
 ;; The names of the vectors an integer literal beyond 32 bits is put
 ;; into, and of the parameters they are passed to: their elements are
@@ -1351,8 +1501,8 @@
 ;; a name is one variable there, whatever another function calls its own.
 (define (same-in-cxx prog)
   (unresolve-scopes
-   (globals-first (locals-off-globals (distinct-names (order-arguments (do-results (value-or (check-written-results (check-assigned-parameters (returned-parameters (rows-from-the-start (dynamic-when-resized (fold-big-constants
-     (resolve-scopes prog)))))))))))))))
+   (globals-first (locals-off-globals (distinct-names (order-arguments (do-results (value-or (check-written-results (check-assigned-parameters (returned-parameters (rows-from-the-start (dynamic-when-resized (top-level-in-order (one-name-per-global (fractions-to-doubles (fold-big-constants
+     (resolve-scopes prog))))))))))))))))))
 
 (module+ test
   (require rackunit)
@@ -1360,6 +1510,32 @@
   ;; nothing to do: the program comes back as it was
   (let ([p '(begin (define (f x) (+ x 1)) (define (main) (display (f 2)) 0))])
     (check-equal? (run p) p))
+  ;; a fraction, wherever a value stands; a quoted list stays
+  (check-equal? (run '(begin (define (f x) (* 1/3 x)) (define (main) (display (f -5/4)) (display '7) (display '(1/2)) 0)))
+                '(begin (define (f x) (* (/ 1.0 3) x)) (define (main) (display (f (/ -5.0 4))) (display 7) (display '(1/2)) 0)))
+  ;; a second name for a top-level vector, or for a row, is the vector
+  (check-equal? (run '(begin (define (f) (+ 1 (vector-ref w 0))) (define v (vector 1 2)) (define w v) (vector-set! w 0 5) (display (f))))
+                '(begin (define v (vector 1 2)) (define (f) (+ 1 (vector-ref v 0))) (vector-set! v 0 5) (display (f))))
+  (check-equal? (run '(begin (define m (vector (vector 1 2) (vector 3 4))) (define r (vector-ref m 1)) (vector-set! r 0 5)))
+                '(begin (define m (vector (vector 1 2) (vector 3 4))) (vector-set! (vector-ref m 1) 0 5)))
+  ;; ... not a number read there, a row of rows that move, a name assigned
+  (for ([p '((begin (define v (vector 1 2)) (define x (vector-ref v 0)) (vector-set! v 0 5) (display x))
+             (begin (define m (vector (vector 1 2) (vector 3 4))) (define r (vector-ref m 1)) (vector-set! m 1 (vector 5 6)) (display (vector-ref r 0)))
+             (begin (define n 1) (define k n) (set! n 5) (display k)))])
+    (check-equal? (one-name-per-global p) p))
+  ;; the statements before a definition are run before it, where that can be told
+  (check-equal? (run '(begin (define x 1) (set! x 5) (define n 10) (define v (make-vector (* n 2) 0.0)) (define y (+ x n)) (display y)))
+                '(begin (define x 1) (define n 10) (define v (make-vector (* n 2) 0.0))
+                        (define (y-value) (set! x 5) (+ x n)) (define y (y-value)) (display y)))
+  (check-equal? (run '(begin (define a (+ 1 (begin (display "a") 2))) (define b (begin (display "b") 3)) (define (main) (display b) 0)))
+                '(begin (define (a-value) (+ 1 (begin (display "a") 2))) (define a (a-value)) (define b 3) (define (main) (display b) 0) (display "b")))
+  ;; main is called once, by C++
+  (let ([p '(begin (define (main) (display 1) 0) (main))]) (check-equal? (run p) p))
+  (check-equal? (run '(begin (define main (lambda () (display 1) 0)) (define (again) (main)) (again)))
+                '(begin (define (main-program) (display 1) 0) (define (again) (main-program)) (again) (main-program)))
+  (check-equal? (run '(begin (define (f) 2) (define (main) (display 1) 0) (main) (define k (f))))
+                '(begin (define (f) 2) (define (main-program) (display 1) 0)
+                        (define (k-value) (main-program) (f)) (define k (k-value)) (define (main) 0)))
   ;; an accessor is read in place, a top-level vector's too
   (check-equal? (run '(begin (define g (vector (vector 1 2) (vector 3 4)))
                              (define (row i) (vector-ref g i))

@@ -17,7 +17,6 @@
 
 (require srfi/1)
 (require "type-symbols.scm")
-(require "type-infer-util.scm")
 (require "custom-binding.scm")
 
 ;;;; ---------------- type variables and substitution ----------------
@@ -89,10 +88,18 @@
     [(and (tvar? b0) (hash-has-key? subst b0)
           (number-t? (walk b0)) (number-t? (walk a0)))
      (hash-set! subst (last-tvar b0) (wider-number (walk b0) (walk a0))) #t]
-    [else (unify-walked! a0 b0)]))
+    [else (and (unify-walked! a0 b0) (begin (keep-open-too! a0 b0) #t))]))
 
 ;; the open vector types made where two constant lengths met
 (define kept-open (make-weak-hasheq))
+;; A parameter A0 handed such a vector B0 is a view for good: one without
+;; a length yet stays so, one that has taken a constant length gives it up
+;; (the vector it took the length from keeps its own).
+(define (keep-open-too! a0 b0)
+  (let ([a (walk a0)] [b (walk b0)])
+    (when (and (vec-type? a) (vec-type? b) (hash-ref kept-open b #f) (not (hash-ref kept-open a #f)))
+      (cond [(eq? (cadr a) 'unsized) (hash-set! kept-open a #t)]
+            [(and (tvar? a0) (exact-integer? (cadr a))) (hash-set! subst (last-tvar a0) b)]))))
 (define (unify-walked! a b)
   (let ([a (walk a)] [b (walk b)])
     (cond
@@ -127,12 +134,13 @@
                [(and (eq? (cadr b) 'unsized) (not (eq? (cadr a) 'unsized)))
                 (for ([(k v) subst])
                   (when (eq? v b) (hash-set! subst k a)))]
-               ;; Two constant lengths that differ -- a function handed
+               ;; A constant length and another, or one known only when the
+               ;; program runs -- a function handed
                ;; arrays of 3 and of 4 elements: the variable both reach
                ;; (its parameter) has an open extent, a view of either.
                ;; The first length used to win, and the other call did
                ;; not compile.
-               [(and (exact-integer? (cadr a)) (exact-integer? (cadr b)) (not (= (cadr a) (cadr b))))
+               [(and (or (exact-integer? (cadr a)) (exact-integer? (cadr b))) (not (equal? (cadr a) (cadr b))))
                 (let ([open (list 'make-vector 'unsized (caddr a))])
                   (hash-set! kept-open open #t)	; a later fixed length does not close it
                   (for ([(k v) subst])
@@ -282,6 +290,20 @@
     (if (and (number-t? wa) (number-t? wb))
         (wider-number wa wb)
         (resolve a))))
+
+;; The type of a vector's elements when it holds an A and a B: the wider
+;; when both are numbers, and for rows, rows of the wider elements -- in
+;; (vector (vector 1 2) (vector 3 4.5)) the first row holds doubles too.
+;; A itself where B adds nothing.
+(define (wider-element a b)
+  (let ([wa (walk a)] [wb (walk b)])
+    (cond
+      [(and (number-t? wa) (number-t? wb))
+       (if (eq? (wider-number wa wb) wa) a (widenable wb))]
+      [(and (vec-type? wa) (vec-type? wb))
+       (let ([t (wider-element (caddr wa) (caddr wb))])
+         (if (eq? t (caddr wa)) a (list 'make-vector (cadr wa) t)))]
+      [else a])))
 
 ;; A branch still open beside one without a value -- the loop's own call
 ;; in (if (= i n) (display a) (lp (+ i 1))) -- has none either, unless
@@ -442,7 +464,7 @@
                       [(andmap (lambda (t) (number-t? (walk t))) ts)
                        (widenable (for/fold ([w (walk (car ts))]) ([t (cdr ts)])
                                     (wider-number w (walk t))))]
-                      [else (widenable (car ts))])))]
+                      [else (widenable (for/fold ([w (car ts)]) ([t (cdr ts)]) (wider-element w t)))])))]
        [`(vector-length ,v) (infer env v) Int]
        ;; Hash tables. The table's key and value types are whatever its
        ;; uses unify them with; a table only ever created stays open and

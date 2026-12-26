@@ -34,7 +34,8 @@
 
 (require (only-in (file "rewrite-driver.scm") derive-fixpoint/log)
          (only-in (file "rewrite-raise.scm") raise-loops)
-         (only-in (file "rewrite-incremental.scm") walk-collect written-vars)
+         (only-in (file "rewrite-incremental.scm") written-vars)
+         (only-in (file "sexp-walk.scm") walk-collect)
          (only-in (file "rewrite-invariant.scm") hoist-invariant-products memo-invariant-calls)
          (only-in (file "rewrite-cost.scm") program-cost poly<?))
 

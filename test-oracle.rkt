@@ -24,8 +24,7 @@
 ;;;; both parse as numbers agree within SCM2CPP_TOL (default 1e-5, relative);
 ;;;; #t and #f compare equal to 1 and 0; anything else must match exactly.
 
-(require racket/list
-         racket/string
+(require racket/string
          (only-in racket/promise [force rkt-force] promise?)
          (only-in "scm-include.rkt" read-source-forms))
 
@@ -150,7 +149,8 @@
       (collect-macros (append builtin-forms (read-forms path)) ns))
     (for ([f forms])
       (eval (patch-one-armed-if (expand-macros f macros))))
-    (when (namespace-variable-value 'main #t (lambda () #f))
+    ;; a program that does not call its main itself has it called, as C++ does
+    (when (and (namespace-variable-value 'main #t (lambda () #f)) (not (member '(main) forms)))
       (void (eval '(main))))))
 
 ;;;; ---- comparing the two outputs --------------------------------------
