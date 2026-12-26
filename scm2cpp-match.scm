@@ -44,6 +44,15 @@
         [else (hash-set! shared-param-granted f (cons i (hash-ref shared-param-granted f '())))
               (set! shared-param-changed #t)
               #t]))
+;; A function that makes such an array and returns it: the type it is
+;; held by is the function's return type, and each caller's name for the
+;; result is declared with it.  function -> the type's text, found while
+;; the function is written and used from the next writing on.
+(define shared-return-types (make-hasheq))
+(define (shared-return-set! f t)
+  (unless (equal? (hash-ref shared-return-types f #f) t)
+    (if t (hash-set! shared-return-types f t) (hash-remove! shared-return-types f))
+    (set! shared-param-changed #t)))
 (define (shared-param-refuse! f i)
   (hash-set! shared-param-refused (cons f i) #t)
   (hash-set! shared-param-granted f (remv i (hash-ref shared-param-granted f '())))
@@ -53,6 +62,7 @@
 (define (emit-settled forms)
   (hash-clear! shared-param-granted)
   (hash-clear! shared-param-refused)
+  (hash-clear! shared-return-types)
   (let loop ([k 0])
     (set! shared-param-changed #f)
     (let* ([out (open-output-string)] [err (open-output-string)]
@@ -673,6 +683,8 @@
 
 ;; the definition of each top-level function, by name
 (define top-function-forms (make-hasheq))
+;; the program's other top-level forms
+(define top-other-forms '())
 (define (compute-mutation-summaries! prog)
   (collect-row-aliases! prog)
   (collect-shared-names! prog)
@@ -680,6 +692,9 @@
   (let ([defs (filter (lambda (f) (match f [`(define (,_ ,_ ...) ,_ ...) #t] [_ #f]))
 		      (match prog [`(begin ,forms ...) forms] [_ (list prog)]))])
     (hash-clear! top-function-forms)
+    (set! top-other-forms
+	  (filter (lambda (f) (not (memq f defs)))
+		  (match prog [`(begin ,forms ...) forms] [_ (list prog)])))
     (for ([d defs])
       (match d [`(define (,f ,_ ...) ,_ ...)
                 (hash-set! mutation-summary f '())
@@ -1695,6 +1710,9 @@
   ;;;; a running sum written back elementwise is a scan, and one that is not
   ;;;; written back is a reduction.
   (define (thrust-mode?) (equal? (getenv "SCM2CPP_PARALLEL") "thrust"))
+  ;; the vectors that are handed whole to something: neither device
+  ;; vectors (thrust) nor plain arrays (gpu), but what the functions take
+  (define thrust-host-vars (make-hasheq))
   ;;;; The integral-image rewrite, selected through SCM2CPP_INTEG.
   ;;;;
   ;;;; The value is either "auto", applying the rewrite wherever a box-sum
@@ -1962,21 +1980,21 @@
   (define (thrust-scan bindings pred E)
     (match (list bindings pred E)
       [(list (list (list i 0 `(+ ,i2 1)))
-	     (list `(= ,i3 ,_) _ ...)
+	     (list `(= ,i3 ,n) _ ...)
 	     (list `(set! ,acc (+ ,acc2 (vector-ref ,v ,i4)))
 		   `(vector-set! ,sv ,i5 ,acc3)))
        (and (eq? i i2) (eq? i i3) (eq? i i4) (eq? i i5)
 	    (eq? acc acc2) (eq? acc acc3)
-	    (cons v sv))]
+	    (list v sv n acc))]
       [_ #f]))
   ;; (do ((i 0 (+ i 1))) ((= i N) _) (set! acc (+ acc (vector-ref v i))))
   (define (thrust-reduce bindings pred E)
     (match (list bindings pred E)
       [(list (list (list i 0 `(+ ,i2 1)))
-	     (list `(= ,i3 ,_) _ ...)
+	     (list `(= ,i3 ,n) _ ...)
 	     (list `(set! ,acc (+ ,acc2 (vector-ref ,v ,i4)))))
        (and (eq? i i2) (eq? i i3) (eq? i i4) (eq? acc acc2)
-	    (cons v acc))]
+	    (list v acc n))]
       [_ #f]))
   ;; Returns the replacement expression, or #f to fall through to a for loop.
   (define (thrust-loop bindings pred E)
@@ -1984,16 +2002,22 @@
 	 (let ([sc (thrust-scan bindings pred E)])
 	   (if sc
 	       (begin
-		 (c-includes-adds (list "<thrust/scan.h>" "<thrust/device_vector.h>"))
-		 (format "thrust::inclusive_scan(~a.begin(),~a.end(),~a.begin())"
-			 (cname (car sc)) (cname (car sc)) (cname (cdr sc))))
+		 (c-includes-adds (list "<thrust/scan.h>" "<thrust/device_vector.h>"
+					"<thrust/transform.h>" "<thrust/functional.h>"
+					"<thrust/iterator/constant_iterator.h>"))
+		 ;; the loop's own count, not the container's length; the
+		 ;; sum starts from what the accumulator holds and ends in it
+		 (let ([v (cname (car sc))] [sv (cname (cadr sc))] [n (cexp (caddr sc))]
+		       [acc (cname (cadddr sc))])
+		   (format "if((~a)>0){ thrust::inclusive_scan(~a.begin(),~a.begin()+(~a),~a.begin()); if(~a!=0) thrust::transform(~a.begin(),~a.begin()+(~a),thrust::make_constant_iterator(~a),~a.begin(),thrust::plus<decltype(~a)>()); ~a = ~a[(~a)-1]; }"
+			   n v v n sv acc sv sv n acc sv acc acc sv n)))
 	       (let ([rd (thrust-reduce bindings pred E)])
 		 (and rd
 		      (begin
 			(c-includes-adds (list "<thrust/reduce.h>" "<thrust/device_vector.h>"))
-			(format "~a = thrust::reduce(~a.begin(),~a.end(),~a)"
-				(cname (cdr rd)) (cname (car rd)) (cname (car rd))
-				(cname (cdr rd))))))))))
+			(format "~a = thrust::reduce(~a.begin(),~a.begin()+(~a),~a)"
+				(cname (cadr rd)) (cname (car rd)) (cname (car rd))
+				(cexp (caddr rd)) (cname (cadr rd))))))))))
   (define pre-cfun "")
   (define post-cfun "")
   (define (add-pre-cfun str) (set! pre-cfun (str-a pre-cfun str)))
@@ -3237,11 +3261,15 @@
       ;; in device memory, and offloading a boost::array is not portable, so
       ;; under gpu a plain array is emitted and filled by a loop.
       (cond
-       [(equal? (getenv "SCM2CPP_PARALLEL") "thrust")
+       ;; one handed whole to a function stays a host array: the
+       ;; function's parameter is a host array or a view
+       [(and (equal? (getenv "SCM2CPP_PARALLEL") "thrust")
+	     (not (hash-ref thrust-host-vars X #f)))
 	(c-includes-add "<thrust/device_vector.h>")
 	(format "thrust::device_vector<~a> ~a(~a,~a)"
 		(vector-elem-cpptype X V) (cexp X) N (cexp V))]
-       [(equal? (getenv "SCM2CPP_PARALLEL") "gpu")
+       [(and (equal? (getenv "SCM2CPP_PARALLEL") "gpu")
+	     (not (hash-ref thrust-host-vars X #f)))
 	(format "~a ~a[~a]; for(int scm2cpp_i=0;scm2cpp_i<~a;scm2cpp_i++) ~a[scm2cpp_i]=~a"
 		(vector-elem-cpptype X V) (cexp X) N N (cexp X) (cexp V))]
        ;; A large one does not fit the stack (8 MB by default; the
@@ -3573,20 +3601,97 @@
              (ormap walk args))]
         [(? pair?) (and (list? e) (ormap walk e))]
         [_ #f])))
-  (define (rows-local? v body)		; v only read, written and measured
+  ;; the variable a function's body ends with, bound by a let the body ends with
+  (define (tail-bound-var body)
+    (and (pair? body) (list? body)
+         (match (last body)
+           [`(,(or 'let 'let*) (,(? pair? bs) ...) ,es ...)
+            #:when (pair? es)
+            (let ([t (last es)])
+              (if (and (symbol? t) (assq t bs)) t (tail-bound-var es)))]
+           [`(begin ,es ...) (tail-bound-var es)]
+           [_ #f])))
+  ;; body without v as the value it ends with
+  (define (drop-tail-var body v)
+    (cond [(not (and (pair? body) (list? body))) body]
+          [else
+           (let ([t (last body)] [front (drop-right body 1)])
+             (match t
+               [(== v eq?) front]
+               [`(,(and k (or 'let 'let*)) (,(? pair? bs) ...) ,es ...)
+                (append front (list `(,k ,bs ,@(drop-tail-var es v))))]
+               [`(begin ,es ...) (append front (list `(begin ,@(drop-tail-var es v))))]
+               [_ body]))]))
+  ;; every call of F in the program is held by a name used as rows-local?
+  ;; allows, or indexed where it stands; and there is such a call
+  (define (return-held-ok? F)
+    (define calls 0)
+    (define (walk e)
+      (match e
+        [`(quote ,_) #t]
+        [(? symbol?) (not (eq? e F))]
+        [`(,(or 'vector-ref 'vector-length) (,(== F eq?) ,args ...) ,rest ...)
+         (set! calls (+ calls 1))
+         (and (andmap walk args) (andmap walk rest))]
+        [`(,(and k (or 'let 'let*)) (,(? pair? bs) ...) ,es ...)
+         #:when (ormap (lambda (b) (match b [`(,(? symbol?) (,(== F eq?) ,_ ...)) #t] [_ #f])) bs)
+         (let loop ([bs bs])
+           (cond [(null? bs) (andmap walk es)]
+                 [else
+                  (match (car bs)
+                    [`(,(? symbol? h) (,(== F eq?) ,args ...))
+                     (set! calls (+ calls 1))
+                     (and (andmap walk args)
+                          (rows-local? h (if (eq? k 'let) es (append (map cdr (cdr bs)) es)))
+                          (loop (cdr bs)))]
+                    [`(,_ ,init) (and (walk init) (loop (cdr bs)))]
+                    [_ #f])]))]
+        [(? pair?) (and (walk (car e)) (walk (cdr e)))]
+        [_ #t]))
+    (set! rows-local-asking #t)
+    (begin0
+      (and (for/and ([(g d) top-function-forms])
+             (match d
+               [`(define (,_ ,_ ...) ,body ...) (walk body)]
+               [_ #t]))
+           (walk top-other-forms)
+           (> calls 0))
+      (set! rows-local-asking #f)))
+  (define return-candidate #f)
+  (define rows-local-asking #f)
+  (define (rows-local? v body0)		; v only read, written and measured
+    (define body (if (and return-candidate (eq? v return-candidate)) (drop-tail-var body0 v) body0))
     (let walk ([e body])
       (match e
         [`(quote ,_) #t]
         [(? symbol?) (not (eq? e v))]
         [`(,(or 'vector-ref 'vector-length) ,(== v eq?) ,rest ...) (andmap walk rest)]
         [`(vector-set! ,(== v eq?) ,rest ...) (andmap walk rest)]
+        ;; what a call that returns its argument was rewritten to
+        [`(,(or 'vector-ref 'vector-length) (begin ,pre ... ,(== v eq?)) ,rest ...)
+         (and (andmap walk pre) (andmap walk rest))]
+        ;; a second name for it, used the same way
+        [`(,(and k (or 'let 'let*)) (,(? pair? bs) ...) ,es ...)
+         #:when (ormap (lambda (b) (match b [`(,(? symbol?) ,(== v eq?)) #t] [_ #f])) bs)
+         (let loop ([bs bs])
+           (cond [(null? bs) (andmap walk es)]
+                 [else
+                  (match (car bs)
+                    [`(,(? symbol? h) ,(== v eq?))
+                     (and (rows-local? h (if (eq? k 'let) es (append (map cdr (cdr bs)) es)))
+                          (loop (cdr bs)))]
+                    [`(,_ ,init) (and (walk init) (loop (cdr bs)))]
+                    [_ #f])]))]
         ;; a closure holds it by the type it is declared with (shared-decl-types)
         [`(lambda ,_ ,es ...) (andmap walk es)]
         ;; handed to a function of the program, which then takes it as it is held
         [`(,(? symbol? f) ,args ...)
          #:when (and (shared-here?) (hash-has-key? mutation-summary f) (memq v args))
          (for/and ([a args] [i (in-naturals)])
-           (if (eq? a v) (shared-param-ok? f i) (walk a)))]
+           (cond [(not (eq? a v)) (walk a)]
+                 ;; asked only: nothing is granted while a question is put
+                 [rows-local-asking (not (hash-ref shared-param-refused (cons f i) #f))]
+                 [else (shared-param-ok? f i)]))]
         [(? pair?) (and (walk (car e)) (walk (cdr e)))]
         [_ #t])))
   (define (count-mentions e x)
@@ -3640,6 +3745,78 @@
                            [(? pair?) (and (list? e) (ormap walk e))]
                            [_ #f])))))]
            [_ #f])))
+  ;; (array row #f #f) for each (vector-set! array i row) of two names in
+  ;; body, and (array row f j) for each call of a function f of the
+  ;; program that does this with the two parameters; j is the row's index
+  (define (row-stores body)
+    (let walk ([e body] [acc '()])
+      (match e
+        [`(quote ,_) acc]
+        [`(vector-set! ,(? symbol? m) ,i ,(? symbol? x)) (walk i (cons (list m x #f #f) acc))]
+        [`(,(? symbol? f) ,args ...)
+         #:when (hash-has-key? top-function-forms f)
+         (let ([acc (for*/fold ([acc acc]) ([(a i) (in-indexed args)] [(b j) (in-indexed args)])
+                      (if (and (symbol? a) (symbol? b) (not (= i j)) (param-stores-row? f i j '()))
+                          (cons (list a b f j) acc)
+                          acc))])
+           (for/fold ([acc acc]) ([a args]) (walk a acc)))]
+        [(? pair?) (if (list? e) (for/fold ([acc acc]) ([x e]) (walk x acc)) acc)]
+        [_ acc])))
+  (define (param-stores-row? f i j seen)
+    (define d (hash-ref top-function-forms f #f))
+    (and d (not (member (list f i j) seen))
+         (match d
+           [`(define (,_ ,ps ...) ,body ...)
+            (and (< i (length ps)) (< j (length ps))
+                 (let ([pm (list-ref ps i)] [pr (list-ref ps j)] [seen (cons (list f i j) seen)])
+                   (and (symbol? pm) (symbol? pr)
+                        (let walk ([e body])
+                          (match e
+                            [`(quote ,_) #f]
+                            [`(vector-set! ,(== pm eq?) ,_ ,(== pr eq?)) #t]
+                            [`(,(? symbol? g) ,args ...)
+                             #:when (hash-has-key? top-function-forms g)
+                             (or (for*/or ([(a k) (in-indexed args)] [(b l) (in-indexed args)])
+                                   (and (eq? a pm) (eq? b pr) (not (= k l))
+                                        (param-stores-row? g k l seen)))
+                                 (ormap walk args))]
+                            [(? pair?) (and (list? e) (ormap walk e))]
+                            [_ #f])))))]
+           [_ #f])))
+  ;; x, put into a slot somewhere in the forms, is seen again: named
+  ;; after the store, or stored inside a loop (so into several slots).
+  ;; A vector made, filled and put away once is no shared vector.
+  (define (used-after-store? x forms)
+    (define (stores? f) (ormap (lambda (s) (eq? (cadr s) x)) (row-stores (list f))))
+    (define (loop? f)
+      (match f
+        [`(do ,_ ...) #t]
+        [`(let ,(? symbol?) ,_ ...) #t]
+        [`(,(or 'for-each 'vector-for-each 'map) ,_ ...) #t]
+        [_ #f]))
+    (let seq ([fs forms])
+      (cond [(not (pair? fs)) #f]
+            [(and (pair? (car fs)) (list? (car fs)) (stores? (car fs)))
+             (let ([f (car fs)])
+               (or (> (count-mentions (cdr fs) x) 0)
+                   (loop? f)
+                   (seq (cdr f))
+                   (seq (cdr fs))))]
+            [else (seq (cdr fs))])))
+  ;; (init . scope) of the let in body that binds x
+  (define (let-scope-of x body)
+    (let find ([e body])
+      (match e
+        [`(quote ,_) #f]
+        [`(,(and k (or 'let 'let*)) (,(? pair? bs) ...) ,es ...)
+         (or (let loop ([bs bs])
+               (cond [(null? bs) #f]
+                     [(and (eq? (caar bs) x) (pair? (cdar bs)))
+                      (cons (cadar bs) (if (eq? k 'let) es (append (map cdr (cdr bs)) es)))]
+                     [else (loop (cdr bs))]))
+             (ormap find (cdr e)))]
+        [(? pair?) (and (list? e) (ormap find e))]
+        [_ #f])))
   (define (shared-here?)		; not where the arrays go to a device
     (not (member (getenv "SCM2CPP_PARALLEL") '("cuda" "gpu" "acc" "thrust"))))
   (define (shared-kind v init body)
@@ -3655,7 +3832,8 @@
                 [`(let ,(? list? bs) ,es ...)
                  (or (for/or ([b bs])
                        (match b
-                         [`(,(? symbol? m) (vector ,xs ...))
+                         [(or `(,(? symbol? m) (vector ,xs ...))
+                              `(,(? symbol? m) (make-vector ,_ ,xs ...)))
                           #:when (memq v xs)
                           (and (> (count-mentions body v) 1)
                                (or (elements-written? m es) (elements-written? v es))
@@ -3669,6 +3847,29 @@
                          (format "(vector ..) holds ~a, which is used again: one shared vector in Scheme but a copy per place in C++, and it is written: the results can differ"
                                  (cname v)))
                  'handle))]
+      ;; a named vector put into a slot of an array, and used again
+      [(and (fresh-row? init) (not (nested-rows? v))
+            (let ([st (filter (lambda (s) (eq? (cadr s) v)) (row-stores body))])
+              (and (pair? st) st)))
+       => (lambda (st)
+            (define (callee-ok?)
+              (for/and ([s st]) (or (not (caddr s)) (shared-param-ok? (caddr s) (cadddr s)))))
+            (define (text m)
+              (format "~a is put into a slot of ~a and used again: one shared vector in Scheme but a copy in C++, and it is written: the results can differ"
+                      (cname v) (cname m)))
+            (define m (car (car st)))
+            (cond
+              [(for/or ([s st]) (memq (hash-ref shared-vars (car s) #f) '(rows-same rows-list rows-own)))
+               (and (decide (callee-ok?) (text m)) 'handle)]
+              [(not (used-after-store? v body)) #f]
+              [else
+               (let ([sc (let-scope-of m body)])
+                 (cond
+                   [(and sc (fresh-row? (car sc)))
+                    (and (or (elements-written? m (cdr sc)) (elements-written? v body))
+                         (decide (and (rows-local? m (cdr sc)) (callee-ok?)) (text m))
+                         'handle)]
+                   [else (and (elements-written? v body) (decide #f (text m)) #f)]))]))]
       ;; (vector r r) that is no array bound by let: handed on as it is made
       [(and (fresh-row? init) (not (nested-rows? v))
             (let find ([e body])
@@ -3682,7 +3883,10 @@
       [else
        (or
         (match init
-          [`(make-vector ,_ ,(? pair? row))
+          [`(make-vector ,_ ,(? symbol? row))
+           #:when (eq? (hash-ref shared-vars row #f) 'handle)
+           'rows-same]
+          [`(make-vector ,_ ,(? (lambda (r) (or (pair? r) (symbol? r))) row))
            (let-values ([(ew rp) (row-writes v body)])
              (and (or ew (elements-written? v body)) (not rp)
                   (decide (rows-local? v body)
@@ -3693,6 +3897,20 @@
            #:when (ormap (lambda (x) (and (symbol? x) (eq? (hash-ref shared-vars x #f) 'handle))) xs)
            'rows-list]
           [_ #f])
+        ;; a named vector that is used again put into a slot
+        (and (fresh-row? init)
+             (for/or ([s (row-stores body)])
+               (and (eq? (car s) v)
+                    (let ([x (cadr s)])
+                      (or (eq? (hash-ref shared-vars x #f) 'handle)
+                          (let ([sc (let-scope-of x body)])
+                            (and sc (fresh-row? (car sc))
+                                 (used-after-store? x (cdr sc))
+                                 (or (elements-written? v body) (elements-written? x (cdr sc)))))))))
+             (decide (rows-local? v body)
+                     (format "a vector that is used again is put into a slot of ~a, one shared vector in Scheme but a copy in C++, and it is written: the results can differ"
+                             (cname v)))
+             (match init [`(make-vector ,_ ,(? pair?)) 'rows-same] [_ 'rows-own]))
         ;; a row put in a second place; also by a function the array is handed to
         (and (fresh-row? init)
              (or (moves-row? v body) (moved-by-call? v body))
@@ -3723,6 +3941,12 @@
         [(not rows) #f]
         ;; std::vector<Row> m(n, row): the one row made a handle, n copies of the handle
         [(and (eq? kind 'rows-same) m2) (format "~a ~a(~a)" (cdr rows) name (caddr m2))]
+        ;; std::array: every slot the one handle the row's name holds
+        [(and (eq? kind 'rows-same)
+              (match init
+                [`(make-vector ,_ ,(? symbol? r)) (eq? (hash-ref shared-vars r #f) 'handle)]
+                [_ #f]))
+         (format "~a ~a = scm2cpp::filled_rows<~a>(~a)" (cdr rows) name (cdr rows) (cexp (caddr init)))]
         [(eq? kind 'rows-list)
          (format "~a ~a = ~a ~a ~a" (cdr rows) name
                  (if (regexp-match? #rx"^std::array" t) "{{" "{")
@@ -3732,9 +3956,27 @@
          (format "~a ~a = scm2cpp::~a<~a>(~a)" (cdr rows) name
                  (if (eq? kind 'rows-same) "same_rows" "own_rows") (cdr rows) value)])))
   (define (clet-binding v init body)
+    (when (and (member (getenv "SCM2CPP_PARALLEL") '("thrust" "gpu"))
+               (not (let walk ([e body])
+                      (match e
+                        [`(quote ,_) #t]
+                        [(? symbol?) (not (eq? e v))]
+                        [`(,(or 'vector-ref 'vector-set! 'vector-length) ,(== v eq?) ,rest ...)
+                         (andmap walk rest)]
+                        [(? pair?) (and (walk (car e)) (walk (cdr e)))]
+                        [_ #t]))))
+      (hash-set! thrust-host-vars v #t))
     (let* ([kind (shared-kind v init body)]
            [decl (and kind (shared-declaration kind v init))])
-      (cond [decl (hash-set! shared-vars v kind)
+      (cond [(and (pair? init) (symbol? (car init)) (shared-here?)
+                  (hash-ref shared-return-types (car init) #f)
+                  (rows-local? v body)
+                  (hash-ref shared-return-types (car init) #f))
+             => (lambda (t)
+                  (hash-set! shared-vars v 'rows-own)
+                  (hash-set! shared-decl-types v t)
+                  (format "~a ~a = ~a" t (cname v) (cexp init)))]
+            [decl (hash-set! shared-vars v kind)
                   (cond [(regexp-match (pregexp (string-append "^(.*?) " (regexp-quote (cname v)) "[ (]")) decl)
                          => (lambda (m) (hash-set! shared-decl-types v (cadr m)))])
                   decl]
@@ -3792,6 +4034,17 @@
 	    (container-type? (vtype v))
 	    (set!-repoints? body init (gensym)))
        (cexp `(define ,v ,init))]
+      ;; a second name for an array held with shared rows: by the same type
+      [(and (symbol? init)
+	    (container-type? (vtype v))
+	    (memq (hash-ref shared-vars init #f) '(rows-same rows-list rows-own param))
+	    (hash-ref shared-decl-types init #f)
+	    (not (set!-repoints? body v init)))
+       (hash-set! shared-vars v (hash-ref shared-vars init))
+       (hash-set! shared-decl-types v (hash-ref shared-decl-types init))
+       (cond [(hash-ref shared-template-names init #f)
+	      => (lambda (n) (hash-set! shared-template-names v n))])
+       (format "~a & ~a = ~a" (hash-ref shared-decl-types init) (cname v) (cexp init))]
       [(and (symbol? init)
 	    (container-type? (vtype v))
 	    (not (set!-repoints? body v init)))
@@ -3996,7 +4249,10 @@
 		    (set! in-parallel-loop outer)
 		    r))))
 	(if ii ii
-	(if thr thr
+	;; the call is the whole statement; the loop's result follows it
+	(if thr (str-a thr ";" (if (and (pair? (cdr pred)) (not (equal? (cadr pred) '(void))))
+				   (cterm-stat (cadr pred))
+				   ""))
 	(if multi
 	    (str-a "{" do-pre
 		   (if (or (equal? cterm-stat cstat-semi) ( <  (length pred) 2))
@@ -4128,7 +4384,14 @@
 			     #:when (let ([ok (and (< i (length params))
 						   (not (equal? (cname F) "main"))
 						   (let ([p (list-ref params i)])
-						     (and (symbol? p) (nested-rows? p) (rows-local? p E))))])
+						     (and (symbol? p)
+							  (or (and (nested-rows? p) (rows-local? p E))
+							      ;; a vector the body puts into a slot of another parameter
+							      (and (match (vtype p)
+								     [`(make-vector ,_ ,T) (not (container-type? T))]
+								     [_ #f])
+								   (for/or ([k (in-range (length params))])
+								     (param-stores-row? F k i '())))))))])
 				      (unless ok (shared-param-refuse! F i))
 				      ok))
 		    (list-ref params i)))
@@ -4182,7 +4445,7 @@
 		 ;; Deducible cases -- the return type also appears among the
 		 ;; parameters -- keep the template parameter, which works.
 		 (ret-cstr
-		  (let ([r (cpptype lambda-ret-type)])
+		  (let ([r (or (hash-ref shared-return-types F #f) (cpptype lambda-ret-type))])
 		    (if (and (non-fix-type? lambda-ret-type)
 			     (not (equal? (cname F) "main"))
 			     (string? r)
@@ -4210,6 +4473,7 @@
 		 (capi-entry
 		  (when (and (string=? "" (string-trim ctemplatedef))
 			     (not (equal? ret-cstr "decltype(auto)"))
+			     (not (hash-ref shared-return-types F #f))
 			     (not (equal? (cname F) "main")))
 		    (capi-add! (list (cname F) (cpptype lambda-ret-type) last-cargs-info))))
 		 ;; A non-template function is defined in the header, so it
@@ -4235,7 +4499,16 @@
 		      (hash-set! shared-decl-types p
 				 (if (and mutated-params (not (memq p mutated-params)))
 				     (string-append "const " n) n)))
+		    (set! return-candidate
+			  (let ([c (tail-bound-var E)])
+			    (and c (shared-here?) (not (equal? (cname F) "main"))
+				 (return-held-ok? F) c)))
 		    (let ([body (with-fn-declared params (lambda () (cstat-ret (cons 'begin E))))]) ;;func body
+		      (shared-return-set!
+		       F (and return-candidate
+			      (memq (hash-ref shared-vars return-candidate #f) '(rows-same rows-list rows-own))
+			      (hash-ref shared-decl-types return-candidate #f)))
+		      (set! return-candidate #f)
 		      (set! current-fn-ret-void #f)
 		      (set! cuda-sync-active #f)
 		      body)))

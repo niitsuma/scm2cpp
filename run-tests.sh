@@ -370,11 +370,12 @@ run_case probe/range-fold-spellings.scm "-plain" "--plain"
 # std::vector<std::int64_t>, which does not convert.
 run_case probe/range-fold.scm "-omp" "-P omp"
 # probe/shared-rows.scm writes into rows that (make-vector n row) made
-# one vector in Scheme, and hands the array to a function that returns
-# it, so the rows are copies in C++: not an oracle case (the outputs
-# differ by design), but the translator must say so.  (An array that
-# stays in its function, or goes to functions that read, write, capture
-# and hand it on, gets shared rows: probe/patterns-shared.scm.)
+# one vector in Scheme, and hands the array to a function that puts it
+# into a slot of an array of arrays, so the rows are copies in C++: not
+# an oracle case (the outputs differ by design), but the translator must
+# say so.  (An array that stays in its function, goes to functions that
+# read, write, capture, hand it on or hand it back, or comes back from
+# the function that made it, gets shared rows: probe/patterns-shared.scm.)
 cp probe/shared-rows.scm "$work/shared-rows.scm"
 if racket scm2cpp-file.scm -t scm2c.typ "$work/shared-rows.scm" >"$work/shared-rows.log" 2>&1 \
    && grep -q 'warning: the rows of g come from (make-vector n' "$work/shared-rows.log"; then
@@ -382,6 +383,39 @@ if racket scm2cpp-file.scm -t scm2c.typ "$work/shared-rows.scm" >"$work/shared-r
 else
     echo "FAIL(shared-rows-warning) no warning for rows shared by make-vector" | tee -a "$OUT"; fail=$((fail+1))
 fi
+# The device back ends, built for the host: -P gpu (OpenMP target, run
+# with OMP_TARGET_OFFLOAD=DISABLED), -P acc (OpenACC, ACC_DEVICE_TYPE=host)
+# and -P thrust (Thrust's host system; its headers come with the CUDA
+# toolkit, THRUST_INC names another place).  probe/device-modes.scm
+# against the Racket oracle; a back end the compiler lacks is skipped.
+THRUST_INC=${THRUST_INC:-}
+if [ -z "$THRUST_INC" ]; then
+    for d in "${CUDA_HOME:-/nonexistent}/include" /opt/cuda/include /usr/local/cuda/include /usr/include; do
+        [ -f "$d/thrust/reduce.h" ] && THRUST_INC=$d && break
+    done
+fi
+for dm in gpu acc thrust; do
+    case $dm in
+        gpu) dflag="-fopenmp";;
+        acc) dflag="-fopenacc";;
+        thrust) dflag="-DTHRUST_DEVICE_SYSTEM=THRUST_DEVICE_SYSTEM_CPP -I$THRUST_INC";;
+    esac
+    if { [ $dm = thrust ] && [ -z "$THRUST_INC" ]; } \
+       || ! echo 'int main(){return 0;}' | g++ $dflag -x c++ - -o /dev/null >/dev/null 2>&1; then
+        echo "SKIP device-modes-$dm (the compiler has no such back end)" | tee -a "$OUT"; continue
+    fi
+    mkdir -p "$work/dm-$dm"; cp probe/device-modes.scm "$work/dm-$dm/"
+    if timeout "$TIMEOUT" racket test-oracle.rkt run probe/device-modes.scm >"$work/dm-$dm/racket.out" 2>"$work/dm-$dm/oracle.log" \
+       && SCM2CPP_OMP_MIN=1 timeout "$TIMEOUT" racket scm2cpp-file.scm -P $dm -t scm2c.typ "$work/dm-$dm/device-modes.scm" >"$work/dm-$dm/translate.log" 2>&1 \
+       && g++ $CXXFLAGS $dflag -o "$work/dm-$dm/device-modes.exe" "$work/dm-$dm/device-modes.cpp" >"$work/dm-$dm/cc.log" 2>&1 \
+       && OMP_TARGET_OFFLOAD=DISABLED ACC_DEVICE_TYPE=host timeout "$TIMEOUT" "$work/dm-$dm/device-modes.exe" >"$work/dm-$dm/cxx.out" 2>&1 \
+       && racket test-oracle.rkt diff "$work/dm-$dm/racket.out" "$work/dm-$dm/cxx.out" >"$work/dm-$dm/diff.log" 2>&1 \
+       && { [ $dm != thrust ] || grep -q 'thrust::inclusive_scan' "$work/dm-$dm/device-modes.hpp"; }; then
+        echo "PASS device-modes-$dm" | tee -a "$OUT"; pass=$((pass+1))
+    else
+        echo "FAIL(device-modes-$dm)   $(tail -1 "$work/dm-$dm/diff.log" 2>/dev/null | cut -c1-120)" | tee -a "$OUT"; fail=$((fail+1))
+    fi
+done
 run_case probe/range-fold-spellings.scm "-omp" "-P omp"
 if [ -f "$work/range-fold-spellings.log" ] && [ -f "$work/range-fold-spellings-plain.log" ]; then
     rf=$(grep -c '^range-fold: ' "$work/range-fold-spellings.log")

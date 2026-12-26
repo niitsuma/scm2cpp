@@ -150,6 +150,9 @@ template <class S, class I>
 inline void same_rows_into(std::vector<S> & o, const I & init) { if (init.size()) o.assign(init.size(), S(init[0])); }
 template <class O, class I>
 inline O same_rows(const I & init) { O o; same_rows_into(o, init); return o; }
+// every slot the handle given (a row that has a name of its own)
+template <class O>
+inline O filled_rows(const typename O::value_type & row) { O o; o.fill(row); return o; }
 // rows that start as vectors of their own
 template <class S, std::size_t N, class I>
 inline void own_rows_into(std::array<S, N> & o, const I & init) { for (std::size_t i = 0; i < N; i++) o[i] = S(init[i]); }
@@ -1773,6 +1776,8 @@ namespace scm2cpp {
     SCM2CPP_FN T& operator[](std::size_t i) const { return p[i]; }
     T* data() const { return p; }
     std::size_t size() const { return n; }
+    T* begin() const { return p; }
+    T* end() const { return p + n; }
   };
   template<typename T> struct cspan {
     const T* p;
@@ -1787,6 +1792,8 @@ namespace scm2cpp {
     SCM2CPP_FN const T& operator[](std::size_t i) const { return p[i]; }
     const T* data() const { return p; }
     std::size_t size() const { return n; }
+    const T* begin() const { return p; }
+    const T* end() const { return p + n; }
   };
 
   // A memo for a pure call: (memo-call M E KEY ...) is

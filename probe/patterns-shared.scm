@@ -1,4 +1,4 @@
-;; Small programs, one form each: one row in two places of an array -- (vector r r), (make-vector n row), a row moved to another place -- written through one place and read through another, in the function that made the array or in a function it is handed to, directly or in a closure (a named let, a lambda).
+;; Small programs, one form each: one row in two places of an array -- (vector r r), (make-vector n row), a row moved to another place -- written through one place and read through another, in the function that made the array or in a function it is handed to, directly or in a closure (a named let, a lambda); an array handed back by a function, the one it was handed or one it made; a named vector put into a slot, there or by a function, or given to make-vector.
 ;; Each prints its name and then its values; the names of its functions
 ;; carry the program's name in front.
 
@@ -73,6 +73,32 @@
 ;; pr-array-captured-here
 (define (pr-array-captured-here-main) (let* ((r (vector 1 2 3)) (m (vector r r))) (let loop ((i 0)) (when (< i 2) (vector-set! (vector-ref m i) 0 (+ 5 (vector-ref (vector-ref m i) 0))) (loop (+ i 1)))) (let ((get (lambda (i j) (vector-ref (vector-ref m i) j))) (put! (lambda (i j x) (vector-set! (vector-ref m i) j x)))) (put! 1 2 40) (display (+ (get 0 0) (get 0 2))) (newline)) (display (vector-ref r 0)) (display " ") (display (vector-ref r 2)) (newline) 0))
 
+;; pr-array-returned
+(define (pr-array-returned-corner g) (vector-set! (vector-ref g 2) 1 1.0) g)
+(define (pr-array-returned-pass g k) (if (> k 0) g g))
+(define (pr-array-returned-main) (let ((g (make-vector 3 (make-vector 2 0.0)))) (vector-set! (vector-ref g 0) 0 5.0) (display (vector-ref (vector-ref (pr-array-returned-corner g) 1) 0)) (newline) (let ((h (pr-array-returned-corner g))) (vector-set! (vector-ref h 1) 1 7.0) (display (vector-ref (vector-ref g 0) 1)) (newline)) (let ((k (pr-array-returned-pass g 1))) (vector-set! (vector-ref k 2) 0 2.5) (display (vector-ref (vector-ref g 1) 0)) (newline)) 0))
+
+;; pr-array-made-and-returned
+(define (pr-array-made-and-returned-mk n) (let ((g (make-vector n (make-vector 2 0.0)))) (vector-set! (vector-ref g 0) 0 5.0) g))
+(define (pr-array-made-and-returned-mk2 n) (let* ((row (make-vector 2 0.0)) (g (make-vector n row))) (vector-set! row 1 1.0) g))
+(define (pr-array-made-and-returned-bump! m i) (vector-set! (vector-ref m i) 1 (+ 1.0 (vector-ref (vector-ref m i) 1))))
+(define (pr-array-made-and-returned-show h) (display (vector-ref (vector-ref h 2) 0)) (newline))
+(define (pr-array-made-and-returned-main) (let* ((h (pr-array-made-and-returned-mk 3)) (k h) (q (pr-array-made-and-returned-mk2 3))) (vector-set! (vector-ref h 1) 1 7.0) (pr-array-made-and-returned-show h) (pr-array-made-and-returned-bump! h 1) (pr-array-made-and-returned-bump! k 2) (pr-array-made-and-returned-bump! q 0) (let loop ((i 0)) (when (< i 3) (display (vector-ref (vector-ref h i) 1)) (display " ") (display (vector-ref (vector-ref q i) 1)) (newline) (loop (+ i 1)))) (display (vector-ref (vector-ref (pr-array-made-and-returned-mk 2) 1) 0)) (newline) (display (vector-length (pr-array-made-and-returned-mk 4))) (newline) 0))
+
+;; pr-row-stored
+(define (pr-row-stored-go n) (let* ((r (make-vector n 0.5)) (m (make-vector n (make-vector n 0.0)))) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! m i r)) (vector-set! r 2 3.0) (vector-set! (vector-ref m 1) 0 4.0) (display (vector-ref (vector-ref m 3) 2)) (display " ") (display (vector-ref r 0)) (newline) 0))
+(define (pr-row-stored-main) (let* ((r (vector 1 2 3)) (m (vector (vector 0 0 0) (vector 0 0 0)))) (vector-set! m 0 r) (vector-set! r 0 9) (display (vector-ref (vector-ref m 0) 0)) (newline) (vector-set! (vector-ref m 0) 1 8) (display (vector-ref r 1)) (newline)) (let ((m (make-vector 3 (make-vector 2 0)))) (let ((r (vector 4 5))) (vector-set! m 0 r) (vector-set! r 1 9) (vector-set! (vector-ref m 1) 0 7) (display (vector-ref (vector-ref m 0) 1)) (display (vector-ref (vector-ref m 2) 0)) (display (vector-ref r 0)) (newline))) (pr-row-stored-go 4))
+
+;; pr-row-stored-by-function
+(define (pr-row-stored-by-function-put! m i r) (vector-set! m i r))
+(define (pr-row-stored-by-function-fill-rows! m r n) (let loop ((i 0)) (when (< i n) (pr-row-stored-by-function-put! m i r) (loop (+ i 1)))))
+(define (pr-row-stored-by-function-sum2 m) (+ (vector-ref (vector-ref m 0) 0) (vector-ref (vector-ref m 1) 0)))
+(define (pr-row-stored-by-function-go n) (let* ((r (make-vector n 1)) (m (make-vector n (make-vector n 0)))) (pr-row-stored-by-function-fill-rows! m r n) (vector-set! r 1 5) (display (vector-ref (vector-ref m 2) 1)) (newline) (vector-set! (vector-ref m 0) 2 6) (display (vector-ref r 2)) (newline) 0))
+(define (pr-row-stored-by-function-main) (let* ((r (vector 1 2 3)) (m (vector (vector 0 0 0) (vector 0 0 0))) (q (vector (vector 5 5 5) (vector 6 6 6))) (s (vector 7 7 7))) (pr-row-stored-by-function-put! m 0 r) (pr-row-stored-by-function-put! q 1 s) (vector-set! r 0 9) (display (pr-row-stored-by-function-sum2 m)) (newline) (display (pr-row-stored-by-function-sum2 q)) (newline)) (pr-row-stored-by-function-go 3))
+
+;; pr-row-named-in-make-vector
+(define (pr-row-named-in-make-vector-main) (let* ((row (vector 1 2)) (g (make-vector 3 row)) (n 4) (w (make-vector n 0.5)) (d (make-vector n w))) (vector-set! row 0 8) (vector-set! (vector-ref g 1) 1 9) (display (vector-ref (vector-ref g 2) 0)) (display (vector-ref row 1)) (newline) (vector-set! (vector-ref d 3) 0 2.5) (display (vector-ref w 0)) (newline) 0))
+
 (define (main)
   (display "pr-row-dynamic") (newline)
   (pr-row-dynamic-main)
@@ -104,4 +130,14 @@
   (pr-array-captured-main)
   (display "pr-array-captured-here") (newline)
   (pr-array-captured-here-main)
+  (display "pr-array-returned") (newline)
+  (pr-array-returned-main)
+  (display "pr-array-made-and-returned") (newline)
+  (pr-array-made-and-returned-main)
+  (display "pr-row-stored") (newline)
+  (pr-row-stored-main)
+  (display "pr-row-stored-by-function") (newline)
+  (pr-row-stored-by-function-main)
+  (display "pr-row-named-in-make-vector") (newline)
+  (pr-row-named-in-make-vector-main)
   0)
