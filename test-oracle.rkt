@@ -149,7 +149,8 @@
       (collect-macros (append builtin-forms (read-forms path)) ns))
     (for ([f forms])
       (eval (patch-one-armed-if (expand-macros f macros))))
-    (when (namespace-variable-value 'main #t (lambda () #f))
+    ;; a program that does not call its main itself has it called, as C++ does
+    (when (and (namespace-variable-value 'main #t (lambda () #f)) (not (member '(main) forms)))
       (void (eval '(main))))))
 
 ;;;; ---- comparing the two outputs --------------------------------------

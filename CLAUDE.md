@@ -409,7 +409,10 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    own `define-macro`s are expanded first.
 2. **What C++ would read differently** (`same-in-cxx`, `rewrite-cxx.scm`)
    -- source-to-source passes on the expanded program, each leaving it
-   alone unless it has the form in question: constant arithmetic beyond
+   alone unless it has the form in question: an exact fraction (a
+   division of ints in C++), a second name for a top-level vector, a
+   definition that stands after a statement of the top level (C++ gives
+   the globals their values before `main` runs), constant arithmetic beyond
    32 bits, a function that hands back its own argument or a top-level
    vector (a copy in C++: the call is rewritten to name the vector, and
    where that cannot be done and the result is written through, the
@@ -676,7 +679,8 @@ array names.
   `probe/hash-memo.scm`, through the `define-memo` macro of
   `probe/define-memo.scm`, taken by include). `probe/fib.scm` is fib
   both ways side by side; no rewrite finds either (the tabulation
-  rule went with the rule search). `even?` has no emission rule -- write
-  `(= (remainder n 2) 0)`; and `(let ((x (begin ..))) ..)` emits a
-  call to a nonexistent `begin`, so keep statements in statement
-  position.
+  rule went with the rule search).
+- A number is `std::int64_t` or `double`, an exact fraction a double
+  (`1/3` is `(1.0/3)`). `quotient`, `remainder`, `modulo`, `even?` and
+  the like take a double for the integer it holds (`cexp-int` in the
+  emitter casts an operand that is not known to be an integer).

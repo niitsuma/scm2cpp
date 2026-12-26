@@ -330,6 +330,22 @@ integers.  `string->number` yields a double, NaN where Scheme yields
 with the message and irritants; `dynamic-wind` runs its after thunk
 from a guard's destructor, on return or on an exception.
 
+A number is a `std::int64_t` or a `double`.  An exact fraction is a
+double, as what `/` makes of two integers is: `1/3` is written
+`(1.0/3)`, not C++'s integer division.  `quotient`, `remainder`,
+`modulo` and the other integer operations take a double for the
+integer it holds, so `(quotient 7.0 2)` is 3; what they return is an
+integer.  A `(vector ..)` literal with one double in it holds doubles
+only, and so do all the rows of a literal matrix
+(`probe/patterns-expr-2.scm`).
+
+C++ runs `main`, and the statements of the top level run there.  A
+program may define `main` and leave it at that, or call `(main)` itself;
+the body then stands where the call is, among the other statements.
+C++ gives the global variables their values before `main` runs, so the
+statements that stand before a definition whose value could depend on
+them are run as part of that value (`double y = y_value();`).
+
 A closure captures by value, so a variable that a `lambda` captures
 and that `set!` changes is put in a box by a pass before inference
 (assignment conversion): one heap cell, `scm2cpp::box<T>`, shared by

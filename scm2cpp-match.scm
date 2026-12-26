@@ -1146,9 +1146,24 @@
        #:when (serial-vectors?)
        (c-includes-add "<vector>")
        (format "~a(~a,~a)" (vector-of (cpptype-elem T2)) (cexp N) (cexp-typed V2 T2))]
+      [`((vector ,_ ,_ ...) ,(? holds-doubles?)) (cliteral V #t)]
       [_ (cexp V)]))
   (define (elem-type-of X)
     (match (expr->type X) [`(make-vector ,_ ,T) T] [_ #f]))
+  ;; The element type of an unnamed (make-vector N V), as C++ writes it.
+  ;; Of arithmetic the quick derivation says only that it is a number.
+  ;;[ja] 名前の付かない (make-vector N V) の要素型。計算式の型は手早い導出では「数」としか分からない。
+  (define (fill-cpptype-elem V)
+    (define (settled t v)
+      (match (list t v)
+        [`((make-vector ,n ,t1) (,(or 'make-vector 'make-list) ,_ ,v1)) (list 'make-vector n (settled t1 v1))]
+        [_ (if (eq? t Number) (case (number-kind v) [(double) Double] [(int) Int] [else Number]) t)]))
+    (if (symbol? V)
+        (sexp->cpptype-elem V)
+        (let ([t (expr->type V)])
+          (cond [(not (memq Number (flatten t))) (sexp->cpptype-elem V)]
+                [(eq? (settled t V) Number) (format "decltype(~a)" (cexp V))]
+                [else (cpptype-elem (settled t V))]))))
   ;; Same computation as sarg->cpptype, but also reports whether the type is
   ;; a container, both read off the one expr->type call. expr->type re-runs
   ;; relational inference against whatever constraint state is current, so a
@@ -1260,7 +1275,7 @@
 		(cond
 		 [(hash-ref shared-decl-types orig #f) (format " ~a & ~a " t v)]
 		 [(regexp-match? #px"^scm2cpp::c?span<" t) (format " ~a ~a " t v)]
-		 [(and r mutated (not (memq orig mutated)))
+		 [(and (or r (and ref-flag (funtype-cpp orig))) mutated (not (memq orig mutated)))
 		  (format " const ~a & ~a " t v)]
 		 [(or ref-flag r) (format " ~a & ~a " t v)]
 		 [else (format " ~a  ~a " t v)]))
@@ -1290,7 +1305,9 @@
 			(format "scm2cpp::cspan<~a> ~a;~n" (cadr sp) (cname v))]
 		       [(and sp (or ref-flag r))
 			(format "scm2cpp::span<~a> ~a;~n" (cadr sp) (cname v))]
-		       [(and r mutated (not (memq v mutated)))
+		       ;; (a function defined inside the function is an object
+		       ;; of its own type, and binds as a std::function made of it)
+		       [(and (or r (and ref-flag (funtype-cpp v))) mutated (not (memq v mutated)))
 			(format "const ~a & ~a;~n" t (cname v))]
 		       [(or ref-flag r) (format "~a & ~a;~n" t (cname v))]
 		       [else (format "~a  ~a;~n" t (cname v))]))))
@@ -1362,18 +1379,16 @@
 		      [(and (pair? known) (eq? (car known) 'lambda))
 		       (let ([closed (append (drop-right known 1) (list Void))])
 			 (values closed closed '()))]
-		      ;; The older deriver has no rules for the runtime's
-		      ;; string, traversal and box functions and leaves the
-		      ;; return open; Hindley-Milner, which has them, is
-		      ;; asked then, and its answer taken when settled.
-		      [else
-		       (let-values ([(t lt u) (derive-type expr env-type-local)])
-			 (if (and (pair? lt) (eq? (car lt) 'lambda) (settled? (last lt)))
-			     (values t lt u)
-			     (let-values ([(he ht hu) (derive-type-hm expr env-type-local)])
-			       (if (and (pair? ht) (eq? (car ht) 'lambda) (settled? (last ht)))
-				   (values ht ht '())
-				   (values t lt u)))))]))])
+		      ;; Hindley-Milner's answer when it settles the type
+		      ;; of the body, whose parameters have the types the
+		      ;; program gave them; the older deriver otherwise, whose
+		      ;; rules are fewer and looser (a division of integers
+		      ;; was one).
+		      [(settled-type `(let () ,@(cddr expr)) env-type-local)
+		       => (lambda (t)
+			    (let ([lt `(lambda ,(map vtype (cadr expr)) ,t)])
+			      (values lt lt '())))]
+		      [else (derive-type expr env-type-local)]))])
       (let* ((freevars (filter captured-name? (sexp-free-var expr ))) 
 	     (lambda-ret-type (last lambda-type1)) 
 	     ( cdef-lambda-obj "")
@@ -1490,6 +1505,12 @@
   ;;[ja] は即時呼び出し lambda の中の while に、その他の名前付き let は
   ;;[ja] 自己参照する functor に、残りは関数適用として訳す。
   (define (cexp-with-local-analysis expr-local [t-ref NoType])
+    ;; the function object called on the spot; with nothing to capture,
+    ;; ( NAME()() * x ) would be read as a cast to a function type
+    (define (functor-object name captures)
+      (if (null? captures)
+	  (str-a (cname name) "{}")
+	  (str-a (cname name) "(" (str-j (map cname captures) ",") ")")))
     (let*-values
 	([(expr-alpha-loc env-alpha-loc env-free-loc) (alpha-conv expr-local)]
 	 ;[(type1 ret1 unk1) (derive-type expr-local env-type-local)]
@@ -1504,18 +1525,14 @@
 	  (let ((lambda-name  (gensym 'cond) ))
 	    (add-pre-cexp-semi
 	     (clambda `(lambda () ,expr-local) lambda-name #false #true))
-	    (str-a (cname lambda-name)
-	 	   "(" (str-j (map cname freevars1) ",")")"
-	 	   "()"))]
+	    (str-a (functor-object lambda-name freevars1) "()"))]
 	 ;; A do where a value is wanted: the loop in a closure called on
 	 ;; the spot, where it is a function's tail and returns its result.
 	 [`(do ,(? list? _) ,(? pair? _) ,_ ...)
 	  (let ((lambda-name  (gensym 'do) ))
 	    (add-pre-cexp-semi
 	     (clambda `(lambda () ,expr-local) lambda-name #false #true))
-	    (str-a (cname lambda-name)
-	 	   "(" (str-j (map cname freevars1) ",")")"
-	 	   "()"))]
+	    (str-a (functor-object lambda-name freevars1) "()"))]
 	 [`(let (,V ... ) ,E ...)
 	  (let* ((lambda-name  (gensym 'let) )
 		 (as-lambda (cons 'lambda (cons (map car V) E)))
@@ -1530,9 +1547,8 @@
 	    (add-pre-cexp-semi
 	     (clambda as-lambda lambda-name #false #true)
 	     )
-	    (str-a (cname lambda-name)
-		   "(" (str-j (map cname own-frees) ",")")"
-		   "(" (str-j (map cexp-arg (map cadr V)) ",")")"))
+	    (str-a (functor-object lambda-name own-frees)
+		   "(" (str-j (map (lambda (v) (cexp-arg (cadr v) (vtype (car v)) #t)) V) ",")")"))
 	  ]
 	 [`(let ((,L (lambda ,params ,E ... ))),L)
 	  (let* ((lambda-name L )
@@ -1701,7 +1717,11 @@
 		     E0-cstr
 		     "("
 		     (str-j 
-		      (map (lambda (e p) (if (fresh-container? e) (cexp-arg e) (cexp-cond-cast e p))) Es Params) 
+		      (for/list ([e Es] [p Params] [i (in-naturals)])
+			(define written? (and (symbol? E0) (memq i (or (hash-ref mutation-summary E0 #f) '())) #t))
+			(if (or (fresh-container? e) (and written? (returned-container? e)))
+			    (cexp-arg e p written?)
+			    (cexp-cond-cast e p)))
 		      ",") ")" )]
 		   [ _ 
 		    (str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")]
@@ -1721,12 +1741,20 @@
   ;; temporary, and a parameter that is written through is a non-const
   ;; reference, which a temporary cannot bind.  scm2cpp::lv hands it
   ;; over as an lvalue; it lives to the end of the call's expression.
+  ;; So is what a function hands back (returned-container?), which goes
+  ;; as it is where the parameter is only read.
   ;;[ja] その場で作ったベクタ・リストを引数に渡すとき、一時オブジェクトを
   ;;[ja] 左辺値として渡す(呼び出しの式の終わりまで生きている)。
   (define (fresh-container? e)
     (and (pair? e) (memq (car e) '(vector make-vector list vector-copy)) #t))
-  (define (cexp-arg e)
-    (if (fresh-container? e) (format "scm2cpp::lv(~a)" (cexp e)) (cexp e)))
+  (define (returned-container? e)
+    (match e
+      [(list* (? symbol? f) _) (match (vtype f) [`(lambda ,_ ,r) (container-type? r)] [_ #f])]
+      [_ #f]))
+  (define (cexp-arg e [t #f] [written? #f]) ; T: the parameter's type
+    (if (or (fresh-container? e) (and written? (returned-container? e)))
+	(format "scm2cpp::lv(~a)" (cexp-typed e t))
+	(cexp e)))
   (define (cexp-with-cast expr-local t-cast)
     (cond
      [(eq? t-cast Number)  (format "scm2cpp::get_number(~a)" (cexp expr-local))]
@@ -1832,6 +1860,77 @@
       [`(,(or '/ 'exact->inexact 'sqrt 'exp 'log 'sin 'cos 'tan 'atan 'floor 'ceiling 'round 'truncate) ,_ ...) #t]
       [`(,(or '+ '- '* 'max 'min 'abs 'expt) ,xs ...) (ormap plainly-double? xs)]
       [_ #f]))
+  ;; The kind of number E is in C++, read off its text and the types of
+  ;; its names: int, double, or #f where they do not say.
+  ;;[ja] 式 e が C++ で整数か double か。文面と名前の型から分からなければ #f。
+  (define (number-kind e)
+    (define (kind t) (cond [(memq t (list Double Float)) 'double] [(eq? t Int) 'int] [else #f]))
+    (define (type-of e)
+      (match e
+        [(? symbol? x) (vtype x)]
+        [`(vector-ref ,v ,_) (match (type-of v) [`(make-vector ,_ ,t) t] [_ #f])]
+        [`(scm2cpp-unbox ,b) (match (type-of b) [`(scm2cpp-box ,t) t] [_ #f])]
+        [`(,(? symbol? f) ,_ ...) (match (vtype f) [`(lambda ,_ ,r) r] [_ #f])]
+        [_ #f]))
+    (define (wider es)
+      (let ([ks (map number-kind es)])
+        (cond [(memq 'double ks) 'double] [(andmap (lambda (k) (eq? k 'int)) ks) 'int] [else #f])))
+    (match e
+      [(? real? x) (if (exact-integer? x) 'int 'double)]
+      [`(,(or '+ '- '* 'max 'min 'abs) ,es ...) (wider es)]
+      [`(if ,_ ,a ,b) (wider (list a b))]
+      [`(,(or 'let 'begin) ,_ ... ,last) (number-kind last)]
+      [`(expt ,(? exact-int-operand?) ,(? exact-int-operand?)) 'int]
+      [`(,(or '/ 'expt 'exact->inexact 'sqrt 'exp 'log 'sin 'cos 'tan 'asin 'acos 'atan 'floor 'ceiling 'round 'truncate) ,_ ...)
+       'double]
+      [`(,(or 'quotient 'remainder 'modulo 'gcd 'lcm 'inexact->exact 'vector-length 'length 'string-length 'hash-count
+              'char->integer 'bitwise-and 'bitwise-ior 'bitwise-xor 'bitwise-not 'arithmetic-shift) ,_ ...)
+       'int]
+      [_ (kind (type-of e))]))
+  ;; An operand of integer arithmetic.  Scheme's quotient takes 7.0 for the
+  ;; integer it is; C++ would divide 7.0 / 2 as doubles, and has no 7.0 % 2.
+  ;;[ja] 整数演算の被演算子。double かもしれない値は std::int64_t に直す(7.0 / 2 は 3.5 になる)。
+  (define (cexp-int e)
+    (let ([s (cexp-num e)])
+      (if (eq? (number-kind e) 'int) s (string-append "(std::int64_t)" s))))
+  ;; A (vector E ..) literal, or an element of one.  With DOUBLE? its
+  ;; numbers are doubles, those of its rows too: one of them is a double
+  ;; (literal-double?), or the place it goes to holds doubles.
+  ;;[ja] (vector E ..) リテラルとその要素。DOUBLE? なら行の中まで含めて数はすべて double。
+  (define (cliteral e double?)
+    (define (row? e)
+      (match e
+        [(? symbol? x) (container-type? (vtype x))]
+        [`(,(or 'vector 'make-vector 'make-list 'list) ,_ ...) #t]
+        [_ #f]))
+    (define (all-double e)
+      (match e [`(,(or 'make-vector 'make-list) ,n ,v) `(make-vector ,n ,(all-double v))] [_ Double]))
+    (match e
+      [`(vector ,E1 ,Es ...)
+       (c-includes-adds (list "<boost/array.hpp>" "\"scm2cpp.hpp\""))
+       ;; the first element's type is the array's unless it is named here;
+       ;; an integer element is int (cpptype-elem), and a string a
+       ;; std::string, not a const char*
+       (format "scm2cpp::make_array~a(~a)"
+               (cond [(string? E1) "<std::string>"]
+                     [(or (row? E1) (eq? (number-kind E1) 'double)) ""]
+                     [double? "<double>"]
+                     [(not (or (equal? (sexp->cpptype E1) "std::int64_t") (eq? (number-kind E1) 'int))) ""]
+                     [(int64-now) "<std::int64_t>"]
+                     [else "<int>"])
+               (string-join (map (lambda (x) (cliteral x double?)) (cons E1 Es)) ","))]
+      [`(,(or 'make-vector 'make-list) ,_ ,_)
+       #:when double?
+       (cexp-typed e (all-double e))]
+      [_ (cexp e)]))
+  (define (literal-double? e)
+    (match e
+      [`(vector ,es ...) (ormap literal-double? es)]
+      [`(,(or 'make-vector 'make-list) ,_ ,v) (literal-double? v)]
+      [_ (eq? (number-kind e) 'double)]))
+  ;; does the vector type T hold doubles, in its rows if it has rows?
+  (define (holds-doubles? t)
+    (match t [`(make-vector ,_ ,e) (holds-doubles? e)] [#f #f] [_ (equal? (cpptype-elem t) "double")]))
   (define (cexp expr [t-ref NoType])
     (if (and (not (int64-now))
              (match expr
@@ -1893,12 +1992,12 @@
      ;; its own precedence protected, since % and * bind at the same level
      ;; and are left-associative in C++, so an unparenthesised "a % b" folds
      ;; into a surrounding "c*a % b" as (c*a) % b rather than c*(a % b).
-     [`(quotient ,N ,M) (format "(~a / ~a)"  (cexp-num  N) (cexp-num  M))  ]
+     [`(quotient ,N ,M) (format "(~a / ~a)"  (cexp-int  N) (cexp-int  M))  ]
      ;; remainder had no rule and fell through to the binary default.
-     [`(remainder ,N ,M) (format "(~a % ~a)" (cexp-num  N) (cexp-num  M))  ]
+     [`(remainder ,N ,M) (format "(~a % ~a)" (cexp-int  N) (cexp-int  M))  ]
      ;; modulo takes the sign of the divisor, where % takes the
      ;; dividend's: (modulo -17 5) is 3 and -17 % 5 is -2.
-     [`(modulo ,N ,M) (format "scm2cpp::modulo(~a, ~a)" (cexp-num  N) (cexp-num  M))  ]
+     [`(modulo ,N ,M) (format "scm2cpp::modulo(~a, ~a)" (cexp-int  N) (cexp-int  M))  ]
      [`(atan ,X ,Y) (c-includes-add "<math.h>") (format "atan2(~a , ~a)"  (cexp-num  X) (cexp-num Y))  ]
      [`(abs ,X) (c-includes-add "<cmath>") (format "std::abs(~a)" (cexp-num  X)) ]
      [`(floor ,X) (c-includes-add "<cmath>") (format "std::floor(~a)" (cexp-num X)) ]
@@ -1907,14 +2006,14 @@
      ;; nearbyint in the default rounding mode, not C's round
      [`(round ,X) (c-includes-add "<cmath>") (format "std::nearbyint(~a)" (cexp-num X)) ]
      [`(truncate ,X) (c-includes-add "<cmath>") (format "std::trunc(~a)" (cexp-num X)) ]
-     [`(gcd ,X ,Y) (c-includes-add "<numeric>") (format "std::gcd(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
-     [`(lcm ,X ,Y) (c-includes-add "<numeric>") (format "std::lcm(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
+     [`(gcd ,X ,Y) (c-includes-add "<numeric>") (format "std::gcd(~a, ~a)" (cexp-int X) (cexp-int Y)) ]
+     [`(lcm ,X ,Y) (c-includes-add "<numeric>") (format "std::lcm(~a, ~a)" (cexp-int X) (cexp-int Y)) ]
      [`(,(and op (or 'bitwise-and 'bitwise-ior 'bitwise-xor)) ,X ,Ys ...)
-      (string-append "(" (string-join (map (lambda (a) (format "(~a)" (cexp-num a))) (cons X Ys))
+      (string-append "(" (string-join (map (lambda (a) (format "(~a)" (cexp-int a))) (cons X Ys))
 				      (case op [(bitwise-and) " & "] [(bitwise-ior) " | "] [else " ^ "]))
 		     ")") ]
-     [`(bitwise-not ,X) (format "(~~(~a))" (cexp-num X)) ]
-     [`(arithmetic-shift ,X ,K) (format "scm2cpp::shift(~a, ~a)" (cexp-num X) (cexp-num K)) ]
+     [`(bitwise-not ,X) (format "(~~(~a))" (cexp-int X)) ]
+     [`(arithmetic-shift ,X ,K) (format "scm2cpp::shift(~a, ~a)" (cexp-int X) (cexp-int K)) ]
      [`(integer? ,X) (format "scm2cpp::is_integer(~a)" (cexp-num X)) ]
      ;; (expt x y) is the C library's pow, as numerical code written in C
      ;; calls it (scikit-learn's invscaling step, eta0 / pow(t, power_t))
@@ -1951,8 +2050,8 @@
      [`(zero? ,X) (format "(~a == 0 )" (cexp-num  X)) ]
      [`(positive? ,X) (format "(~a > 0 )" (cexp-num  X)) ]
      [`(negative? ,X) (format "(~a < 0 )" (cexp-num  X)) ]
-     [`(even? ,X) (format "(~a % 2 == 0 )" (cexp-num  X)) ]
-     [`(odd? ,X) (format "(~a % 2 != 0 )" (cexp-num  X)) ]
+     [`(even? ,X) (format "(~a % 2 == 0 )" (cexp-int  X)) ]
+     [`(odd? ,X) (format "(~a % 2 != 0 )" (cexp-int  X)) ]
      ;; (< a b c): every neighbouring pair.  The middle operands are
      ;; written twice, so only names and constants; anything else is left
      ;; to fail as before rather than be evaluated twice.
@@ -2090,7 +2189,7 @@
      [(or `(make-vector ,(? number? N) ,V)
 	  `(make-list ,(? number? N) ,V))
       (c-includes-adds (list "<array>" "\"scm2cpp.hpp\""))
-      (format "scm2cpp::filled_array<~a,~a>(~a)"  (sexp->cpptype-elem V) N (cexp V) )]
+      (format "scm2cpp::filled_array<~a,~a>(~a)"  (fill-cpptype-elem V) N (cexp V) )]
      [(or
        `(make-vector ,N ,V)
        `(make-list ,N ,V))
@@ -2098,24 +2197,14 @@
       ;; The extent is an expression -- (* n n) reaches here from a
       ;; make-vector in return position -- so it must go through cexp;
       ;; written raw it comes out as prefix Scheme inside the C++.
-      (format "~a(~a,~a)" (vector-of (sexp->cpptype-elem V)) (cexp N) (cexp V))]
+      (format "~a(~a,~a)" (vector-of (fill-cpptype-elem V)) (cexp N) (cexp V))]
      ;; A (vector e ...) literal. Inference already types it as a
      ;; fixed-extent array of the first element's type; the runtime's
      ;; make_array builds that boost::array in one expression, casting
      ;; the later elements to the first one's type. Before this clause
      ;; the literal fell through to the call path and came out as the
      ;; undefined function vector(...).
-     [`(vector ,E1 ,Es ...)
-      (c-includes-adds (list "<boost/array.hpp>" "\"scm2cpp.hpp\""))
-      ;; integer elements are int (cpptype-elem): name it, or the
-      ;; std::int64_t scalars would make an array of int64
-      (format "scm2cpp::make_array~a(~a)"
-	      (cond [(string? E1) "<std::string>"]	; not const char*
-		    [(not (equal? (sexp->cpptype E1) "std::int64_t")) ""]
-		    [(ormap plainly-double? Es) "<double>"]
-		    [(int64-now) "<std::int64_t>"]
-		    [else "<int>"])
-	      (string-join (map cexp (cons E1 Es)) ","))]
+     [`(vector ,_ ,_ ...) (cliteral expr (literal-double? expr))]
      ;; Build a (list e ...) value. std::list rather than std::vector, because
      ;; uniform_sequence_to_boost_ptr_sequence_view maps a vector to
      ;; ptr_vector, which has no push_front, so cons would not compile.
@@ -2160,13 +2249,9 @@
      ;; real is an array of double: the literal says so too (it was
      ;; make_array<int>, which does not convert).
      ;;[ja] 整数の定数で作ったベクタに後から実数を書く場合、配列は double なので定数側も合わせる。
-     [`(define ,(? symbol? X) (vector ,E1 ,Es ...))
-      #:when (and (let ([t (elem-type-of X)]) (and t (equal? (cpptype-elem t) "double")))
-		  (equal? (sexp->cpptype E1) "std::int64_t")
-		  (not (ormap plainly-double? Es)))
-      (c-includes-adds (list "<boost/array.hpp>" "\"scm2cpp.hpp\""))
-      (format "~a ~a = scm2cpp::make_array<double>(~a)" (sexp->cpptype X) (cexp X)
-	      (string-join (map cexp (cons E1 Es)) ","))]
+     [`(define ,(? symbol? X) ,(and E `(vector ,_ ,_ ...)))
+      #:when (holds-doubles? (expr->type X))
+      (format "~a ~a = ~a" (sexp->cpptype X) (cexp X) (cliteral E #t))]
      [`(define ,(? symbol? X) ,E)
       ;; A local whose type the inference did not settle has no name to be
       ;; declared with: the type is either an unknown that never got
@@ -3531,6 +3616,31 @@
            (translate "(define (f x) (+ 1 x))" "((\"*int\" int) (\"main\" int))")))
   (check-regexp-match #px"std::int64_t *\n *f\\( *std::int64_t +x *\\)" one-out)
   (check-regexp-match #px"return \\(1\\+x\\)" one-out)
+  (define (cxx src) (apply string-append (translate src "()")))
+  ;; integer division takes a double for the integer it holds
+  (check-regexp-match #px"\\(\\(std::int64_t\\)n / 2\\)" (cxx "(define (f n) (* 1.0 n (quotient n 2)))"))
+  (check-regexp-match #px"\\(k / 2\\)" (cxx "(define (main) (let ((k 7)) (display (quotient k 2)) 0))"))
+  ;; one double makes doubles of a literal's numbers, its rows included,
+  ;; and an unnamed fill has the type of its arithmetic
+  (check-regexp-match #px"make_array<double>\\(1,0\\),scm2cpp::make_array<double>\\(0,2\\.5\\)"
+                      (cxx "(define (main) (let ((m (vector (vector 1 0) (vector 0 2.5)))) (display (vector-ref (vector-ref m 0) 1)) 0))"))
+  (check-regexp-match #px"make_array<int>\\(1,0\\),scm2cpp::make_array<int>\\(0,2\\)"
+                      (cxx "(define (main) (let ((m (vector (vector 1 0) (vector 0 2)))) (display (vector-ref (vector-ref m 0) 1)) 0))"))
+  (check-regexp-match #px"return std::vector<double>\\(n,\\(x\\+1\\)\\)"
+                      (cxx "(define (f n x) (make-vector n (+ x 1))) (define (main) (display (vector-ref (f 3 1.5) 0)) 0)"))
+  ;; a let inside an expression: a quotient of integers is a double, and
+  ;; the function object that captures nothing is called with braces
+  (define let-out (cxx "(define (f a) (+ 1.5 (let ((b (+ a 1))) (/ b 8)))) (define (main) (display (f 9)) 0)"))
+  (check-regexp-match #px"double +operator\\(\\)\\( std::int64_t +b" let-out)
+  (check-regexp-match #px"let[0-9]+\\{\\}\\(\\(a\\+1\\)\\)" let-out)
+  ;; a vector handed back goes to a parameter that is written as an
+  ;; lvalue, and to one that is read as it is
+  (define ret-out
+    (cxx (string-append "(define (mk x) (let ((w (make-vector 3 x))) (vector-set! w 1 0.5) w))"
+                        "(define (put! v) (vector-set! v 0 1.0) (vector-ref v 1)) (define (get v) (vector-ref v 0))"
+                        "(define (main) (display (put! (mk 1.5))) (display (get (mk 2.5))) 0)")))
+  (check-regexp-match #px"put\\(scm2cpp::lv\\(mk\\(1\\.5\\)\\)\\)" ret-out)
+  (check-regexp-match #px"get\\(mk\\(2\\.5\\)\\)" ret-out)
   ;; a form given directly: the literal 10 fixes every type
   (define shown
     (with-output-to-string

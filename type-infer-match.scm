@@ -4,6 +4,7 @@
 
 
  quick-derive-return-type
+ settled-type
  derive-type
  infer-type-from-org-expr
 
@@ -142,16 +143,27 @@
      [`(hash-ref ,(? symbol? H) ,_ . ,_)
       (match (assoc H env)
         [`(,_ hash ,_ ,V) V]
-        [_ (let*-values ([(type1 ret1 unk1) (derive-type expr env)]) ret1)])]
+        [_ (part-type expr env)])]
      [`(hash-has-key? ,_ ,_) Bool]
      [`(hash-count ,_) Int]
      [`(memo-call ,_ ,E . ,_) (quick-derive-return-type E env)]
 
-     [_  
-      (let*-values ([(type1 ret1 unk1) (derive-type expr env)])
-	ret1
-	)]
-))
+     [_ (part-type expr env)]))
+
+;; The type of a part of the program whose names have the types ENV
+;; says, by Hindley-Milner; #f when something in it stays open.
+;;[ja] プログラムの一部分の型(名前の型は ENV のもの)。どこかが決まらなければ #f。
+(define (settled-type expr env)
+  (define (has? t x) (if (pair? t) (or (has? (car t) x) (has? (cdr t) x)) (eq? t x)))
+  (define-values (types t open) (derive-type-hm expr env))
+  (and (not (ormap (lambda (u) (has? t u)) open)) t))
+
+;; What the text alone does not say, or the older deriver's answer below
+;; where that leaves the type open.
+;;[ja] 文面だけでは決まらない部分式の型。決まらないときだけ下の古い導出に聞く。
+(define (part-type expr env)
+  (or (settled-type `(let () ,expr) env)
+      (let-values ([(types t open) (derive-type expr env)]) t)))
 
 
 	     
@@ -161,7 +173,7 @@
 ;;[ja] ============================================================
 ;;[ja] 旧・関係型導出(cKanren 系 → いまは rkanren 上)。現在の役割は
 ;;[ja]   1. --inference relational で門(bridge)が失敗/超過したときの後退先
-;;[ja]   2. emission 中の部分式型問い(quick-derive-return-type)の実体
+;;[ja]   2. emission 中の部分式型問いで、HM の答えがどこか決まらないときの後退先(part-type)
 ;;[ja] 型を「候補の union」として関係的に絞る設計で、主要型は返さない
 ;;[ja] (soft-threshold の g:int 事件の出所)。=or/==loose などの独自制約は
 ;;[ja] rel-util.scm 側。

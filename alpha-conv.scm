@@ -701,27 +701,28 @@ f64vector	;inexact real
 ;; (set! tmp-exp (cons 'begin tmp-exp))
 ;; (alpha-conv tmp-exp)
 
+;; C++ starts at main, so the statements at the top level go into it, in
+;; order.  The body of the program's own main stands where the program
+;; calls it, (main) at the top level -- a call left there would be main
+;; calling itself without end -- or after them all when it does not.
+;;[ja] C++ は main から始まるので、トップレベルの文は main に順に入れる。プログラム自身の
+;;[ja] main の本体は、トップレベルで (main) と呼んでいればそこに、呼んでいなければ最後に置く。
 (define (extract-main expr)
+  (define forms (match expr [`(begin ,E ...) E] [_ expr]))
+  (define main-body '())
   (define main-expr '())
+  (define (add! es) (set! main-expr (append (reverse es) main-expr)))
   (define (mod-top ex)
     (match 
      ex
-     ;['begin #t]
-     [`(define (main . ,X) ,E ...)
-      (set! main-expr (append (reverse E ) main-expr))
-      #f]     
+     [ `(define (main . ,X) ,E ...) (set! main-body E) #f]
      [ `(define ,E ...) #t]
      [ `(define-values ,E ...) #t]
      [ `(define-record-type ,E ...) #t]
-     [ _ (set! main-expr (cons ex main-expr)) #f]))
-  (let* ([expr1
-	  ;(if (= (length expr) 1)
-	  ;    expr
-	 (match 
-	  expr
-	  [`(begin ,E ...) E]
-	  [ _ expr])]
-	 [body (filter mod-top expr1)]
+     [ '(main) (add! main-body) #f]
+     [ _ (add! (list ex)) #f]))
+  (let* ([body (filter mod-top forms)]
+	 [_ (unless (member '(main) forms) (add! main-body))]
 	 [body2 
 	  (if (null? main-expr)
 	      body
