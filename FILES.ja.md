@@ -132,7 +132,10 @@ scm2cpp-file.scm                          コマンドライン
 ## 3. テスト
 
 `run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=375 FAIL=0`;
-CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` と `--part 2` はその半分ずつ)。順序:
+CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` と `--part 2` はその半分ずつ、
+`--only REGEX` は名前が合う検査だけ)。検査 1 つが `job` 1 つで、作業ディレクトリに自分の
+ファイルだけを書き、`-j N` 件ずつ並んで走る。他の検査の出力を読む `late` は最後に走る。
+スクリプトに並ぶ順に:
 
 1. 解析の単体検査、コンパイラ不要: `test-liveness.rkt`,
    `test-incremental.rkt`, `test-internalize.rkt`,
@@ -143,20 +146,22 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
    突き合わせ); `match-unit`(`raco test
    scm2cpp-match.scm`); `doc-unit`(`raco scribble
    scribblings/scm2cpp.scrbl`、その `eval:check` 例が走る)。
-2. `CASES=` のプログラム: それぞれ翻訳、コンパイル、実行し、出力を
-   `test-oracle.rkt` が同じプログラムの Racket 実行と diff(数値は許容差
-   付き)。include 先はケースの横に同じ相対パスでコピーされる。続けて同じプログラムを
-   `--inference relational` で(`<名前>-rel`)。
-3. `probe/derive-{lasso,enet,mt}.scm`, `probe/matmul.scm`,
-   `probe/auto-lasso.scm` の導出ラウンド: 素、`--derive`、`--derive
-   --blas`(`cblas.h` がある所)、`--derive --cublas`(nvcc、cuBLAS、
-   デバイスがある所); `matmul` と `auto-lasso` は決して derive しない。
-4. `pymodule-lasso`: 移動平均 covariance カーネルを `-M` で、boost なしで
-   ラッパをビルド、`examples/kernel-only/tfs-fast-lasso.py` が sklearn の
-   許容差内に入ること(numpy がある所)。
-5. CUDA ケース: kernel-only の covariance lasso を nvcc と
-   `cuda/batch-lasso.cu` で(デバイスがある所)。
-6. チェックイン済みの全 binding に `binding-check.rkt`
+2. プログラム(`programs`): `CASES=` のものと `probe/patterns-*.scm` の小さなもの。
+   それぞれ翻訳、コンパイル、実行し、出力を `test-oracle.rkt` が同じプログラムの
+   Racket 実行と diff(数値は許容差付き)。続けて同じプログラムを
+   `--inference relational` で(`<名前>-rel`)、小さなものを `-P omp` で(`<名前>-omp`)。
+3. 翻訳器が言うべきこと、書くべきもの: 真偽の位置の数値と共有行の警告、最小ランタイム、
+   表引きになる範囲畳み込み、展開を断られたマクロ、ホスト向けに作ったデバイス用の
+   出力(`-P gpu`、`acc`、`thrust`)。
+4. カーネル: probe ごとに `kernel` の行が 1 つあり、回を並べる。`plain`、`derive`、
+   `blas`(`cblas.h` がある所)、`cublas` と `cuda`(nvcc、cuBLAS、デバイスがある所)、
+   `omp`、`tables`(`-I`)。`sweep` は `--derive` が差分化すべきカーネル。
+5. Python から呼ぶ `-M` のラッパ(numpy がある所)、`pymodule-*`: `pymodule-lasso` は
+   移動平均 covariance カーネルで、`examples/kernel-only/tfs-fast-lasso.py` が sklearn の
+   許容差内に入ること。
+6. CUDA ケース: kernel-only の covariance lasso を nvcc と
+   `cuda/batch-lasso.cu` で(デバイスがある所)。別のディレクトリからの翻訳。
+7. チェックイン済みの全 binding に `binding-check.rkt`
    (`examples/custom-template/foo-binding.scm`,
    `examples/std-binding/vec-binding.scm`、ライブラリがあれば
    `bindings/` の 2 つ)。
@@ -183,7 +188,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 | `test-rel-infer.rkt` | relational 推論器の前向きと後ろ向き。 | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | 各 binding-test プログラムを、Scheme モデルの下と実ヘッダに対し翻訳して、2 回走らせ比較。 | `custom-binding.scm` |
 | `verify-tr.rkt` | 推論した型を Typed Racket の注釈に変えてそこで型検査: HM pass の独立な証人。 | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=302)。 | |
+| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=310)。 | |
 | `notebooks/compare-sklearn.ipynb` | README の「Open in Colab」バッジの先の Colab ノートブック。パッケージを入れ(CPU ランタイムなら wheel、GPU ランタイムなら CUDA 版つきの sdist)、scikit-learn と時間を比べる: ゼロから解く lasso の格子、LassoCV、L-BFGS ロジスティック回帰、RFE(Ridge)、LassoLarsIC、GridSearchCV と Pipeline の中に置いた推定器、デバイスがあれば DerivedLasso。どれも答えの一致も確かめる。 | |
 | `.github/workflows/wheels.yml` | wheel を手動で作る(`gh workflow run wheels.yml`): cibuildwheel で manylinux x86_64、macOS arm64、Windows AMD64 の `py3-none` wheel を 1 つずつ、OpenBLAS 同梱、CUDA なし。検査は `check-wheel.py`。wheel は実行の成果物として残る。 | |
 | `makefile` | 第 2 節の手書き C++ 例をビルド。 | |
@@ -313,6 +318,8 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 |---|---|
 | `python/README.md`, `README.ja.md` | 2 つのパッケージが何か。 |
 | `python/PACKAGING.md`, `PACKAGING.ja.md` | Scheme のカーネルから `pip install` まで: `-M` 向けの書き方、写すべきパッケージ配置、suite への組み込み、公開。 |
+| `python/generate.sh` | 2 つのパッケージの `regenerate.sh` が読み込む共通部分: `unit` は `examples/kernel-only/` のカーネルをライブラリ 1 つ分のソースとローダに翻訳し(他の unit と並べて走る)、`generated` は全部が終わるのを待つ。 |
+| `scm2cpp-learn/regenerate.sh`, `scm2cpp-tfs/regenerate.sh` | パッケージの `_generated/` を作り直す: ライブラリごとに `unit` の行が 1 つあり、カーネルと旗を並べる。Racket が要るのはこの手順だけ。 |
 | `scm2cpp-learn/src/scm2cpp_learn/__init__.py` | `CovLasso`, `CovLassoCV`, `CovRidge`, `CovLogistic`, `CovGroupLasso`, `CovMultiTaskLasso`, `CovMultiTaskLassoCV`: 翻訳した `cov_descend`/`enet_descend`/`mt_descend` 上の covariance 経路推定器; `fit_path_batch`、`bootstrap`、CV 格子は `_grid_descend` 経由で GPU へ。 `DerivedLasso`: X と y を渡すと導出カーネル(`lasso-kernel.scm --derive` の cuBLAS / CBLAS / ループ版)が残りを全部やる。`CovBayesianRidge`: `BayesianRidge` の反復を X'X の固有基底で(numpy)。`LinearSVM`、`KernelSVM`、`LinearSVR`、`KernelSVR`、`L1LogisticRegression`: `classifiers.*` の翻訳した liblinear / libsvm ソルバ。`CDNMF`: 導出した `nmf-cd.scm`(`nmf_cublas/`、`nmf_blas/`、`nmf_loops/`)。`CDGraphicalLasso`、`GramOMP`(`gramops_*/`)、`LinearRANSAC`、`SGDLinearClassifier`、`SGDLinearRegressor`、`GramLars`、`GramLassoLars`(`classifiers.*` の中)。 |
 | `scm2cpp-learn/src/scm2cpp_learn/batch_capi.cu` | CUDA カーネル: `scm2cpp_cv_descend`(問題 1 つにブロック 1 つ、fold 索引 Gram; スレッド版フォールバック)、`scm2cpp_batch_descend`(問題 1 つにスレッド 1 本、比較用に残置)。 |
 | `scm2cpp-learn/src/scm2cpp_learn/_generated/` | `lasso-cov.scm` の翻訳出力(`lasso_cov.cpp/.hpp`, `_capi.cpp`, `_loader.py`)、`lasso-kernel.scm` の `--derive --cublas` / `--derive --blas` / `--derive` の翻訳出力(`derived_cublas/`、`derived_blas/`、`derived_loops/`、それぞれの `_loader_derived_*.py`)、`svm-liblinear.scm` + `svm-smo.scm` + `logistic-l1.scm` + `svr-liblinear.scm` + `ransac.scm` + `sgd.scm` + `lars.scm` + `svm-l1.scm` + `theilsen.scm` を 1 つにした翻訳出力(`classifiers.cpp/.hpp`、`_capi.cpp`、`_loader_classifiers.py`)、`nmf-cd.scm` の `--derive --cublas` / `--derive --blas` / `--derive` の翻訳出力(`nmf_cublas/`、`nmf_blas/`、`nmf_loops/`、それぞれの `_loader_nmf_*.py`)、`graphical-lasso.scm` + `omp.scm` + `lbfgs-objectives.scm` + `gmm.scm` + `fastica.scm` + `pca.scm` + `ard.scm` + `fscore.scm` + `rfe.scm` + `gram.scm` + `ridge-gcv.scm` + `kernel-pca.scm` + `lda.scm` + `truncated-svd.scm` + `pls.scm` + `fa.scm` + `linreg.scm` + `sparse.scm` + `quantile.scm` の `--blas` / 普通の翻訳出力(`gramops_blas/`、`gramops_loops/`)、`fscore.scm` + `rfe.scm` + `pca.scm` + `gram.scm` の `--cublas` の翻訳出力(`accel_cublas/`)、`fastica.scm` + `gmm.scm` + `lbfgs-objectives.scm` の `--cuda` の翻訳出力(`gpu_cuda/`、nvcc で `libscm2cpp_gpu.so` に)、`lag-gram.scm` の `--derive` の翻訳出力(`lagops.cpp/.hpp`, `lagops_capi.cpp`, `_loader_lagops.py`)、`changepoint.scm` の `-I y,r` の翻訳出力(`changepoint.cpp/.hpp`, `changepoint_capi.cpp`, `_loader_changepoint.py`)、`scm2cpp.hpp`・`scm2cpp-blas.hpp`・`scm2cpp-cublas.hpp` の写し; pip に Racket が要らないようコミット済み。`regenerate.sh` が更新。 |
@@ -357,7 +364,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 
 ## 10. 変更はどこに置くか
 
-- 新しい subset 機能: `probe/` にケース、`CASES=` に 1 行、
+- 新しい subset 機能: `probe/` にケース、`CASES=` に 1 行(カーネルなら回を並べた `kernel` の行)、
   `scm2cpp-match.scm` に出力、`type-infer-hm.scm` に型付け(relational
   経路も追従させるなら `type-infer-rel.scm` に節)。
 - 型なしでプログラムの文面から答えられる問い(関数がどの仮引数に書くか、
@@ -370,7 +377,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
   `rewrite-derive.scm` に fold パターン、両 `bindings/` に `defop` +
   モデル、`probe/matmul.scm` にケース。
 - Python 向けの新カーネル: `examples/kernel-only/` に `.scm`、
-  `regenerate.sh` 経由でパッケージの `_generated/` に `-M` 出力、
+  `regenerate.sh` の `unit` の行でパッケージの `_generated/` に `-M` 出力、
   `__init__.py` に推定器、GPU 経路があれば `check-gpu.py` に 1 行。
 - provide された Racket 関数の変更: `scribblings/scm2cpp.scrbl` の
   `@defproc` 例。

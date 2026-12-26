@@ -46,7 +46,7 @@ $ python3 -c 'import kernel; kernel.my_entry(x, out, n, p)'  # kernel.py は隣�
 
 | ファイル | 役割 |
 |---|---|
-| `regenerate.sh` | Scheme を `src/<pkg>/_generated/` に翻訳し(`-M`、必要なら `--derive`/`--blas` も)、`scm2cpp.hpp`(と `scm2cpp-blas.hpp`)を隣に写し、ローダの `ctypes.CDLL(...)` の行を `_libfind` 経由に書き換える。Racket が要る唯一の手順で、出力はコミットする。 |
+| `regenerate.sh` | Scheme を `src/<pkg>/_generated/` に翻訳する。ライブラリごとに `unit 名前 "カーネル.." "旗.." ディレクトリ ローダ 探す関数` の行を書き(`-M` は常に付く。必要なら旗に `--derive`/`--blas`)、`generated` で待ち、`scm2cpp.hpp`(と `scm2cpp-blas.hpp`)を写す。`unit` は `python/generate.sh` にあり、ローダの `ctypes.CDLL(...)` の行も `_libfind` 経由に書き換える。Racket が要る唯一の手順で、出力はコミットする。 |
 | `src/<pkg>/_generated/` | 翻訳器の出力。コミットしてあるので `pip` には C++17 コンパイラしか要らない。 |
 | `src/<pkg>/_libfind.py` | インタプリタの ABI タグがどうであれ、語幹でビルド済み拡張を見つける。任意の変種のどれが入ったかも返す。 |
 | `setup.py` | `_capi.cpp` ごとに `Extension` 1 つ、`include_dirs=[_generated]`。任意の部品(`nvcc` による CUDA ライブラリ、コンパイル・リンクの検査による BLAS 版)は試して駄目なら飛ばす。必須にしない。 |
@@ -61,10 +61,10 @@ C++ はインストール時にコンパイルされ、ローダは入口を名�
 ## 3. カーネルをこのリポジトリに置くなら
 
 - Scheme は `examples/kernel-only/` に置き、`FILES.md` / `FILES.ja.md` に
-  行を足し、`regenerate.sh` はそこから写す。
-- `run-tests.sh` に、`-M` で翻訳して `.so` を作り小さな Python の比較を
-  走らせるケースを足す(`pymodule-lasso` と `pymodule-derived` が写す
-  対象)。署名の変化をパッケージより先に suite が捕まえる。
+  行を足し、`regenerate.sh` の `unit` の行に名前を書く。
+- `probe/` に probe を、`run-tests.sh` に `kernel` の行を足す。引数の形が新しければ、`-M` で
+  翻訳して `.so` を作り小さな Python の比較を走らせる検査も足す(`module_of` と `calls` が
+  その作業をする。写すなら `pymodule_written`)。署名の変化をパッケージより先に suite が捕まえる。
 - `CHANGES.ja.md` に番号付きの節、版は `pyproject.toml` と `__init__.py` を
   同時に上げる。
 

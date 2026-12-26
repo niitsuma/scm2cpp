@@ -17,11 +17,12 @@ gives the failing line inside the translator.
 
 ## Contributing code
 
-1. Add a test program under `test-scm-code/` or `bench/` and list it in
+1. Add a test program under `probe/` and list it in `CASES=` in
    `run-tests.sh`.
 2. Run `./run-tests.sh` before and after your change and include both tallies
-   in the pull request. The suite translates each program, compiles the result
-   and runs it.
+   in the pull request. The suite translates each program, compiles the result,
+   runs it and compares the output with what Racket prints. While working,
+   `./run-tests.sh --quick` and `--only REGEX` run parts of it.
 3. Record the change and the reason for it in `CHANGES.ja.md`.
 
 Changes to code generation should say which construct they affect and what the

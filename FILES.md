@@ -134,7 +134,10 @@ scm2cpp-file.scm                          the command line
 
 `run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=375 FAIL=0`;
 310 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
-`--part 2` are its two halves).  Its order:
+`--part 2` are its two halves, `--only REGEX` the checks whose names match).
+Each check is a `job` with files of its own under the work directory, `-j N` of
+them at a time; `late` checks read what others wrote and run at the end.  In the
+script's order:
 
 1. Analysis unit checks, no compiler: `test-liveness.rkt`,
    `test-incremental.rkt`, `test-internalize.rkt`,
@@ -145,22 +148,28 @@ scm2cpp-file.scm                          the command line
    against the tree); `match-unit` (`raco test
    scm2cpp-match.scm`); `doc-unit` (`raco scribble
    scribblings/scm2cpp.scrbl`, whose `eval:check` examples run).
-2. The `CASES=` programs: each translated, compiled, run, and its
+2. The programs (`programs`): those of `CASES=` and the small ones of
+   `probe/patterns-*.scm`, each translated, compiled, run, and its
    output diffed by `test-oracle.rkt` against the same program under
-   Racket (numbers to a tolerance).  Includes are copied beside the
-   case at the same relative path.  Then the same programs under
-   `--inference relational` (`<name>-rel`).
-3. The derivation rounds over `probe/derive-{lasso,enet,mt}.scm`,
-   `probe/matmul.scm`, `probe/auto-lasso.scm`: plain, `--derive`,
-   `--derive --blas` (where `cblas.h` is), `--derive --cublas` (where
-   nvcc, cuBLAS and a device are); `matmul` and `auto-lasso` are never
-   derived.
-4. `pymodule-lasso`: `-M` on the moving-average covariance kernel,
-   wrapper built without boost, `examples/kernel-only/tfs-fast-lasso.py`
-   must land within tolerance of sklearn (where numpy is).
-5. The CUDA case: the kernel-only covariance lasso through nvcc and
-   `cuda/batch-lasso.cu` (where a device is).
-6. `binding-check.rkt` over every checked-in binding
+   Racket (numbers to a tolerance).  Then the same programs under
+   `--inference relational` (`<name>-rel`), and the small ones under
+   `-P omp` (`<name>-omp`).
+3. What the translator must say or write: the number-truth and
+   shared-rows warnings, the minimal runtime, the range folds turned
+   into table reads, a refused macro expansion, the device back ends
+   (`-P gpu`, `acc`, `thrust`) built for the host.
+4. The kernels: one `kernel` line per probe, naming its rounds --
+   `plain`, `derive`, `blas` (where `cblas.h` is), `cublas` and `cuda`
+   (where nvcc, cuBLAS and a device are), `omp`, `tables` (`-I`); a
+   `sweep` is a kernel whose loop `--derive` must difference.
+5. The `-M` wrappers from Python (where numpy is), `pymodule-*`:
+   `pymodule-lasso` is the moving-average covariance kernel, whose
+   `examples/kernel-only/tfs-fast-lasso.py` must land within tolerance
+   of sklearn.
+6. The CUDA case: the kernel-only covariance lasso through nvcc and
+   `cuda/batch-lasso.cu` (where a device is); the translator run from
+   another directory.
+7. `binding-check.rkt` over every checked-in binding
    (`examples/custom-template/foo-binding.scm`,
    `examples/std-binding/vec-binding.scm`, and the two `bindings/`
    files where their libraries are).
@@ -187,7 +196,7 @@ scm2cpp-file.scm                          the command line
 | `test-rel-infer.rkt` | The relational inferencer forwards and backwards. | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | Runs each binding-test program twice, under the Scheme models and translated against the real header, and compares. | `custom-binding.scm` |
 | `verify-tr.rkt` | Turns the inferred types into Typed Racket annotations and type-checks the program there: an independent witness for the HM pass. | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=302 in all). | |
+| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=310 in all). | |
 | `notebooks/compare-sklearn.ipynb` | The Colab notebook behind the README's "Open in Colab" badge: installs the package (the wheel on a CPU runtime, the sdist with its CUDA builds on a GPU runtime) and times it against scikit-learn -- the lasso grid from zero, LassoCV, L-BFGS logistic regression, RFE(Ridge), LassoLarsIC, the estimators inside GridSearchCV and a Pipeline and, on a device, DerivedLasso -- each checked for agreement. | |
 | `.github/workflows/wheels.yml` | The wheels, by hand (`gh workflow run wheels.yml`): cibuildwheel, manylinux x86_64, macOS arm64 and Windows AMD64, one `py3-none` wheel each, OpenBLAS bundled, no CUDA; `check-wheel.py` is the test; the wheels are the run's artifacts. | |
 | `makefile` | Builds the hand-written C++ examples of section 2. | |
@@ -317,6 +326,8 @@ scm2cpp-file.scm                          the command line
 |---|---|
 | `python/README.md`, `README.ja.md` | What the two packages are. |
 | `python/PACKAGING.md`, `PACKAGING.ja.md` | From a Scheme kernel to `pip install`: writing for `-M`, the package layout to copy, the suite hook, publishing. |
+| `python/generate.sh` | What the packages' `regenerate.sh` share, read by them: `unit` translates some kernels of `examples/kernel-only/` into one library's sources and its loader, side by side with the other units, and `generated` waits for them. |
+| `scm2cpp-learn/regenerate.sh`, `scm2cpp-tfs/regenerate.sh` | Make the package's `_generated/` again: a `unit` line per library, naming its kernels and flags.  Needs Racket; the only step that does. |
 | `scm2cpp-learn/src/scm2cpp_learn/__init__.py` | `CovLasso`, `CovLassoCV`, `CovRidge`, `CovLogistic`, `CovGroupLasso`, `CovMultiTaskLasso`, `CovMultiTaskLassoCV`: the covariance-route estimators over the translated `cov_descend`/`enet_descend`/`mt_descend`; `fit_path_batch`, `bootstrap` and the CV grids go to the GPU through `_grid_descend`.  `DerivedLasso`: X and y in, the derived kernel (`lasso-kernel.scm --derive` with cuBLAS, CBLAS or loops) does the rest.  `CovBayesianRidge`: `BayesianRidge`'s iteration in the eigenbasis of X'X (numpy).  `LinearSVM`, `KernelSVM`, `LinearSVR`, `KernelSVR`, `L1LogisticRegression`: the translated liblinear / libsvm solvers of `classifiers.*`.  `CDNMF`: the derived `nmf-cd.scm` (`nmf_cublas/`, `nmf_blas/`, `nmf_loops/`).  `CDGraphicalLasso`, `GramOMP` (`gramops_*/`), `LinearRANSAC`, `SGDLinearClassifier`, `SGDLinearRegressor`, `GramLars`, `GramLassoLars` (in `classifiers.*`). |
 | `scm2cpp-learn/src/scm2cpp_learn/batch_capi.cu` | The CUDA kernels: `scm2cpp_cv_descend` (one block per problem, fold-indexed Grams; thread fallback), `scm2cpp_batch_descend` (one thread per problem, kept for comparison). |
 | `scm2cpp-learn/src/scm2cpp_learn/_generated/` | The translator's output for `lasso-cov.scm` (`lasso_cov.cpp/.hpp`, `_capi.cpp`, `_loader.py`), for `lasso-kernel.scm` with `--derive --cublas` / `--derive --blas` / `--derive` (`derived_cublas/`, `derived_blas/`, `derived_loops/`, one `_loader_derived_*.py` each), for `svm-liblinear.scm` + `svm-smo.scm` + `logistic-l1.scm` + `svr-liblinear.scm` + `ransac.scm` + `sgd.scm` + `lars.scm` + `svm-l1.scm` + `theilsen.scm` in one library (`classifiers.cpp/.hpp`, `_capi.cpp`, `_loader_classifiers.py`), for `nmf-cd.scm` with `--derive --cublas` / `--derive --blas` / `--derive` (`nmf_cublas/`, `nmf_blas/`, `nmf_loops/`, one `_loader_nmf_*.py` each), for `graphical-lasso.scm` + `omp.scm` + `lbfgs-objectives.scm` + `gmm.scm` + `fastica.scm` + `pca.scm` + `ard.scm` + `fscore.scm` + `rfe.scm` + `gram.scm` + `ridge-gcv.scm` + `kernel-pca.scm` + `lda.scm` + `truncated-svd.scm` + `pls.scm` + `fa.scm` + `linreg.scm` + `sparse.scm` + `quantile.scm` with `--blas` / plainly (`gramops_blas/`, `gramops_loops/`), for `fscore.scm` + `rfe.scm` + `pca.scm` + `gram.scm` with `--cublas` (`accel_cublas/`), for `fastica.scm` + `gmm.scm` + `lbfgs-objectives.scm` with `--cuda` (`gpu_cuda/`, compiled by nvcc into `libscm2cpp_gpu.so`), for `lag-gram.scm` with `--derive` (`lagops.cpp/.hpp`, `lagops_capi.cpp`, `_loader_lagops.py`), for `changepoint.scm` with `-I y,r` (`changepoint.cpp/.hpp`, `changepoint_capi.cpp`, `_loader_changepoint.py`), and copies of `scm2cpp.hpp`, `scm2cpp-blas.hpp`, `scm2cpp-cublas.hpp` and `scm2cpp-cuda.hpp`; committed so that pip needs no Racket.  `regenerate.sh` refreshes it. |
@@ -361,7 +372,8 @@ scm2cpp-file.scm                          the command line
 
 ## 10. Where a change goes
 
-- A new subset feature: a case under `probe/`, a line in `CASES=`,
+- A new subset feature: a case under `probe/`, a line in `CASES=`
+  (a kernel: a `kernel` line with its rounds),
   the emission in `scm2cpp-match.scm`, its typing in `type-infer-hm.scm`
   (and a clause in `type-infer-rel.scm` if the relational route should
   keep up).
@@ -383,8 +395,8 @@ scm2cpp-file.scm                          the command line
   `defop` + model in both `bindings/` files, a case in
   `probe/matmul.scm`.
 - A new kernel for Python: the `.scm` under `examples/kernel-only/`,
-  its `-M` output under the package's `_generated/` via
-  `regenerate.sh`, the estimator in `__init__.py`, a line in
+  its `-M` output under the package's `_generated/` via a `unit` line
+  in `regenerate.sh`, the estimator in `__init__.py`, a line in
   `check-gpu.py` if it has a GPU path.
 - A change to a provided Racket function: its `@defproc` example in
   `scribblings/scm2cpp.scrbl`.

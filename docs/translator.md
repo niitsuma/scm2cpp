@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=205 FAIL=0 (183 without a CUDA device, 156 without cblas.h, 9 fewer without OpenMP)
+$ ./run-tests.sh                         # should report PASS=375 FAIL=0 (310 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -473,13 +473,17 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=205 FAIL=0 (fewer without cuBLAS, cblas.h or OpenMP); exits non-zero on any failure
-$ TIMEOUT=600 ./run-tests.sh /tmp/result.txt      # longer budget, chosen log
+$ ./run-tests.sh                     # reports PASS=375 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
+$ ./run-tests.sh --only derive-lasso # the checks whose names match
+$ ./run-tests.sh --quick             # the unit checks and the small programs
 ```
 
-The suite's 194 checks are the 37 programs listed in `CASES=`, the
-`probe/` programs again under `--derive`, `--blas`, `--cublas` and
-`--cuda`, the `CASES=` programs again under the relational inference,
+The suite's checks are the programs listed in `CASES=` and the small ones
+of `probe/patterns-*.scm`, the same programs under the relational
+inference, the small ones under `-P omp`, the kernels' probes in the
+rounds their lines name (plain, `--derive`, `--blas`, `--cublas`,
+`--cuda`, `-P omp`), the `-M` wrappers called from Python, the bindings,
 and the unit tests.  Each program is translated, compiled,
 run, and then **its output is compared against what the same program
 prints under Racket**. All four steps

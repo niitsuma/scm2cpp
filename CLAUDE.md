@@ -22,10 +22,18 @@ only (`probe/patterns-*.scm` and the loop and form probes, `-P omp`
 included). `git config core.hooksPath tools/hooks` makes it a pre-commit
 hook; it does not replace the full suite.  `--part 1` and `--part 2` are
 the two halves CI runs side by side; every check is in exactly one.
+`--only REGEX` runs the checks whose names match (`--only derive-lasso`:
+that probe in all its rounds) and `-j N` sets how many run at a time (one
+per processor by default, at most six).  Every check writes under
+`$SCM2CPP_WORK` (`/tmp/scm2cpp-t`), its files named after it; two suites
+at once need two such directories and two result files.  The script runs
+`raco make` first; by hand in a fresh copy of the tree do the same
+(`raco make scm2cpp-file.scm`), or every translation compiles the
+translator in memory, 16 seconds instead of under 2.
 
-Translate and run one program (this is also how to run a single test case
-from the suite -- the suite is just this loop over the files listed in
-`CASES=` inside `run-tests.sh`):
+Translate and run one program (what the suite does with each file of
+`CASES=` in `run-tests.sh`, and then compares the output with Racket's by
+`test-oracle.rkt`):
 
 ```console
 $ racket scm2cpp-file.scm -t scm2c.typ prog.scm      # writes prog.hpp + prog.cpp
@@ -364,7 +372,8 @@ Comments and identifiers
 in committed code are ASCII; `CHANGES.ja.md` is the one exception (it is
 the Japanese changelog, and substantive changes get a numbered section
 there). New subset features get a case under `probe/` and a line in
-`run-tests.sh`'s `CASES=`. `scm2cpp-match.scm` carries `module+ test`
+`run-tests.sh`'s `CASES=`; a kernel gets a `kernel` line there, which
+names its rounds. `scm2cpp-match.scm` carries `module+ test`
 submodules (`raco test scm2cpp-match.scm`, the suite's `match-unit`)
 for the examples whose output is fixed; an example whose C++ carries
 a numbered template type (`Unknown_typeNNNType`, a counter) stays a

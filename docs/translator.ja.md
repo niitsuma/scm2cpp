@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=205 FAIL=0 と出れば成功 (CUDA なしなら 183、cblas.h もなければ 156、OpenMP がなければさらに 9 少ない)
+$ ./run-tests.sh                         # PASS=375 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 310)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -432,13 +432,16 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=205 FAIL=0 と報告 (cuBLAS、cblas.h、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
-$ TIMEOUT=600 ./run-tests.sh /tmp/result.txt      # 制限時間を延ばし、ログ先を指定
+$ ./run-tests.sh                     # PASS=375 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
+$ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
+$ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
 ```
 
-スイートの 194 の検査は、`CASES=` に並ぶ 37 本のプログラム、`probe/` のプログラムを
-`--derive`、`--blas`、`--cublas`、`--cuda` で訳し直した回、`CASES=` のプログラムを関係的な推論で
-訳し直した回、そして単体テストです。
+スイートの検査は、`CASES=` に並ぶプログラムと `probe/patterns-*.scm` の小さなプログラム、
+同じプログラムを関係的な推論で訳し直した回、小さなプログラムを `-P omp` で訳し直した回、
+カーネルの probe をそれぞれの行に書いた回(素、`--derive`、`--blas`、`--cublas`、`--cuda`、
+`-P omp`)で訳したもの、Python から呼ぶ `-M` のラッパ、バインディング、そして単体テストです。
 各プログラムは翻訳され、コンパイルされ、実行され、そして
 **その出力が、同じプログラムを Racket で走らせた結果と比較されます**。
 4 段階すべてが成功しなければなりません。最初の 3 つは処理系がまだ動くことを
