@@ -35,6 +35,7 @@ scm2cpp-file.scm                          コマンドライン
         |-- rewrite-forms.scm             出力器がそのままでは扱えない形の書き換え
         |-- write-analysis.scm            プログラムが何を書き換えるか、その書き込みが誰に見えるか
         |-- shared-rows.scm               1 本の行が 2 か所にある形: 文面だけで答えられる問い
+        |-- integral-image.scm            箱の畳み込み -> 表引き(-I)
         |-- shape-templates.scm           複製された関数を C++ のテンプレート 1 つにまとめる
         |-- custom-binding.scm            --binding と bindings/ のファイル
         |-- type-infer-match.scm          型推論の前段 (既定は HM)
@@ -52,7 +53,7 @@ scm2cpp-file.scm                          コマンドライン
 | ファイル | 役割 | requires |
 |---|---|---|
 | `scm2cpp-file.scm` | コマンドライン。旗(`-t`, `-M`, `-I`, `-P`, `--derive`, `--blas`, `--cublas`, `--binding`, `--llm-hints`, `-S`, `-N`, `--inference`)を解釈して環境変数(`SCM2CPP_*`)に変え、`scm2cpp-match-list` を 1 回呼び、`<base>.hpp` / `<base>.cpp` を書き、`-M` なら `<base>_capi.cpp` と `<base>.py` も書く。`-I` の名前は空白区切りでもコンマ区切りでもよい。ここでは書き換えをしない: 最適化はすべて `scm2cpp-match-list` の中で走り、環境変数で選ばれる。 | `scm2cpp-match.scm`, `scm-include.rkt` |
-| `scm2cpp-match.scm` | パイプラインと出力器、1 つの大きなスコープ。`scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> マクロ展開 -> `rewrite-named-let`(pre-pass)-> `assign-convert`(捕まえて代入する変数を箱に)-> lower-range-folds-maybe -> save-scm-maybe -> `emit-settled`(`scm2cpp-match-values`(推論、次にトップレベル形式ごとの C++ 化: `cdeffun`, `clambda`, `cstat`, `cexp`)を、行を共有する配列を受ける仮引数が決まるまで繰り返す)。const 性のもとになる変更要約は `write-analysis.scm`、行の共有のうち型の要らない問いは `shared-rows.scm` にある。積分画像化(`-I`)、並列バックエンド(`-P`)、最小ランタイムの判定、`module+ test`(suite の `match-unit`)もここ。 | `alist-util`, `cl-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `write-analysis`, `shared-rows`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt` |
+| `scm2cpp-match.scm` | パイプラインと出力器、1 つの大きなスコープ。`scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> マクロ展開 -> `rewrite-named-let`(pre-pass)-> `assign-convert`(捕まえて代入する変数を箱に)-> lower-range-folds-maybe -> save-scm-maybe -> `emit-settled`(`scm2cpp-match-values`(推論、次にトップレベル形式ごとの C++ 化: `cdeffun`, `clambda`, `cstat`, `cexp`)を、行を共有する配列を受ける仮引数が決まるまで繰り返す)。const 性のもとになる変更要約は `write-analysis.scm`、行の共有のうち型の要らない問いは `shared-rows.scm`、積分画像化(`-I`)は `integral-image.scm` にある。並列バックエンド(`-P`)、最小ランタイムの判定、`module+ test`(suite の `match-unit`)もここ。 | `alist-util`, `cl-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `write-analysis`, `shared-rows`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt`, `integral-image`, `sexp-walk` |
 | `scm-include.rkt` | `read-source-forms` / `read-source-string`: ソースプログラムの唯一の読み手。トップレベルの `(include "file.scm")` を、書かれたファイルからの相対で、プログラムごとに 1 度だけ差し込む。プログラムの全消費者(翻訳器、oracle、relational の門、提案器、テスト)がここを通る。 | -- |
 | `scheme-macro-parser.rkt` | プログラム自身の `define-macro`(と組み込みの `array-macros.scm` 層)を、小さな Racket プログラムを(その実行だけの一時ファイルに)書いて走らせることで展開する。展開はテキストなので oracle と翻訳器が同じ形式を見る。展開器が受け付けない形(腕が 1 本の `if`)はエラー(`scm2cpp: macro expansion failed`)で、その形の手前で切れたプログラムにはしない。 | -- |
 | `array-macros.scm` | 配列と畳み込みの層: 4 つの `define-macro`(`range-for`, `range-fold`, `range-sum`, `with-arrays`)。最後のものが本体内の代数の全形式を展開する: `array-ref`/`array-set!`/`array-inc!`/`array-dec!`/`array-mul!`/`array-div!`(セル単位と要素ごと; `*=` と `/=` はスカラでも)、`array-sum`/`array-reduce`/`array-dot`、`box` と `sub`(prefix 和と超直方体和)、`row`, `slice`, `scale`, `row-inc!`/`row-dec!`, `array-gather!`/`array-permute!`、そして配列全体の積 `matmul`/`transpose`(Gram は上三角 + 鏡映に展開)。全展開と oracle に種として入る。先頭コメントが仕様。 | --(データ; マクロパーサが展開) |
@@ -80,28 +81,30 @@ scm2cpp-file.scm                          コマンドライン
 
 | ファイル | 役割 | requires |
 |---|---|---|
-| `rewrite-derive.scm` | `derive-forms`: `with-arrays` 宣言を持つ関数ごとに、ループを持ち上げ、作業領域を見つけ、driver を走らせ、次に `fold-matmul` で Gram・メモ構築・復元のループ入れ子を `(contract ...)` 形に畳み(規則 1 つ、任意階数、どちらの view でも)、導出後の本体を元の本体と `(if (< p n) ..)` で分岐させる(`guard-by-shape`); 掃引のない本体(表、Gram)は driver の他の規則を走らせ、元の本体と 2 つのコスト多項式で比べる。決まらなければ実行時に `(if (< 導出側のコスト 元のコスト) ..)` で選ぶ(`cost-guard`); 発火した規則をログ。 | `rewrite-driver`, `rewrite-raise`, `rewrite-incremental`, `rewrite-invariant`, `rewrite-cost` |
-| `rewrite-invariant.scm` | `hoist-invariant-products`: ループの中で、被演算子がループの書かない配列か、その任意階数の集め直し(`a[v..] = x[u..]`、x の各軸はループ変数かその 1 つの式)である積(`matmul` か `contract`)を、全体の軸の上の表(ループの最初の使用時にフラグの下で一度だけ作る)の参照に置き換える。他で読まれない集め直しは消す(ログに `invariant`)。`memo-invariant-calls`: 不変な配列か詰めた配列を引数とする、ループを持つ純粋な呼び出しを、変わるものを鍵とする `(memo-call M (f ..) KEY ..)` にする(`memo`)。差分化の前に `derive-forms` が走らせる。 | `rewrite-incremental` |
-| `rewrite-raise.scm` | ループ持ち上げ R1-R8: マクロ展開の逆で、展開がそこに立つ形と正確に一致する所だけ(`do` -> `range-for`、宣言幅が合う平板添字 -> `array-ref`、累積 -> `array-sum`、自己更新 -> `array-dec!`/`row-dec!`、R8: 窓の `for/sum` -> その slice の `array-sum`)。 | `rewrite-incremental`, `rewrite-normalize` |
-| `rewrite-driver.scm` | `derive-fixpoint`: 改善規則を文列に対し発火しなくなるまで交互適用(`try-prefix`: 書き込まれないベクタの slice 和をその累積和の差に、配列代数での範囲畳み込み、を含む); 生存解析後のスクラッチ復元; `lower-replacement`。 | `rewrite-incremental`, `rewrite-precompute`, `rewrite-normalize`, `rewrite-lagsum`, `rewrite-contract`, `rewrite-cost`, `rewrite-raise` |
-| `rewrite-incremental.scm` | 配列代数上の有限差分: スクラッチベクタの各読みの周りに式を育て、更新を持ち上げた Gram 行列上のメモに差分化(`incrementalize`, `degree`, `walk-collect`, `pure?`, `subst`)。 | -- |
-| `rewrite-normalize.scm` | 他の規則のために畳み込みを露出させるコスト中立の書き換え(純粋な fill のインライン化、`elem->vexpr`)。 | `rewrite-incremental` |
-| `rewrite-precompute.scm` | 汎用の 2 規則: ループ不変な純粋畳み込みを表に持ち上げる; 畳み込みの畳み込み。 | `rewrite-incremental` |
-| `rewrite-lagsum.scm` | スライス積の和を、ラグを添字とする 1 つの prefix 表から答える。 | `rewrite-incremental` |
-| `rewrite-contract.scm` | 1 つの構文規律のもとで生成・消費されるユーザ一時配列の縮約。 | `rewrite-incremental` |
-| `rewrite-cost.scm` | 規則の門が比較する多項式コストモデル(`--cost speed` / `memory`)。自分の添字に比例するループ本体はその添字で和を取る(`sum-over`)。 | `rewrite-incremental` |
+| `rewrite-derive.scm` | `derive-forms`: `with-arrays` 宣言を持つ関数ごとに、ループを持ち上げ、作業領域を見つけ、driver を走らせ、次に `fold-matmul` で Gram・メモ構築・復元のループ入れ子を `(contract ...)` 形に畳み(規則 1 つ、任意階数、どちらの view でも)、導出後の本体を元の本体と `(if (< p n) ..)` で分岐させる(`guard-by-shape`); 掃引のない本体(表、Gram)は driver の他の規則を走らせ、元の本体と 2 つのコスト多項式で比べる。決まらなければ実行時に `(if (< 導出側のコスト 元のコスト) ..)` で選ぶ(`cost-guard`); 発火した規則をログ。 | `rewrite-driver`, `rewrite-raise`, `rewrite-incremental`, `rewrite-invariant`, `rewrite-cost`, `sexp-walk` |
+| `rewrite-invariant.scm` | `hoist-invariant-products`: ループの中で、被演算子がループの書かない配列か、その任意階数の集め直し(`a[v..] = x[u..]`、x の各軸はループ変数かその 1 つの式)である積(`matmul` か `contract`)を、全体の軸の上の表(ループの最初の使用時にフラグの下で一度だけ作る)の参照に置き換える。他で読まれない集め直しは消す(ログに `invariant`)。`memo-invariant-calls`: 不変な配列か詰めた配列を引数とする、ループを持つ純粋な呼び出しを、変わるものを鍵とする `(memo-call M (f ..) KEY ..)` にする(`memo`)。差分化の前に `derive-forms` が走らせる。 | `rewrite-incremental`, `sexp-walk` |
+| `rewrite-raise.scm` | ループ持ち上げ R1-R8: マクロ展開の逆で、展開がそこに立つ形と正確に一致する所だけ(`do` -> `range-for`、宣言幅が合う平板添字 -> `array-ref`、累積 -> `array-sum`、自己更新 -> `array-dec!`/`row-dec!`、R8: 窓の `for/sum` -> その slice の `array-sum`)。 | `rewrite-incremental`, `rewrite-normalize`, `sexp-walk` |
+| `rewrite-driver.scm` | `derive-fixpoint`: 改善規則を文列に対し発火しなくなるまで交互適用(`try-prefix`: 書き込まれないベクタの slice 和をその累積和の差に、配列代数での範囲畳み込み、を含む); 生存解析後のスクラッチ復元; `lower-replacement`。 | `rewrite-incremental`, `rewrite-precompute`, `rewrite-normalize`, `rewrite-lagsum`, `rewrite-contract`, `rewrite-cost`, `rewrite-raise`, `sexp-walk` |
+| `sexp-walk.scm` | 書き換えのパスが共有する S 式の小さな走査(`walk-collect`、`subst`、`tree-map`)と添字の算術(`plus`、`minus`、`unit-offset`)。どれも構文を知らない。 | -- |
+| `rewrite-incremental.scm` | 配列代数上の有限差分: スクラッチベクタの各読みの周りに式を育て、更新を持ち上げた Gram 行列上のメモに差分化(`incrementalize`, `degree`, `walk-collect`, `pure?`, `subst`)。 | `sexp-walk` |
+| `rewrite-normalize.scm` | 他の規則のために畳み込みを露出させるコスト中立の書き換え(純粋な fill のインライン化、`elem->vexpr`)。 | `rewrite-incremental`, `sexp-walk` |
+| `rewrite-precompute.scm` | 汎用の 2 規則: ループ不変な純粋畳み込みを表に持ち上げる; 畳み込みの畳み込み。 | `rewrite-incremental`, `sexp-walk` |
+| `rewrite-lagsum.scm` | スライス積の和を、ラグを添字とする 1 つの prefix 表から答える。 | `sexp-walk` |
+| `rewrite-contract.scm` | 1 つの構文規律のもとで生成・消費されるユーザ一時配列の縮約。 | `rewrite-incremental`, `sexp-walk` |
+| `rewrite-cost.scm` | 規則の門が比較する多項式コストモデル(`--cost speed` / `memory`)。自分の添字に比例するループ本体はその添字で和を取る(`sum-over`)。 | `sexp-walk` |
 | `rewrite-blas.scm` | `lower-blas-forms`: 各 `contract` 形(`matmul` もそれに脱糖)を、和を取る添字の位置から転置フラグを読んで `blas-gemm!` / `blas-gemv!` / `blas-syrk!` / `blas-gemm-batched!`(両オペランド先頭の共通添字)1 呼び出しに; cublas では行列オペランドを scope ごとまたは呼び出しごとにアップロード。`lower-library-calls`: 読み込んだ束縛に演算がある Scheme 関数の呼び出しをその演算に(`sym-eigen` を `lapack-syevd!`、LAPACK の dsyevd に)。定義は oracle と束縛のない翻訳のために残る。 | |
-| `rewrite-rangefold.scm` | `lower-range-folds`: 展開後のプログラムで、範囲畳み込みのどの書き方(手書きのループ、行を let で取るか直接読むか、ループの順、for/sum や do の入れ子で書いた和の和、マクロの展開形)もまず 1 つの和の形 `(%range-fold ADD Z V axes ORIG)` にまとめ、書き換えなかったものは `ORIG` に戻す。そのうえで(既定で有効、`--plain` で無効、`-I 名前` で絞る)、範囲畳み込み — ベクタ(任意の深さのベクタのベクタ)を軸ごとの半開区間で + または成分ごとの加算(逆元は `名前-inverse` として書き出す)で畳み込む形(添字はカウンタに定数を足すか定数から引く形)、`for*/sum` や `for/sum+` の展開形 — が、その場でもカーネル関数の本体としても、周りのループが書かない配列についてあれば、そのループの手前で作る原点からの畳み込みの表を包除原理で読む形にする。表の外の箱は書かれたとおりのループで計算する。畳み込みと表のあいだのループが回数を数えられる場合だけで、表はループの手前で 5 回以上(箱の大きさが一定なら配列を覆う回数以上)と分かったときだけ作り、そうでなければ大きさ 0 にする。+ の整数の表は int64。 | |
+| `rewrite-rangefold.scm` | `lower-range-folds`: 展開後のプログラムで、範囲畳み込みのどの書き方(手書きのループ、行を let で取るか直接読むか、ループの順、for/sum や do の入れ子で書いた和の和、マクロの展開形)もまず 1 つの和の形 `(%range-fold ADD Z V axes ORIG)` にまとめ、書き換えなかったものは `ORIG` に戻す。そのうえで(既定で有効、`--plain` で無効、`-I 名前` で絞る)、範囲畳み込み — ベクタ(任意の深さのベクタのベクタ)を軸ごとの半開区間で + または成分ごとの加算(逆元は `名前-inverse` として書き出す)で畳み込む形(添字はカウンタに定数を足すか定数から引く形)、`for*/sum` や `for/sum+` の展開形 — が、その場でもカーネル関数の本体としても、周りのループが書かない配列についてあれば、そのループの手前で作る原点からの畳み込みの表を包除原理で読む形にする。表の外の箱は書かれたとおりのループで計算する。畳み込みと表のあいだのループが回数を数えられる場合だけで、表はループの手前で 5 回以上(箱の大きさが一定なら配列を覆う回数以上)と分かったときだけ作り、そうでなければ大きさ 0 にする。+ の整数の表は int64。 | , `sexp-walk` |
 | `rewrite-cxx.scm` | `same-in-cxx`: 展開後のプログラムに最初にかける書き換え。C++ では意味が変わる形を、どちらでも同じ意味の Scheme に直す(32 ビットを超える定数計算、別の長さを代入される定数長のベクタ `dynamic-when-resized`、数で作って後から行を入れるベクタ `rows-from-the-start`、引数や大域ベクタをそのまま返す関数 `returned-parameters`、書き換えられずに書き込まれる場合と、`set!` で別の名前に代入したベクタに書き込む場合は翻訳を止める `check-written-results`、ベクタの仮引数への代入も止める `check-assigned-parameters`、値として使う `(or A B)`、引数の評価順、C++ で同じ綴りになる名前、ラムダの中で大域変数と同じ綴りの局所変数、使う関数より後ろの大域変数)。`note-big-elements`(64 ビット要素)もここ。`module+ test` があり、スイートの `match-unit` で走る。 | `scope`, `schlep-name`, `custom-binding` |
 | `rewrite-forms.scm` | `same-in-cxx` のあと、推論の前にかける書き換え: `operator-values`(値として渡す `+` や `max`)、`take-int64-elements` / `note-big-elements!`(要素が 64 ビットの名前)、`lift-letrecs`、`one-function-per-vector-shape`(要素の型が違うベクタで呼ばれる関数を型ごとに複製する。形は `type-infer-hm.scm` の `derive-call-shapes` が返す)、`rewrite-named-let`(末尾再帰の名前付き let を `do` に、`case` と準引用を `cond` と `list` に)、`index-repointed-rows`(同じ配列の行から行へ付け替える名前、捕まえられる行の名前を添字に)、`assign-convert`(捕まえて代入する変数を箱に)。出力器と共有する形の読み手(`sexp-free-var`, `bound-names`, `assigned-names`)もここ。 | `alpha-conv`, `rewrite-cxx`, `write-analysis`, `type-infer-hm`, `scope`, `schlep-name` |
 | `shape-templates.scm` | `merge-shape-copies`: 出来上がったヘッダと本体の文面で、`one-function-per-vector-shape` が作った複製を、ベクタの実引数についてのテンプレート 1 つにまとめる(`template<typename V1, typename T1 = scm2cpp::wider_t<std::int64_t,scm2cpp::elem_t<V1>>>`)。条件は、複製どうしの違いが型だけで、その型がどれもベクタから決まること(`scm2cpp.hpp` の `elem_t`、`wider_t`、`held_t`)。まとめた関数の呼び出しは `::name` と書き、実引数依存の名前探索で `std::` の関数が選ばれないようにする。数として書かれた長さは `scm2cpp::len_of<V1>()` にする。合わない組は複製のまま。`-M` では C の入口が複製ごとに残り、テンプレートを呼ぶ(`scm2cpp-file.scm`、`shape-merged-copies`)。`--cuda` ではカーネルを起動する関数が複製のまま残る。`-P gpu`・`acc`・`thrust` ではまとめない | -- |
 | `scope.scm` | `resolve-scopes` はプログラムの局所の束縛ごとに専用のシンボル(綴りは元のまま)を割り当てる。`unresolve-scopes` までのあいだ、名前で引く表は変数ごとの表になる。束縛の記録は `scope-binding`(種類、属する関数、仮引数の位置)。`unresolve-scopes` は元の名前に戻し、どの名前も同じ束縛を指したままかを確かめ、邪魔になった束縛は綴りを変える。`module+ test` あり。 | -- |
 | `write-analysis.scm` | プログラムが何を書き換えるかを、C++ を出す前に文面から求める: 変更要約(`mutation-summary`: 関数ごとの、書き込むかもしれない仮引数。呼び出しをたどる不動点。`stmt-writes?`, `expr-mutated-params`)、`let` で束縛した名前が配列の行そのものである対応(`row-alias-root`, `row-alias?`)、並列ループの依存判定がループの外から必要とする事実(`same-vector`, `fn-globals-read`, `fn-globals-written`)、仮引数の生存(書き込みが呼び出し側から見えるか: `function-output-params`, `function-scratch-params`)。`compute-param-liveness!` が 1 つのプログラムについて全部の表を作る。表は書かれたとおりの名前で引き、出力器は名前の付け替えの逆を `set-alias-name-fn!` に渡す。`module+ test` あり(suite の `match-unit` で走る)。 | `rewrite-cxx`, `custom-binding` |
 | `shared-rows.scm` | 1 本の行が 2 か所にある形のうち、プログラムの文面だけで答えられる問い: 名前の付いたベクタを配列の枠に入れてからまた使う(`row-stores`, `used-after-store?`)、行を別の枠に移す(`moves-row?`, `moved-by-call?`)、配列が関数の中に閉じている(`rows-local?`)、関数が作った配列を返す(`tail-bound-var`, `return-held-ok?`)。書き直し(`emit-settled`)のあいだ保つ表もここ: 配列を呼ぶ側が持つ形のまま受ける仮引数(`shared-param-ok?`)と、配列を返す関数(`shared-return-types`)。型が要る判断と宣言の出力は出力器(`shared-kind`, `clet-binding`)。`module+ test` あり(suite の `match-unit` で走る)。 | `write-analysis` |
+| `integral-image.scm` | 積分画像への書き換え(`-I`)。原点からの箱の畳み込みで配列を埋める入れ子ループを、表の構築 1 回と要素ごとの 1 回の参照にする(`integ-boxsum-nest`)。同じ列の中で同じ配列を読む入れ子は表を共有する(`with-integ-share-plan`)。変数と式の C++ への書き方は出力器から受け取る。 | `write-analysis` |
 | `bindings/cblas-binding.scm` | 上の演算を `<cblas.h>` 向けに Scheme モデル付きで宣言; C++ は `scm2cpp-blas.hpp`。 | -- |
 | `bindings/cublas-binding.scm` | 同じ演算、行列オペランドをデバイス上に(`dmat-upload`); C++ は `scm2cpp-cublas.hpp`。 | -- |
 | `bindings/cuda-binding.scm` | `--cuda` 用の同じ演算。デバイスに置いた配列の上で動く; C++ は `scm2cpp-cuda.hpp`。 | -- |
-| `scratch-internalize.scm` | 生存解析の消費者: スクラッチ引数(書くが後で誰も読まない)を署名から外し関数内で確保。`test-internalize.rkt` が検査; 既定経路上にはない。 | `write-analysis.scm` |
+| `scratch-internalize.scm` | 生存解析の消費者: スクラッチ引数(書くが後で誰も読まない)を署名から外し関数内で確保。`test-internalize.rkt` が検査; 既定経路上にはない。 | `write-analysis.scm`, `sexp-walk.scm` |
 | `block-equiv.scm` | 書き込みのない 2 つのブロックは同じ値を計算するか。`repeat-scan.rkt` が使う。 | `custom-binding.scm` |
 
 ### ユーティリティ(翻訳ロジックなし)
@@ -167,16 +170,16 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 | `run-tests-omp.sh` | 同じプログラムを `-P omp` で翻訳し `-fopenmp` でコンパイル、各数回実行; 全実行が oracle と一致すること。OpenMP コンパイラが要り時間が倍になるので別立て。 | |
 | `test-oracle.rkt` | `run PROG.scm` は pre-pass が読むとおりにプログラムを評価(`racket/base` 名前空間、組み込みマクロを種として); `diff A B` は数値許容差付きで出力比較。 | `scm-include.rkt` |
 | `test-liveness.rkt` | 引数生存解析。 | `write-analysis.scm` |
-| `test-incremental.rkt` | 固定入力での有限差分。 | `rewrite-incremental.scm` |
+| `test-incremental.rkt` | 固定入力での有限差分。 | `rewrite-incremental.scm`, `sexp-walk.scm` |
 | `test-internalize.rkt` | スクラッチの内部化。 | `scratch-internalize.scm` |
 | `test-precompute.rkt` | precompute の 2 規則。 | `rewrite-precompute.scm` |
-| `test-normalize.rkt` | 正規化の書き換え。 | `rewrite-normalize.scm`, `rewrite-incremental.scm` |
+| `test-normalize.rkt` | 正規化の書き換え。 | `rewrite-normalize.scm`, `sexp-walk.scm` |
 | `test-lagsum.rkt` | 正規化済み入力上のラグ和の表。 | `rewrite-normalize.scm`, `rewrite-lagsum.scm` |
 | `test-contract.rkt` | driver 経由の配列縮約。 | `rewrite-contract.scm`, `rewrite-driver.scm` |
 | `test-cost.rkt` | driver 経由のコストモデルと目的。 | `rewrite-cost.scm`, `rewrite-driver.scm` |
 | `test-files-doc.rkt` | このファイルと `FILES.md` を木と突き合わせる: 全モジュールに行があり、各行の requires 列がモジュールの実際の `require` と一致する(ファイル名で比較; 木のモジュールでない名前は注釈として無視)。 | -- |
 | `test-derive.rkt` | lasso の形での driver の端から端まで。 | `rewrite-driver.scm` |
-| `test-raise.rkt` | ループ持ち上げ、および持ち上げてから導出 vs 層から導出。 | `rewrite-raise`, `rewrite-driver`, `rewrite-derive`, `rewrite-incremental`, `scm-include.rkt` |
+| `test-raise.rkt` | ループ持ち上げ、および持ち上げてから導出 vs 層から導出。 | `rewrite-raise`, `rewrite-driver`, `rewrite-derive`, `scm-include.rkt`, `sexp-walk` |
 | `test-rel-infer.rkt` | relational 推論器の前向きと後ろ向き。 | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | 各 binding-test プログラムを、Scheme モデルの下と実ヘッダに対し翻訳して、2 回走らせ比較。 | `custom-binding.scm` |
 | `verify-tr.rkt` | 推論した型を Typed Racket の注釈に変えてそこで型検査: HM pass の独立な証人。 | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |

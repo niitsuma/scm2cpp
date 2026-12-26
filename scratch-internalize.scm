@@ -22,17 +22,8 @@
 ;;;; guesses.
 
 (provide internalize-scratch)
-(require (file "write-analysis.scm"))
-
-(define (walk-collect f e)
-  (let loop ([e e] [acc '()])
-    (let ([acc (if (f e) (cons e acc) acc)])
-      (if (pair? e) (loop (cdr e) (loop (car e) acc)) acc))))
-
-(define (subst what for e)
-  (cond [(equal? e what) for]
-        [(pair? e) (cons (subst what for (car e)) (subst what for (cdr e)))]
-        [else e]))
+(require (file "write-analysis.scm")
+         (only-in (file "sexp-walk.scm") walk-collect subst))
 
 (define (count-occurrences v e)
   (length (walk-collect (lambda (x) (eq? x v)) e)))

@@ -5,7 +5,7 @@
 ;;;; confirms the normalized fold computes the naive numbers.
 
 (require (file "rewrite-normalize.scm")
-         (only-in (file "rewrite-incremental.scm") walk-collect))
+         (only-in (file "sexp-walk.scm") walk-collect))
 
 ;; the moving-average fill, in the fold layer's own words
 (define fill

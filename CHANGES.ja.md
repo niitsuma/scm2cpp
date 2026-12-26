@@ -6013,3 +6013,28 @@ PASS=375。
 
 試験: 2 つのモジュールに `module+ test`(59 件)。`match-unit` と一緒に走る(94 件から 153 件)。`run-tests.sh` は
 PASS=375(件数は変わらない)。
+
+### 216. 積分画像化の分離、共有の小関数、残骸の削除、試験スクリプトの記録関数(リファクタリング)
+
+§215 の続き。翻訳結果は変わらない。`scm2cpp-match.scm` は 4714 行から 4036 行になった。
+
+- `integral-image.scm`(新規)。`-I` の積分画像化(`integ-*`)を出力器の外に出した。変数と式の C++ への書き方
+  (`cname`・`cexp`)は引数で受け取る。`<vector>` と `scm2cpp.hpp` の include の登録は出力器の `boxsum-nest` が行う。
+  文の列の中で表を共有する決定(`integ-share-plan`)は、`set!` して元に戻す変数からパラメータにした
+  (`with-integ-share-plan`)。
+- `sexp-walk.scm`(新規)。書き換えのパスが別々に持っていた同じ関数を 1 つにした: `walk-collect` と `subst`
+  (`rewrite-incremental.scm`・`scratch-internalize.scm`)、`tree-map`(4 か所)、添字の算術 `plus`・`minus`・
+  `unit-offset`(`rewrite-raise.scm`・`rewrite-rangefold.scm`)。`rewrite-invariant.scm` の `subst` は引数の順も
+  意味(記号だけを置き換える)も違うので、統合せず `rename-symbol` と改名した。
+- 残骸の削除。翻訳のたびに標準出力へ書いていた追跡用の `display` 13 か所、コメントアウトされた `display` 132 行、
+  使われていない古い試作のコメント。標準出力に残るのは、書いたファイルの名前(と `#t`)だけになった。
+  追跡表示の行の途中に警告が付くことがあった(標準出力と標準エラーを同じ所に流したとき)のもなくなる。
+- `run-tests.sh`。結果の表示と集計を `passed`・`failed`・`skipped` の 3 関数にし、同じ形の単体検査 11 件を
+  `unit NAME` にまとめた。検査の内容、`PASS`・`FAIL(` の書式は変わらない。
+
+翻訳結果が変わらないことの確認: §215 と同じ 10 通りの比較(素のまま、小さなプログラム 761 本、`--derive`、`-P omp`(小さな
+プログラムも)、`-M`、`--cuda`、`-P gpu`・`acc`・`thrust`)と、`-I` に配列名を全部与えた 48 本。生成したファイルと警告の
+文面はすべて同じ。
+
+試験: 2 つのモジュールに `module+ test`(23 件)。`match-unit` は 153 件から 176 件。`run-tests.sh` は PASS=375
+(件数は変わらない)。

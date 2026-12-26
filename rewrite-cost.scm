@@ -19,7 +19,7 @@
 ;;;; guessing; numeric evaluation decides such cases when the driver
 ;;;; is given sizes.
 
-(require (only-in (file "rewrite-incremental.scm") walk-collect))
+(require (only-in (file "sexp-walk.scm") walk-collect))
 
 (provide program-cost program-space poly-add poly<=? poly<? poly-eval expr->poly)
 

@@ -82,6 +82,7 @@
 (require "rewrite-forms.scm")
 (require "write-analysis.scm")
 (require "shared-rows.scm")
+(require "integral-image.scm")
 (require "custom-binding.scm")
 
 ;; ;; type= match
@@ -1089,314 +1090,14 @@
   ;; the vectors that are handed whole to something: neither device
   ;; vectors (thrust) nor plain arrays (gpu), but what the functions take
   (define thrust-host-vars (make-hasheq))
-  ;;;; The integral-image rewrite, selected through SCM2CPP_INTEG.
-  ;;;;
-  ;;;; The value is either "auto", applying the rewrite wherever a box-sum
-  ;;;; nest of any rank is recognised, or a space-separated list of NAME or
-  ;;;; NAME:RANK tokens naming the arrays it may be applied to. NAME alone
-  ;;;; matches at whichever rank the nest is actually found; NAME:RANK
-  ;;;; additionally asserts what that rank ought to be, and is rejected if
-  ;;;; the nest found does not match it. The names are hints: they may be
-  ;;;; written by hand, or proposed by a language model (--llm-hints), and a
-  ;;;; hint on an array whose loop nest does not match the shape is simply
-  ;;;; never used. The rewrite is valid when every write to the array
-  ;;;; precedes the nest, which the recogniser cannot see; that is what the
-  ;;;; hint asserts.
-  ;;[ja] 環境変数 SCM2CPP_INTEG を読んで積分画像化のヒントを返す。
-  ;;[ja] 未設定なら空リスト、auto なら記号 auto、それ以外は
-  ;;[ja] (配列名 . 階数か#f) の連想リスト。
-  (define (integ-hints)
-    (let ([m (getenv "SCM2CPP_INTEG")])
-      (cond [(not m) '()]
-	    [(string=? m "auto") 'auto]
-	    [else (map (lambda (tok)
-			 (let ([parts (string-split tok ":")])
-			   (cons (string->symbol (car parts))
-				 (and (pair? (cdr parts)) (string->number (cadr parts))))))
-		       (string-split m))])))
-  ;; The hint names arrays as they appear in the source, but by the time
-  ;; the nest is matched alpha conversion may have renamed the symbol (a
-  ;; local x alongside some function's parameter x, say), so compare on the
-  ;; original name that orgn recovers.
-  ;;[ja] 配列 v の階数 rank の入れ子に積分画像化を適用してよいかを返す。
-  ;;[ja] auto なら常に真。名前指定なら α 変換前の元の名前でも照合し、
-  ;;[ja] 階数が指定されていればそれも一致することを要求する。
-  (define (integ-hinted? v rank)
-    (let ([h (integ-hints)])
-      (cond [(eq? h 'auto) #t]
-	    [(list? h) (let ([e (or (assq v h) (assq (orgn v) h))])
-			 (and e (or (not (cdr e)) (= (cdr e) rank))))]
-	    [else #f])))
-  ;; The element type for the template argument, taken from the literal that
-  ;; initialises the accumulator: an exact zero accumulates ints, an inexact
-  ;; one doubles.
-  ;;[ja] 累積変数の初期リテラル z から表の要素型を決める。
-  ;;[ja] 非正確な実数なら double、それ以外は int。
-  (define (integ-elem-type z)
-    (if (and (real? z) (inexact? z)) "double" "int"))
-  ;; The rank-n box-sum-from-origin nest, generalising
-  ;;   (do ((i 0 (+ i 1))) ((= i n))
-  ;;     (do ((j 0 (+ j 1))) ((= j n))
-  ;;       (let ((acc 0))
-  ;;         (do ((a 0 (+ a 1))) ((= a (+ i 1)))
-  ;;           (do ((b 0 (+ b 1))) ((= b (+ j 1)))
-  ;;             (set! acc (+ acc (vector-ref v (+ (* a n) b))))))
-  ;;         (vector-set! s (+ (* i n) j) acc))))
-  ;; to n output loops (i, j, ...) and n matching accumulation loops (a, b,
-  ;; ...), one pair per axis, each accumulation loop k bounded by (+ Ik 1)
-  ;; where Ik is the output loop at the same position. n is discovered from
-  ;; the nest itself, not told to the recogniser: peeling stops as soon as
-  ;; the (let ((acc 0)) ...) at the centre is found. The two axes need not
-  ;; share a size; only that v and s are indexed by the same row-major
-  ;; flattening of the same n indices with the same per-axis sizes.
-  ;;
-  ;; Peel one output loop layer; returns (values I N body) or (values #f #f #f).
-  ;;[ja] 出力側の do ループを 1 層剥がし、ループ変数・上限・本体の 3 値を
-  ;;[ja] 返す。0 から 1 ずつ増やして = で止まる 1 変数の形だけを認める。
-  (define (integ-peel-output expr)
-    (match expr
-      [`(do ((,I 0 (+ ,I2 1))) ((= ,I3 ,N)) ,B)
-       #:when (and (eq? I I2) (eq? I I3))
-       (values I N B)]
-      [_ (values #f #f #f)]))
-  ;; Peel one accumulation loop bounded by (+ IK 1); returns (values A body) or (values #f #f).
-  ;;[ja] 累積側の do ループを 1 層剥がす。上限が対応する出力ループ変数
-  ;;[ja] IK に 1 を足した形であることを要求し、ループ変数と本体を返す。
-  (define (integ-peel-accum expr IK)
-    (match expr
-      [`(do ((,A 0 (+ ,A2 1))) ((= ,A3 (+ ,IK2 1))) ,B)
-       #:when (and (eq? A A2) (eq? A A3) (eq? IK2 IK))
-       (values A B)]
-      [_ (values #f #f)]))
-  ;; Peel one accumulation loop per entry of Is, in the same order; returns
-  ;; (values (list A ...) final-form) or (values #f #f).
-  ;;[ja] 出力ループ変数の列 Is と同じ順に累積ループを 1 層ずつ剥がし、
-  ;;[ja] 累積ループ変数の列と最内の式を返す。途中で形が崩れれば #f #f。
-  (define (integ-peel-accums body Is)
-    (if (null? Is)
-	(values '() body)
-	(let-values ([(A rest) (integ-peel-accum body (car Is))])
-	  (if (not A) (values #f #f)
-	      (let-values ([(As final) (integ-peel-accums rest (cdr Is))])
-		(if (not As) (values #f #f) (values (cons A As) final)))))))
-  ;; The operator catalogue: which folds may take the table route at
-  ;; all, what identity each demands at the centre, which C++ tag
-  ;; carries it, and which class it falls in. + keeps the historical
-  ;; integral_image emission; every other catalogued operator goes
-  ;; through monoid_table, whose prefix read needs no inverse -- which
-  ;; is exactly why the origin-anchored box form is answerable for any
-  ;; of these, while inclusion-exclusion over arbitrary boxes would
-  ;; demand the group and stays with +.
-  ;;[ja] 表経路に乗せられる畳み込み演算子の目録。各行は
-  ;;[ja] 演算子、初期値が単位元かを判定する述語、C++ 側のタグ、分類。
-  ;;[ja] + だけは従来の integral_image、他は monoid_table で出力する。
-  (define integ-op-catalog
-    ;; op    identity-ok?                      C++ tag      class
-    `((+    ,(lambda (z) (and (real? z) (zero? z)))          #f     group)
-      (*    ,(lambda (z) (and (real? z) (= z 1)))            "mt_mul" monoid)
-      (min  ,(lambda (z) (and (real? z) (infinite? z)
-                              (positive? z)))                "mt_min" idempotent)
-      (max  ,(lambda (z) (and (real? z) (infinite? z)
-                              (negative? z)))                "mt_max" idempotent)))
-  ;;[ja] 演算子 op の目録行を返す。載っていなければ #f。
-  (define (integ-op-entry op) (assq op integ-op-catalog))
-  ;; identity literal, printable in C++
-  ;;[ja] 単位元リテラル z を C++ で書ける文字列にする。
-  ;;[ja] 無限大は numeric_limits で表し、それ以外は数を文字列化する。
-  (define (integ-id-cexp z)
-    (cond [(and (real? z) (infinite? z))
-           (if (positive? z)
-               "(std::numeric_limits<double>::infinity())"
-               "(-std::numeric_limits<double>::infinity())")]
-          [else (number->string z)]))
-  ;; Peel output loops until the (let ((acc 0)) accum-nest vector-set!) at
-  ;; the centre is found; returns (values Is Ns acc-var zero-lit accum-nest
-  ;; vector-set!-form) or six #f if the nest never bottoms out that way.
-  ;;[ja] 出力ループを中心の (let ((acc 初期値)) 累積入れ子 vector-set!)
-  ;;[ja] に当たるまで剥がし続け、階数を入れ子自身から発見する。
-  ;;[ja] 出力変数列、上限列、累積変数、初期値、累積入れ子、書き込み形の
-  ;;[ja] 6 値を返し、その形で底に着かなければ 6 つの #f を返す。
-  (define (integ-discover expr)
-    (let loop ([e expr] [Is '()] [Ns '()])
-      (match e
-	[`(let ((,ACC ,(? number? Z))) ,ACCNEST ,VSET)
-	 ;; the seed literal is the fold's identity; which values are
-	 ;; legitimate depends on the operator, checked in match-nest
-	 ;; once the operator is known
-	 #:when (and (real? Z) (pair? Is))
-	 (values (reverse Is) (reverse Ns) ACC Z ACCNEST VSET)]
-	[_
-	 (let-values ([(I N body) (integ-peel-output e)])
-	   (if (not I) (values #f #f #f #f #f #f)
-	       (loop body (cons I Is) (cons N Ns))))])))
-  ;; Row-major flattening of VARS over per-axis sizes DIMS, as an s-expression
-  ;; matched against the source's own index expression: (v1*d2+v2)*d3+v3 ...
-  ;;[ja] 添字変数列 vars と軸ごとの大きさ dims から、行優先の平坦化
-  ;;[ja] 添字を S 式として組み立てる。原始プログラムの添字式と equal?
-  ;;[ja] で照合するために使う。
-  (define (integ-flatten vars dims)
-    (let loop ([acc (car vars)] [vs (cdr vars)] [ds (cdr dims)])
-      (if (null? vs) acc
-	  (loop `(+ (* ,acc ,(car ds)) ,(car vs)) (cdr vs) (cdr ds)))))
-  ;; The same flattening, rendered as C++ text over already-formatted operands.
-  ;;[ja] integ-flatten と同じ平坦化を、整形済みの C++ 文字列に対して行う。
-  (define (integ-cexp-flatten vars dims)
-    (let loop ([acc (car vars)] [vs (cdr vars)] [ds (cdr dims)])
-      (if (null? vs) acc
-	  (loop (format "(~a*~a+~a)" acc (car ds) (car vs)) (cdr vs) (cdr ds)))))
-  ;; Pure shape test: (values V S Is Ns Z OP) when EXPR is a box-fold
-  ;; nest under a catalogued operator whose centre seed is that
-  ;; operator's identity; six #f otherwise. No hint check and no include
-  ;; emission, so the share planner below can probe statements without
-  ;; side effects.
-  ;;[ja] 式 expr が目録にある演算子による原点固定の箱畳み込み入れ子か
-  ;;[ja] を副作用なしに判定する。入力配列 V、出力配列 S、出力変数列、
-  ;;[ja] 上限列、初期値、演算子の 6 値を返し、違えば 6 つの #f を返す。
-  ;;[ja] 入出力が同じ配列なら書き潰した要素を読むので対象外にする。
-  (define (integ-match-nest expr)
-    (let-values ([(Is Ns ACC Z ACCNEST VSET) (integ-discover expr)])
-      (if (not Is)
-	  (values #f #f #f #f #f #f)
-	  (let-values ([(As final) (integ-peel-accums ACCNEST Is)])
-	    (if (not As)
-		(values #f #f #f #f #f #f)
-		(match (list final VSET)
-		  [(list `(set! ,ACC2 (,OP ,ACC3 (vector-ref ,V ,IDX)))
-			 `(vector-set! ,S ,OIDX ,ACC4))
-		   #:when (and (eq? ACC2 ACC) (eq? ACC3 ACC) (eq? ACC4 ACC)
-			       (symbol? V) (symbol? S)
-			       (symbol? OP)
-			       ;; the operator must be catalogued and the
-			       ;; seed must be ITS identity: a + fold
-			       ;; seeded with 1.0 is a different program
-			       (let ([e (integ-op-entry OP)])
-				 (and e ((cadr e) Z)))
-			       ;; With the same array as source and
-			       ;; destination the nest reads cells it has
-			       ;; already overwritten; a snapshot changes
-			       ;; the meaning, so no rewrite.
-			       (not (eq? V S))
-			       (equal? IDX (integ-flatten As Ns))
-			       (equal? OIDX (integ-flatten Is Ns)))
-		   (values V S Is Ns Z OP)]
-		  [_ (values #f #f #f #f #f #f)]))))))
-  ;;;; Sharing one table among sibling nests. When several statements of one
-  ;;;; sequence are box-sum nests over the same array with the same extents,
-  ;;;; and the span from the first to the last is write-free for that array,
-  ;;;; a single snapshot serves them all: the first nest declares and builds
-  ;;;; the table, without braces so it lives to the end of the enclosing
-  ;;;; scope, and the later nests only query it. integ-share-plan holds the
-  ;;;; decision while the sequence is being emitted; entries are pushed on
-  ;;;; entry to the sequence and popped on the way out, so nested sequences
-  ;;;; shadow naturally, as do the identically named C++ declarations.
-  ;;[ja] -I の表共有の決定。配列名 → (表名 階数 構築済みか)。列の
-  ;;[ja] 出力に入るとき積み、出るとき降ろす。
-  (define integ-share-plan '())  ; alist V -> (vector table-name rank built?)
-  ;;[ja] 文の列 Es の中で同じ配列・同じ演算子・同じ大きさの箱畳み込み
-  ;;[ja] 入れ子が 2 つ以上あり、最初から最後までの区間でその配列への
-  ;;[ja] 書き込みがなければ、1 つの表を共有する計画を立てて返す。
-  ;;[ja] 返り値は (配列 . 演算子) から (vector 表名 階数 構築済み?) への
-  ;;[ja] 連想リスト。大きさが異なる要求が混じる配列は共有しない。
-  (define (integ-plan-sequence Es)
-    (let* ([nests (filter values
-			  (for/list ([e Es] [i (in-naturals)])
-			    (let-values ([(V S Is Ns Z OP) (integ-match-nest e)])
-			      (and V (list i (list V (length Is) Ns OP))))))]
-	   [keys (remove-duplicates (map cadr nests))]
-	   [cands
-	    (filter-map
-	     (lambda (key)
-	       (let* ([v (car key)] [rank (cadr key)] [op (cadddr key)]
-		      [idxs (filter-map (lambda (n) (and (equal? (cadr n) key) (car n)))
-					nests)])
-		 (and (>= (length idxs) 2)
-		      (integ-hinted? v rank)
-		      (let ([lo (apply min idxs)] [hi (apply max idxs)])
-			(for/and ([e Es] [i (in-naturals)])
-			  (or (< i lo) (> i hi) (memq i idxs)
-			      (not (stmt-writes? e v)))))
-		      ;; two folds under different operators must not
-		      ;; share one table, so the key and the C++ name
-		      ;; both carry the operator
-		      (cons (cons v op)
-			    (vector (format "scm2cpp_ii_~a~a" (cname v)
-					    (if (eq? op '+) ""
-						(format "_~a" (cname op))))
-				    rank #f)))))
-	     keys)])
-      ;; The same (array, operator) wanted at two different extents
-      ;; cannot share one name; leave such an array to the per-nest path.
-      (filter (lambda (c)
-		(= 1 (length (filter (lambda (d) (equal? (car d) (car c))) cands))))
-	      cands)))
-  ;;[ja] 認識済みの箱畳み込み入れ子を、表の構築と問い合わせループの
-  ;;[ja] C++ 文字列に変換して返す。+ なら integral_image の query、
-  ;;[ja] 他の演算子なら monoid_table の prefix を使う。共有計画に
-  ;;[ja] 載っていれば最初の入れ子だけ構築し、以後は問い合わせのみ出す。
-  (define (integ-emit V S Is Ns Z OP)
-    (let* ([n (length Is)]
-	   [cis (map cname Is)] [cns (map cexp Ns)]
-	   [cv (cname V)] [cs (cname S)] [et (integ-elem-type Z)]
-	   [zeros (map (lambda (_) "0") cis)]
-	   [loops (string-join
-		   (map (lambda (ci cn) (format "for (int ~a = 0; ~a < ~a; ~a++)" ci ci cn ci))
-			cis cns)
-		   "\n")]
-	   [share (assoc (cons V OP) integ-share-plan)]
-	   [tname (if share (vector-ref (cdr share) 0) "scm2cpp_ii")]
-	   [tag (caddr (integ-op-entry OP))]        ; C++ tag, #f for +
-	   [queries
-	    (if (eq? OP '+)
-		(format (string-append
-			 "~a {~n"
-			 "const int scm2cpp_lo[~a] = { ~a };~n"
-			 "const int scm2cpp_hi[~a] = { ~a };~n"
-			 "~a[ ~a ] = ~a.query(scm2cpp_lo, scm2cpp_hi);~n"
-			 "}")
-			loops
-			n (string-join zeros ", ") n (string-join cis ", ")
-			cs (integ-cexp-flatten cis cns) tname)
-		;; the origin-anchored fold is a single table read: no
-		;; inverse, hence any catalogued monoid
-		(format (string-append
-			 "~a {~n"
-			 "const int scm2cpp_hi[~a] = { ~a };~n"
-			 "~a[ ~a ] = ~a.prefix(scm2cpp_hi);~n"
-			 "}")
-			loops
-			n (string-join cis ", ")
-			cs (integ-cexp-flatten cis cns) tname))]
-	   [build
-	    (if (eq? OP '+)
-		(format (string-append
-			 "scm2cpp::integral_image<~a,~a> ~a;~n"
-			 "{ const int scm2cpp_dims[~a] = { ~a };~n"
-			 "~a.build(~a, scm2cpp_dims); }~n")
-			et n tname n (string-join (map (lambda (c) (format "int(~a)" c)) cns) ", ") tname cv)
-		(format (string-append
-			 "scm2cpp::monoid_table<~a,~a,scm2cpp::~a<~a>> ~a;~n"
-			 "{ const int scm2cpp_dims[~a] = { ~a };~n"
-			 "~a.build(~a, scm2cpp_dims, ~a); }~n")
-			et n tag et tname
-			n (string-join (map (lambda (c) (format "int(~a)" c)) cns) ", ")
-			tname cv (integ-id-cexp Z)))])
-      (cond
-       [(and share (vector-ref (cdr share) 2))
-	;; already built earlier in this write-free span; query only
-	queries]
-       [share
-	(vector-set! (cdr share) 2 #t)
-	(str-a build queries)]
-       [else (str-a "{ " build queries " }")])))
-  ;;[ja] 文 expr が箱畳み込み入れ子でヒントも許していれば、必要な
-  ;;[ja] include を登録したうえで積分画像版の C++ 文字列を返す。
+  ;; A box-fold nest as a table built once and read (-I,
+  ;; integral-image.scm), or #f: the loop is then written as it is.
+  ;;[ja] 文 expr が -I の対象の箱畳み込み入れ子なら、表を使う C++ を返す(integral-image.scm)。
   ;;[ja] そうでなければ #f を返し、通常の for ループ出力に任せる。
-  (define (integ-boxsum-nest expr)
-    (let-values ([(V S Is Ns Z OP) (integ-match-nest expr)])
-      (and V (integ-hinted? V (length Is))
-	   (begin
-	     (c-includes-adds (list "<vector>" "\"scm2cpp.hpp\""))
-	     (integ-emit V S Is Ns Z OP)))))
+  (define (boxsum-nest expr)
+    (let ([code (integ-boxsum-nest expr cname cexp)])
+      (when code (c-includes-adds (list "<vector>" "\"scm2cpp.hpp\"")))
+      code))
   ;; (do ((i 0 (+ i 1))) ((= i N) _) (set! acc (+ acc (vector-ref v i)))
   ;;                                 (vector-set! sv i acc))
   ;;[ja] do ループが「累積和を要素ごとに書き戻す」スキャンの形なら
@@ -1480,16 +1181,6 @@
   ;;[ja] c-includes-add のリスト版。複数の include をまとめて登録する。
   (define (c-includes-adds lst)
     (set! c-includes (lset-union equal? c-includes lst)))
-  ;; (define-values (expr-alpha env-alpha env-free)  
-  ;;   (alpha-conv (list 'begin expr-org)))
-  ;; (define env-alpha-inv (envinvert env-alpha))
-  ;; (define env-free-inv ( envinvert env-free))
-  ;; (define env-init-type (alpha-free->type-env env-alpha-inv env-free-inv))
-  ;; (define env-ret-type (%which (Env Ret) (%derive-type expr-alpha Ret env-init-type Env )))
-  ;; (define env-type
-  ;;   (if env-ret-type
-  ;; 	(reduce-unknown-type (cdr (assq 'Env env-ret-type)))
-  ;; 	#f))
   ;;[ja] 型推論の呼び口。大域の型環境、全体の返り値型、未知型の一覧、
   ;;[ja] α 変換済みの式、α 変換と自由変数の逆写像をまとめて受け取る。
   (define-values (env-type-global gloal-ret-type unknown-type-list expr-alpha env-alpha-inv env-free-inv)   (infer-type-from-org-expr expr-org ))
@@ -1498,27 +1189,18 @@
 
   ;;[ja] トップレベルで定義された大域変数の一覧。
   (define top-level-global-vars (expr-type->global-vars expr-alpha env-type-global))
-  ;(define top-level-functions-undef-types-alist      (functions-undef-types-alist expr-alpha env-type-global unknown-type-list top-level-global-vars))
   ;;[ja] 各トップレベル関数について、その仮引数に束縛された未確定型と
   ;;[ja] 自由変数由来の未確定型を並べた連想リスト。関数適用時に
   ;;[ja] テンプレート実引数を明示するかどうかの判断に使う。
   (define function-free-type-variable-bind-free-alist (functions-undef-types-alist expr-alpha env-type-global unknown-type-list top-level-global-vars))
   ;;[ja] 上の連想リストに現れる未確定型をすべて平らに並べたもの。
   (define free-type-variables (flatten (map (lambda (kv) (append (cadr kv) (caddr kv)))    function-free-type-variable-bind-free-alist)))
-  (display (list 'free-type-variables free-type-variables))(newline)
-
-  ;; (define free-type-variables-template-name-alist (map (lambda (v) (display v)(cons v (var-name-to-template-type-name (cname v)))) free-type-variables))
-  ;; (display (list 'free-type-variables-template-name-alist free-type-variables-template-name-alist))(newline)
-
-
-  ;(display (list env-type-global gloal-ret-type unknown-type-list expr-alpha env-alpha-inv env-free-inv))(newline)
 
   ;;[ja] α 変換後の変数名 v を、原始プログラムでの元の名前に戻す。
   (define (orgn v) (env2-rename v env-alpha-inv env-free-inv))
   (set-alias-name-fn! orgn)
   ;;[ja] 変数 v の元の名前を C++ の識別子として使える文字列にする。
   (define (cname v) (schlep-symbol-str (orgn v)))
-  ;(define (vtype v) (var-env->type v env-type-local))
   ;;[ja] 変数 v の推論済みの直接型を現在の型環境から引く。
   (define (vtype v) (var-env->direct-type v env-type-local))
 
@@ -1659,7 +1341,6 @@
   (define (cpptype-elem t) (int-elem (cpptype t)))
   (define (sexp->cpptype-elem e) (int-elem (sexp->cpptype e)))
   (define (cpptype t);;type->cpptype
-    ;(display (list "cpptype0 " t))(newline)
     (cond
      ;[(symbol? t) (ctype t)]
      [(member t unknown-type-list) (tvar-name t)]
@@ -1795,7 +1476,6 @@
   (define (sarg->cpptype e) 
     (let ([t (expr->type e)])
     ;(cpptype-arg (expr->type e))
-      (display (list 'sarg->cpptype e t))(newline)
       (if (pair? t)
 	(cond
 	 [(member e t) (tvar-name e) ]
@@ -1807,10 +1487,8 @@
   ;;[ja] 「式 e の型」を C++ 型文字列で。expr->type は非シンボルに対して
   ;;[ja] 関係的な quick-derive を走らせ得るので純粋な表引きではない点に注意。
   (define (sexp->cpptype e [t-ret NoType])
-    ;(display (list 'sexp->cpptype e))(newline)
     (let ([t (if (eq? t-ret NoType)
 		 (expr->type e) t-ret)])
-      (display (list 'sexp->cpptype e t))(newline)
       (cond
        [(assoc t ctype-alist) => cdr]
        [(eq? t e) (cpptype-arg t)]
@@ -1966,7 +1644,6 @@
   ;;[ja] (Scheme の vector は共有可変なので、値渡しでは書き込みが
   ;;[ja] 呼び出し元に見えなくなる)。mutated に載らない引数は const。
   (define (svars->cargs vars ref-flag [mutated #f])
-    ;(display (list "svars->cargs " vars ref-flag))(newline)
     (let*-values ([(ctypes refs)
 		   (let loop ([vs vars] [cts '()] [rfs '()])
 		     (if (null? vs)
@@ -2139,7 +1816,6 @@
 	     ( c-local-init-args '())
 	     ( c-init-args (svars->cargs freevars free-ref-flag written-frees))
 	     )
-	;(newline)(display (list 'clambda lambda-obj-name freevars  expr ))(newline)
       (when 
        lambda-obj-name 
        (begin
@@ -2216,11 +1892,9 @@
 	 (set! c-local-defs  (str-a  (str-j c-local-init-args (format ";~n")) (format ";~n")))
 	 (set! c-init-args  (str-j c-local-init-args (format " , ")))
 	 ))
-	;(newline)(display (list 'clambda1 lambda-obj-name freevars  expr ))(newline)
       (match
        expr
        [`(lambda ,params ,E ... ) 
-	;(display (list 'clambda expr E))(newline)
 	(format "~n struct ~a { ~n ~a  ~a(~a)~a {} ~n ~a operator()(~a ) ~n { ~a } } ~a " 
 		c-lambda-name
 		;(svars->cdefs freevars free-ref-flag) 
@@ -2252,8 +1926,6 @@
 	    (free1env (envinvert env-free-loc))
 	    (vars1 (map car alpha1env))
 	    (freevars1 (filter captured-name? (map car free1env))))
-	;(display (list alpha1env type1))
-	;(display (list "cexp-with-local-analysis " vars1 freevars1  expr-local))(newline)
 	(match 
 	 expr-local
 	 [`(cond ,E ...)
@@ -2378,7 +2050,6 @@
 		 (format "~a ; })()" (cexp FINAL))
 		 (format "return ~a; })()" (cexp FINAL)))))]
 	 [`(let ,(? symbol? v) (,V ...) ,E ... )  ;;named let
-	  ;(display (list 'cexp-named-let v V E))(newline)
 	  (set! env-alpha-inv (alist-cons-update v v env-alpha-inv))
 	  (let ((lambda-name (gensym v ))
 		(lambda-obj-name  v )
@@ -2389,7 +2060,6 @@
 	      (cons 'lambda (cons (map car V) E))
 	      lambda-name lambda-obj-name #true)
 	     )
-            ;(display (list 'cexp-named-let1 v V E lambda-obj-name freevars1 ))(newline)
 	    (str-a 
 	     (cname lambda-obj-name)	     
 		   ;; "(" (str-j (map cname 
@@ -2400,8 +2070,6 @@
 		   "(" (str-j (map cexp (map cadr V)) ",")")"))
 	  ]
 	 [`(,E0 ,Es ...) 
-	  ;(display (list 'cexp-funcall E0 Es (null? Es) ))(newline)
-	  (display (list 'cexp-funcall E0 Es  ))(newline)
 
 	  (if (and (symbol? E0) (assoc E0 function-free-type-variable-bind-free-alist) 
 		   (or (pair? (cadr (assoc E0 function-free-type-variable-bind-free-alist)))
@@ -2602,7 +2270,6 @@
         (parameterize ([int64-now #t]) (cexp-main expr t-ref))
         (cexp-main expr t-ref)))
   (define (cexp-main expr [t-ref NoType])
-    ;(display (list "cexp " expr )) (newline)   
     (match
      expr
      ;; An operation a user binding declared: emit its C++ template over the
@@ -2777,7 +2444,6 @@
 		;expr->expand-type
 		expr->type
 		X)))
-	;(display (list 'vec-len-cexp X x))(newline)
 	(match 
 	 x
 	 [`(make-vector ,N ,V)
@@ -2792,7 +2458,6 @@
      ;; [`(make-vector ,N ,V)  `(make-vector ,N ,(inf V)  )]
      [`(if ,E1 ,E2 ,E3)	(format "( ( ~a ) ? (~a) : (~a) )" (cexp E1) (cexp E2) (cexp E3)) ]
      [`(cond (,X ,E) ...)
-      ;(display (list 'cond-cexp X E))(newline)
      	(format 
      	 "( ~a )"
      	 (str-j 
@@ -2806,7 +2471,6 @@
      	  " : ( "))]
      [(or `(define ,(? symbol? X) (make-vector ,(? number? N) ,V))
 	  `(define ,(? symbol? X) (make-list ,(? number? N) ,V)))
-      ;;(display (list "def make vec " X N V expr)) (newline)(display (list (cpptype (expr->type V) ) (cpptype (expand-type X env-type-local) ))) (newline)
       ;; The vector representation follows the back end. Thrust needs the data
       ;; in device memory, and offloading a boost::array is not portable, so
       ;; under gpu a plain array is emitted and filled by a loop.
@@ -2957,7 +2621,6 @@
      [`(quote ,(? symbol? X) ) (format  "scm2cpp::symbol(\"~a\")" X) ]
 
      [`( ,(? cpp-function-name-correspond-alist? f) ,E ... )
-      ;(display (list f E))(newline) 
       (format "~a (~a)" 
 	      (cpp-function-name-in-correspond-alist f)
 	      (string-join (map cexp E) " , "))
@@ -3408,7 +3071,6 @@
 		 [cterm-stat cstat-semi]  ;cstat-ret
 		 [cterm-exp cexp] ;cexp-ret
 		 )
-    ;(display (list "cstat "  (length (unbox pre-cexp)) expr (cadr (unbox pre-cexp))  ))(newline)
     (match 	 
      expr
      [(or `(cond ,E ...) `(begin (cond ,E ...))) 
@@ -3429,7 +3091,6 @@
 			   )
 		   ])))
 	(begin-dec-lv
-	 ;(display (list "cstat-cond " cconds ))(newline)
 	 (str-j 
 	  (append
 	   (map (lambda (c x)(format "if(~a){~a}" c (in-c-block (lambda () (cterm-stat `(begin . ,(cdr x))))))) cconds clauses)
@@ -3444,15 +3105,10 @@
       (format "if( ~a ){}else{~a}" (cexp E1) (begin-inc-dev-lv (in-c-block (lambda () (cterm-stat E2))) )) ]
      [`(begin ,E ...)
       ;(begin-inc-dev-lv
-      (let* ([saved integ-share-plan]
-	     [plan (integ-plan-sequence E)])
-	(set! integ-share-plan (append plan saved))
-	(let ([r (str-a
-		  (apply str-a (map cstat-semi (drop-right E 1)))
-		  ;; (cexp-ret (last E))
-		  (cterm-stat (last E)))])
-	  (set! integ-share-plan saved)
-	  r))]
+      (with-integ-share-plan E cname
+	(lambda ()
+	  (str-a (apply str-a (map cstat-semi (drop-right E 1)))
+		 (cterm-stat (last E)))))]
      ;; [`(begin ,E ...) (cstat-semi expr)]
      [`(define (,F ,params ...) ,E ... ) 
       (clambda 
@@ -3500,8 +3156,7 @@
                               (set! cuda-sync-active ss)
                               r))))]
      [`(do  ,bindings ,pred ,E ... )
-      ;(display (list 'do-cpp bindings pred E))(newline)	(format "for( ~a ;;~a )" (str-j cvarsinit ",") (str-j cvarsnext ","))
-      (let* ((ii (integ-boxsum-nest expr))
+      (let* ((ii (boxsum-nest expr))
 	    (thr (and (not ii) (thrust-loop bindings pred E)))
 	    ;; More than one variable: C++ declares one type in the head of
 	    ;; a for, and steps one variable after another where Scheme
@@ -3635,7 +3290,6 @@
   ;;[ja] return 文にする。void 関数のときは return を付けず素の文にする。
   ;;[ja] 前置文を吐いた後は pre-cexp の最上段を空に戻す。
   (define (cexp-ret expr)
-    ;(display (list "cexp-ret "  (length (unbox pre-cexp)) expr (cadr (unbox pre-cexp))  ))(newline)
     (let* ((o (cexp expr))
 	   (o2 (if current-fn-ret-void
 		   (format "~a ~a ;" (stack-top pre-cexp) o)
@@ -3646,16 +3300,11 @@
   ;;[ja] 閉じる。begin は各文を順に処理し、その列に対して積分画像の表
   ;;[ja] 共有計画を立ててから訳す。前置文は吐いた後に空に戻す。
   (define (cstat-semi expr)
-    ;(display (list "cstat-semi "  (length (unbox pre-cexp)) expr (cadr (unbox pre-cexp))  ))(newline)
     (match 
      expr
      [`(begin ,E ...)
-      (let* ([saved integ-share-plan]
-	     [plan (integ-plan-sequence E)])
-	(set! integ-share-plan (append plan saved))
-	(let ([r (apply string-append (map cstat-semi E))])
-	  (set! integ-share-plan saved)
-	  r))]
+      (with-integ-share-plan E cname
+	(lambda () (apply string-append (map cstat-semi E))))]
      [ _
        (cuda-wrap
         expr
@@ -3669,7 +3318,6 @@
   ;;[ja] として cstat-ret と cexp-ret を渡し、最後に評価される式に
   ;;[ja] return が付くようにする。前置文を前に付けてから空に戻す。
   (define (cstat-ret expr)
-    ;(display (list "cstat-ret "  (length (unbox pre-cexp)) expr (cadr (unbox pre-cexp))  ))(newline)
     (define (go)
       (let* ((o (cstat expr cstat-ret cexp-ret))
              (o2 (format "~a ~a" (stack-top pre-cexp) o)))
@@ -3683,7 +3331,6 @@
   ;;[ja] トップレベル形の振り分け: (define (f ...) ...) → cdeffun、
   ;;[ja] (define x e) → 大域変数宣言、それ以外 → 文として main 相当へ。
   (define (cdefs expr)
-    ;(display (list "cdefs " expr))(newline)
     (match 
      expr	 
      [`(define (,params ...) ,E ... ) (cdeffun expr)]
@@ -3693,7 +3340,6 @@
       (set! port-o port-h)
       (pout (cstat-semi expr))]
      [_
-      ;(display (list "cdefs last " expr))(newline)
       (set! port-o port-c)
       (pout (cstat-semi expr))]))
   ;;[ja] 関数定義の翻訳の要所。流れ:
@@ -3707,11 +3353,8 @@
   ;;[ja]      (nvcc 下で __host__ __device__)を前置
   ;;[ja]   5. 本体は cstat-ret(最後の式に return を付ける)
   (define (cdeffun expr)
-    (display (list "cdeffun0 " expr))(newline)
     (hout (format "~n"))     (cout (format "~n"))
-    ;(display (list 'cdeffun1  expr (function-name expr) (vtype (function-name expr) )))(newline)
     (let-values ([(expr1 alpha1 free1)  (alpha-conv expr)])
-      ;(display (list 'cdeffun2  expr1 alpha1 free1 ))(newline)
       (let* ((free1inv ( envinvert free1))
 	     (alpha1inv ( envinvert alpha1))
 	     (freevars (map car free1inv))
@@ -3722,8 +3365,6 @@
 	     [all-vars-return2 (append 	vars1 freevars (list lambda-ret-type))]
 	     [all-vars-return1 (append 	vars1          (list lambda-ret-type))]
 	     )
-	;(display (list 'cdeffun3 t-vars1))(newline)
-	(display (list 'all-vars-return1 all-vars-return1))(newline)
 	(set! current-template-vars	       
 		(remove-duplicates
 		 (if (non-fix-type? lambda-ret-type)
@@ -3733,13 +3374,9 @@
 	(set! current-template-types
 	      (vars-typeenv-unknown->unknown-types all-vars-return1 env-type-local unknown-type-list))
 
-	;(display (list 'cdeffun2 lambda-ret-type ))(newline)
-	;(display (list 'cdeffun2 lambda-ret-type  (sexp->cpptype lambda-ret-type)))(newline)
 	(match
       	 expr
       	 [`(define (,F ,params ...) ,E ... )
-          ;(display (list "def params0 " F  params lambda-ret-type E))
-	  ;(display (list "def params "  params lambda-ret-type (sexp->cpptype lambda-ret-type)))
 	  (if (null?  current-template-vars) (set! port-o port-c) (set! port-o port-h))
 	  (let* (;; the parameters that take an array with shared rows as
 		 ;; the caller holds it (shared-param-granted): each one's
@@ -3904,7 +3541,6 @@
 		   func-def-cstr 
 		   body-cstr))
 		 (cfunstr2 (str-a pre-cfun cfunstr)))
-	    ;(display (list "cdeffun3"  current-template-vars))(newline)
 	    (dec-lv)
 	    (c-fwd-decl-add
 	     (format "~a~a~a;~n"
@@ -3926,20 +3562,6 @@
   (c-includes-add "\"scm2cpp.hpp\"" )
 
 
-					;(cstat expr-alpha)
-  ;(display (list 'expr-alpha expr-alpha)) (newline)
-  ;; (display env-alpha-inv)
-  ;; (display env-free-inv)
-  ;; (display env-init-type )
-  ;(display env-type) (newline)
-  ;; (define (tmpf a b)  (display env-type-local) (+ a b))
-  ;; (display (tmpf 1 10)) 
-  ;; (cexp-with-local-analysis  '(let ((z (lambda (x127 y128) (+ x127 y128)))) (lambda (u v) x (+ u v))))
-
-  ;;(cdeffun expr-alpha)
-  ;; (cdeffun (cadr expr-alpha))  
-  ;; (when env-ret-type 
-  
   ;; A user binding, if SCM2CPP_BINDING names one, and the BLAS binding
   ;; under --blas -- loaded before the mutation summaries, which consult
   ;; the ops' mutates declarations.
@@ -3958,7 +3580,6 @@
   (map
    cdefs (cdr expr-alpha))
 
-  ;(string-append 
   (string-append
    (apply string-append
 	  (map (lambda (x)
@@ -4056,22 +3677,6 @@
     (let ([result (file->string tmp)])
       (delete-directory/files dir)
       result)))
-
-;; (define tmp-cppstr
-;; "
-;; template< typename XType >  double f( XType  x  ,  double  y ) {
-;;  struct let127 { 
-;;  double  &  y;
-;;   let127( double  &  y ):y(y)  {} 
-;;  double operator()( int  v  ,  double  u  ) 
-;;  {  u = 20  ;
-;;     v =  \"aaaaa\"
-;;  return (u+y) ; } }  ;
-;;  return (10+let127(y)(3,10)) ;}
-;; ")
-;; (display (cpp-code-string-indent tmp-cppstr))
-
-
 
 ;;[ja] ============================================================
 ;;[ja] 外部入口。ソース文字列と型注釈文字列を受け、
@@ -4214,7 +3819,6 @@
               (pretty-write f out) (newline out)))))]))
 
 (define (scm2cpp-match-list scmcode-pre-expand-macro-str declarationstr )
-  ;;(display (scheme-code-string-macro-expand scmcode-pre-expand-macro-str))
   (set!declarations '())
   (set!unknown-type-list '())
    ;(declare-names declarationstr)
@@ -4283,52 +3887,6 @@
 
 
 
-;; ;(define tmp-exp (s-read "fft.sc"))
-;; (define tmp-exp (s-read "fft-sub1.scm"))
-;; ;(set! tmp-exp (cons 'begin tmp-exp))
-
-
-;; (define tmp-exp-str (with-output-to-string  (lambda () (map display tmp-exp))))
-;; ;;(display tmp-exp-str) (newline)
-
-
-;; (define tmp-exp-str
-;; (cond ((not (= n (let loop ((i m) (p 1)) ;Qobi
-;; 		    (if (zero? i) p (loop (- i 1) (* 2 p))))))
-;; 	 (display 'aaaa)
-;; 	 (newline)))
-;; )
-
-;; (define tmp-exp-str
-;; "
-;; (define (f)
-;;     (set! x 2)
-;;     (cond
-;;      ( 
-;;       (not 
-;;        (= n 
-;; 	  (let loop ((i m) (p 1)) 
-;; 	    (if (zero? i) p (loop (- i 1) (* 2 p))))
-;;        ))
-;;     x)
-;;      )
-;; )
-;; "
-;; ;; "(define (f x y) 
-;; ;;     (if (> x y) 100 3))"
-;; )
-
-;; (define tmp-exp-str
-;;   "(if z x y)"
-;; )
-
-
-;; ;; ;(define tmp-exp-str  "(+ x 3)")
-;; ;(define tmp-exp-str  "(define (f x) x)")
-;; (define tmp-exp-str  "(define (f x) (+ 1 x))")
-;; ;(define tmp-exp-str  "(define (f x y) (+ y x))")
-
-
 ;; (the annotated one-liner is checked in the test submodule below)
 
 ;;[ja] 試験用の Scheme ソース文字列。平方根をニュートン法で求める
@@ -4382,7 +3940,8 @@
   ;; the tests of the modules this file is built on run with its own
   (require (submod "scope.scm" test) (submod "rewrite-cxx.scm" test)
 	   (submod "rewrite-forms.scm" test) (submod "shape-templates.scm" test)
-	   (submod "write-analysis.scm" test) (submod "shared-rows.scm" test)))
+	   (submod "write-analysis.scm" test) (submod "shared-rows.scm" test)
+	   (submod "integral-image.scm" test) (submod "sexp-walk.scm" test)))
 (module+ test
   (define (translate src types)
     (parameterize ([current-output-port (open-output-string)])
@@ -4436,91 +3995,6 @@
 
 
 
-;; ;; "(define (f x y) 
-;; ;;     (if (> x y) #t #f)) "
-
-
-;; ;; "(define (f x y) 
-;; ;;     (+ 10 (cond 
-;; ;;      ((> x y) (set! x 2) 3) 
-;; ;;      ((< x y) (set! x 2) 10)
-;; ;;      (else (set! x 2) 1))))"
-
-;; ;; "(define (f x y) 
-;; ;;     (cond 
-;; ;;      ((> x y) (set! x 2) 3) 
-;; ;;      ((< x y) (set! x 2) 10)
-;; ;;      (else (set! x 2) 1)))"
-
-;; ;; "(define (f) 
-;; ;;   (define v (make-vector 3 12.0))
-;; ;;   )"
-
-;; ;; "(define (f) 
-;; ;;   (make-vector 3 12.0))
-;; ;;   "
-
-
-;; ;; "(define (f) 
-;; ;;   (define v (make-vector 3 12.0))
-;; ;;   (vector-set! v 2 2.0)
-;; ;;   (vector-ref v 3)  
-;; ;;   v
-;; ;; )"
-
-
-;; ;; "(define (f x y)
-;; ;;    (define (h u v) (* u v))
-;; ;;     (+ 10 (let ( (v (+ x 3)) (u (* 10 y))) 
-;; ;;       (set! u 20)  
-;; ;;       (+ x y))
-;; ;;     )
-;; ;;     (if (> x y) x y)
-;; ;;     (+ 10 (if (> x y) x y))
-;; ;;     (cond 
-;; ;;      ((> x y) (set! x 2) 3) 
-;; ;;      ((< x y) (set! x 2) 10)) 
-;; ;;     (+ 20 (cond 
-;; ;;      ((> x y) 3) 
-;; ;;      ((< x y) 10)
-;; ;;      (else 1)))
-;; ;;     (+ (f 3 5) (h x y) (g x y) )
-;; ;;  )
-;; ;; (define (g x y)       (+ x y))
-;; ;; (define (main)(f 1 2)  0)
-;; ;; "
-
-;; ;;" (define (f x y) 
-;; ;;    (define (h u v) (* u v))
-;; ;;     (+ 10 (let ( (v (+ x 3)) (u (* 10 y))) 
-;; ;;       (set! u 20)  
-;; ;;       (+ x y))
-;; ;;     )
-;; ;;     (if (> x y) x y)
-;; ;;     (+ 10 (if (> x y) x y))
-;; ;;     (cond 
-;; ;;      ((> x y) (set! x 2) 3) 
-;; ;;      ((< x y) (set! x 2) 10)) 
-;; ;;     (+ 20 (cond 
-;; ;;      ((> x y) (set! x 2) 3) 
-;; ;;      ((< x y) (set! x 2) 10)
-;; ;;      (else (set! x 2) 1)))
-;; ;;     (+ (f 3 5) (h x y) (g x y) )
-;; ;;  )
-;; ;; (define (g x y)       (+ x y))
-;; ;; (define (main)(f 1 2)  0)
-;; ;; "
-;;  "
-;; (
-;;  (\"*int\" int) 
-;;  (\"main\" int) 
-;; )
-;; "
-;; )
-;; )
-
-					;(curry scm2cpp-match-values '(define (f x) (+ x y)))
-
 ;; (scm2cpp-match-display '(define (f x y) (set! u 20)  (+ x y)))
 
 ;; (scm2cpp-match-display 
@@ -4560,155 +4034,3 @@
 ;;   -- checked in the test submodule after tmp-exp-str; the ones
 ;;   above it stay comments: their parameters are unconstrained, so
 ;;   their output carries a numbered template type
-
-					;(display (scm2cpp-match '(let ((x u)(y 2))(set! z 19) (+ v 29 ))))
-					;(scm2cpp-match '(let ((x 20)(y 2))(set! x 19)) )
-
-					;(alpha-free->type-env '((a-int . a-int )) '((b-int . b-int ))) 
-					;(scm2cpp-match 'x)
-					;(scm2cpp-match '(+ x-int y-int 10 ))
-					;(scm2cpp-match '(> x-int y-int ))
-					;(scm2cpp-match '(set! v (+ x-int y-int 10 )))
-					;(scm2cpp-match '(if (> x y ) (set! x 20 ) (set! y 30)))
-					;(display (scm2cpp-match '(if (> x y ) (begin (set! x 20 ) (set! y 30) )  (set! y 1 )))) 
-					;(display (scm2cpp-match '(begin (set! x 20 ) (set! y 30))))
-
-					;(scm2cpp-match '(lambda (x) (+ x 10)))
-					;(display (scm2cpp-match '(lambda (x) (+ x y))))
-					;(display (scm2cpp-match '(define (f x) (+ x y))))
-					;(display (scm2cpp-match '(define (f) (+ x y))))
-
-					;(display "aa")
-					;(newline)
-					;(string-join '("one" "two" "three" "four") " potato ")
-
-
-
-
-
-
-
-					;(scm2cpp-match '(define (f x-int y-int ) (display x) (display y) (+ x-int y-int )) )
-
-
-
-
-
-
-;; (define %cpp-expression 
-;;   (%rel 
-;;    ( Exp O  O1  O2 Op OOp
-;;      Pre Post S1 S2 S3 
-;;      Clauses Body 
-;;      X Y Z A B A-list V-list F
-;;      XX YY 
-;;      Tmp
-;;      )
-;;    [( X Y) (%string? X)  (%is Y (string-append "\"" X  "\"")) ] 
-;;    [( X Y) (%number? X) (%is Y (number->string X)) ] 
-;;    [( X Z) (%char? X) (%is Y (string X)) (%cpp-expression Y Z) ]
-;;    [( X O) (%symbol? X)  (%is O (symbol->string X))  ]
-
-;;    [( `(,Op ,X ,Y )  O) 
-;;     (%member Op op-num-num-num) 
-;;     (%cpp-expression X XX)
-;;     (%cpp-expression Y YY)
-;;     (%cpp-expression Op OOp)
-;;     (%is O (string-append "(" XX OOp YY ")")) 
-;;     ]
-
-;;    ;; [( `(,Op . ( ,X . ( ,Y . ,Z )))  O) 
-;;    ;;  (%member Op op-num-num-num) 
-;;    ;;  (%cpp-expression    )
-;;    ;;  (%cpp-expression Y YY)
-;;    ;;  (%cpp-expression Op OOp)
-;;    ;;  (%is O (string-append "(" XX OOp YY ")")) 
-;;    ;;  ]
-
-;;    ))
-
-;; (%which (O) ( %cpp-expression "aaaa"    O))
-;; (%which (O) ( %cpp-expression #\newline O))
-;; (%which (O) ( %cpp-expression 12        O))
-;; (%which (O) ( %cpp-expression 'a        O))
-;; (%which (O) ( %cpp-expression '(+ a (* b 6 ))        O))
-
-
-;; (define (cpp-expr expr)
-;;   (match
-;;    expr
-;;    [(? number? X) (number->string X) ]
-;;    [(? string? X) (string-append "\"" X  "\"") ]
-;;    [(? char? X)   (string-append "'" (string expr)  "'") ]   
-;;    [(? symbol? X) (symbol->string X)  ]
-;;    [`( ,(? op-num-num-num? Op) ,V-list ...) 
-;;     (string-append 
-;;      "("
-;;      (string-join (map cpp-expr V-list) (symbol->string Op))
-;;      ")")
-;;     ]
-
-;;    ;; [_ ('else expr)]
-;;    )
-;; )
-
-;; ;; ;(constant? 12)
-;; ;; (cpp-expr "aaaa")
-;; ;; (cpp-expr 'a)
-;; ;; (cpp-expr 12)
-;; ;; (number? 12)
-;; ;; (char? #\newline)
-;; ;; (cpp-expr  #\newline )
-;; ;; (cpp-expr  (string #\newline ))
-;; ;; (cpp-expr '(+ a (* b 6 )) ) 
-
-
-
-;; ;; (define %scm2cpp-str
-;; ;;   (%rel 
-;; ;;    ( Exp Alpha Free Type Out
-;; ;;      Pre Post S1 S2 S3 
-;; ;;      Clauses Body 
-;; ;;      X Y Z A B A-list V-list F
-;; ;;      Tmp
-;; ;;      )
-;; ;;    [( X Alpha Free Type Y) (%string? X)  (%is Y (string-append "\"" X  "\"")) ] 
-;; ;;    [( X Alpha Free Type Y) (%number? X) (%is Y (number->string X)) ] 
-;; ;;    [( X Alpha Free Type Z) (%char? X) (%is Y (string X)) (%scm2cpp-str Y Alpha Free Type Z) ]
-;; ;;    ))
-
-;; ;; (%which (O) ( %scm2cpp-str "aaaa"    null null null O))
-;; ;; (%which (O) ( %scm2cpp-str #\newline null null null O))
-;; ;; (%which (O) ( %scm2cpp-str 12        null null null O))
-
-
-
-
-;; (define (cpp-stat expr)
-;;   (match 
-;;    expr
-;;    [ `(set ,X ,Y)  (format "~a = ~a " X (cpp-expr Y))]
-
-;;    ))
-
-;; (cpp-stat '(set x (+ a 12 (* 2 b))))
-
-;; (let* (
-;;        (lambda-name (gensym 'lambda))
-;;        (lambda-obj-name (gensym lambda-name))
-;;        )
-
-;;   (format 
-;; "struct ~a{ ~a{} void operator()(){
-;; return x
-;; }   
-;; }~a
-;; " lambda-name lambda-name lambda-obj-name)
-;; )
-
-
-
-
-
-
-

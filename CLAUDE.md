@@ -601,7 +601,7 @@ types is in `write-analysis.scm` and `shared-rows.scm` (each with a
   the program, captured, handed back) and the arrays do not go to a
   device (`shared-here?`); otherwise a warning says that C++ has a copy
   per slot.
-- **Integral images** (`integ-*`): `-I` recognises box-sum-from-origin
+- **Integral images** (`integral-image.scm`, `integ-*`): `-I` recognises box-sum-from-origin
   nests of any rank (the rank is discovered by peeling loops, not
   declared) and rewrites them to summed-area-table build+query.
   Recognition is strict shape-matching; anything else is silently left

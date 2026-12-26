@@ -123,84 +123,42 @@ if [ -n "$QUICK" ]; then CASES="$FORMS $PATTERNS"; else CASES="$CASES $PATTERNS"
 work=${SCM2CPP_WORK:-/tmp/scm2cpp-t}
 rm -rf "$work"; mkdir -p "$work"
 pass=0; fail=0
+# One check's verdict, on the terminal and in $OUT, and the count.
+passed() { echo "PASS $1" | tee -a "$OUT"; pass=$((pass+1)); }              # passed "NAME   detail"
+failed() { echo "FAIL($1)   ${2:-}" | tee -a "$OUT"; fail=$((fail+1)); }    # failed NAME "why"
+skipped() { echo "SKIP $1" | tee -a "$OUT"; }                               # skipped "NAME (why)"
 
 if [ "$PART" != 2 ]; then   # the unit checks, to the matching fi
 # Analysis unit checks run before the translation cases: they need no
 # compiler and fail fast if an analysis regressed.
-if racket test-liveness.rkt >"$work/liveness.log" 2>&1; then
-    echo "PASS liveness-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(liveness-unit)   $(tail -1 "$work/liveness.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
-if racket test-incremental.rkt >"$work/incremental.log" 2>&1; then
-    echo "PASS incremental-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(incremental-unit)   $(tail -1 "$work/incremental.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
-if racket test-internalize.rkt >"$work/internalize.log" 2>&1; then
-    echo "PASS internalize-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(internalize-unit)   $(tail -1 "$work/internalize.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
-if racket test-precompute.rkt >"$work/precompute.log" 2>&1; then
-    echo "PASS precompute-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(precompute-unit)   $(tail -1 "$work/precompute.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
-if racket test-normalize.rkt >"$work/normalize.log" 2>&1; then
-    echo "PASS normalize-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(normalize-unit)   $(tail -1 "$work/normalize.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
-if racket test-lagsum.rkt >"$work/lagsum.log" 2>&1; then
-    echo "PASS lagsum-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(lagsum-unit)   $(tail -1 "$work/lagsum.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
-if racket test-derive.rkt >"$work/derive.log" 2>&1; then
-    echo "PASS derive-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(derive-unit)   $(tail -1 "$work/derive.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
-if racket test-contract.rkt >"$work/contract.log" 2>&1; then
-    echo "PASS contract-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(contract-unit)   $(tail -1 "$work/contract.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
-if racket test-cost.rkt >"$work/cost.log" 2>&1; then
-    echo "PASS cost-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(cost-unit)   $(tail -1 "$work/cost.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
-if racket test-raise.rkt >"$work/raise.log" 2>&1; then
-    echo "PASS raise-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(raise-unit)   $(tail -1 "$work/raise.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
+unit() {   # unit NAME: test-NAME.rkt passes
+    if racket "test-$1.rkt" >"$work/$1.log" 2>&1; then
+        passed "$1-unit"
+    else
+        failed "$1-unit" "$(tail -1 "$work/$1.log")"
+    fi
+}
+for u in liveness incremental internalize precompute normalize lagsum derive contract cost raise; do
+    unit $u
+done
 # The relational inferencer runs both ways, so the check does too: the types
 # it derives forwards, and the terms it produces from a type backwards.
 # (Minutes of search, so not under --quick.)
-if [ -n "$QUICK" ]; then
-    :
-elif racket test-rel-infer.rkt >"$work/rel-infer.log" 2>&1; then
-    echo "PASS rel-infer-unit" | tee -a "$OUT"; pass=$((pass+1))
-else
-    echo "FAIL(rel-infer-unit)   $(tail -1 "$work/rel-infer.log")" | tee -a "$OUT"; fail=$((fail+1))
-fi
+[ -n "$QUICK" ] || unit rel-infer
 # The inventory (FILES.md, FILES.ja.md) against the tree: every module
 # has a row, and each row's requires column is what the module requires.
 if racket test-files-doc.rkt >"$work/files-doc.log" 2>&1; then
-    echo "PASS files-doc" | tee -a "$OUT"; pass=$((pass+1))
+    passed "files-doc"
 else
-    echo "FAIL(files-doc)   $(tail -1 "$work/files-doc.log")" | tee -a "$OUT"; fail=$((fail+1))
+    failed files-doc "$(tail -1 "$work/files-doc.log")"
 fi
 # The examples that were comments in scm2cpp-match.scm are its test
 # submodule now (sexp-free-var, the Newton sqrt program, an annotated
 # one-liner); a translation never instantiates it.
 if raco test scm2cpp-match.scm >"$work/match.log" 2>&1; then
-    echo "PASS match-unit" | tee -a "$OUT"; pass=$((pass+1))
+    passed "match-unit"
 else
-    echo "FAIL(match-unit)   $(grep -m1 -A3 '^FAILURE' "$work/match.log" | tail -1)" | tee -a "$OUT"; fail=$((fail+1))
+    failed match-unit "$(grep -m1 -A3 '^FAILURE' "$work/match.log" | tail -1)"
 fi
 # The Racket-interface manual (scribblings/scm2cpp.scrbl) evaluates its
 # examples when it is built, and a checked value that differs fails the
@@ -208,12 +166,12 @@ fi
 if [ -n "$QUICK" ]; then
     :
 elif ! racket -l racket/base -l scribble/manual -e '(void)' >/dev/null 2>&1; then
-    echo "SKIP doc-unit (no scribble; a minimal Racket)" | tee -a "$OUT"
+    skipped "doc-unit (no scribble; a minimal Racket)"
 elif raco scribble --dest "$work/doc" scribblings/scm2cpp.scrbl >"$work/doc.log" 2>&1 \
    && [ -s "$work/doc/scm2cpp.html" ]; then
-    echo "PASS doc-unit" | tee -a "$OUT"; pass=$((pass+1))
+    passed "doc-unit"
 else
-    echo "FAIL(doc-unit)   $(grep -m1 -A2 'check failed' "$work/doc.log" | tr '\n' ' ')" | tee -a "$OUT"; fail=$((fail+1))
+    failed doc-unit "$(grep -m1 -A2 'check failed' "$work/doc.log" | tr '\n' ' ')"
 fi
 fi   # the unit checks
 # the cases are translated from copies, so what a case includes is
@@ -235,14 +193,14 @@ run_case() {
 
     if ! timeout "$TIMEOUT" racket scm2cpp-file.scm $infer -t scm2c.typ "$work/$base.scm" >"$log" 2>&1; then
         why=$(grep -vE 'dconf|^$' "$log" | grep -m1 -E ':|break')
-        echo "FAIL(translate) $base   ${why:0:80}" | tee -a "$OUT"; fail=$((fail+1)); return
+        failed translate "$base   ${why:0:80}"; return
     fi
     if ! g++ $CXXFLAGS $ccflags -o "$work/$base.exe" "$work/$base.cpp" >"$work/$base.cc.log" 2>&1; then
         why=$(grep -m1 'error' "$work/$base.cc.log")
-        echo "FAIL(compile) $base   ${why:0:80}" | tee -a "$OUT"; fail=$((fail+1)); return
+        failed compile "$base   ${why:0:80}"; return
     fi
     if ! timeout 120 "$work/$base.exe" >"$work/$base.out" 2>&1; then
-        echo "FAIL(run) $base" | tee -a "$OUT"; fail=$((fail+1)); return
+        failed run "$base"; return
     fi
     # The oracle: the same program under Racket. A case that prints nothing
     # would compare equal to anything, so that counts as a failure -- it is
@@ -250,17 +208,15 @@ run_case() {
     if ! timeout "$TIMEOUT" racket test-oracle.rkt run "$src" \
             >"$work/$base.racket" 2>"$work/$base.racket.log"; then
         why=$(grep -vE 'dconf|^$' "$work/$base.racket.log" | head -1)
-        echo "FAIL(oracle) $base   ${why:0:80}" | tee -a "$OUT"; fail=$((fail+1)); return
+        failed oracle "$base   ${why:0:80}"; return
     fi
     if [ ! -s "$work/$base.racket" ]; then
-        echo "FAIL(no output) $base   nothing to compare; make main print its result" \
-            | tee -a "$OUT"; fail=$((fail+1)); return
+        failed "no output" "$base   nothing to compare; make main print its result"; return
     fi
     if ! why=$(racket test-oracle.rkt diff "$work/$base.racket" "$work/$base.out"); then
-        echo "FAIL(differs) $base   ${why:0:90}" | tee -a "$OUT"; fail=$((fail+1)); return
+        failed differs "$base   ${why:0:90}"; return
     fi
-    echo "PASS $base   output=$(head -c 40 "$work/$base.out" | tr '\n' ' ')" | tee -a "$OUT"
-    pass=$((pass+1))
+    passed "$base   output=$(head -c 40 "$work/$base.out" | tr '\n' ' ')"
 }
 if [ "$PART" != 2 ]; then
     for src in $CASES; do
@@ -298,12 +254,12 @@ if echo 'int main(){return 0;}' | g++ -fopenmp -x c++ - -o /dev/null >/dev/null 
     # and it must not refuse everything: these have a loop to run in parallel
     np=$(cat "$work"/patterns-loops-*-omp.hpp 2>/dev/null | grep -c '#pragma omp parallel for')
     if [ "$np" -ge 10 ]; then
-        echo "PASS loops-omp-directives   $np" | tee -a "$OUT"; pass=$((pass+1))
+        passed "loops-omp-directives   $np"
     else
-        echo "FAIL(loops-omp-directives) $np loops annotated, expected at least 10" | tee -a "$OUT"; fail=$((fail+1))
+        failed loops-omp-directives "$np loops annotated, expected at least 10"
     fi
 else
-    echo "SKIP patterns-*-omp (no OpenMP)" | tee -a "$OUT"
+    skipped "patterns-*-omp (no OpenMP)"
 fi
 # and / or that may give a number or #f have no C++ type to give it in
 # (C++ gives a bool, and 0 is false there): the translator must say so.
@@ -314,9 +270,9 @@ printf '%s\n' '(define (g a b) (and (> a b) (* a 1)))' \
 if racket scm2cpp-file.scm -t scm2c.typ "$work/number-truth.scm" >"$work/number-truth.log" 2>&1 \
    && grep -qF 'warning: (and ..) has the number (* a 1) as an operand' "$work/number-truth.log" \
    && grep -qF 'warning: (or ..) has the number x as an operand' "$work/number-truth.log"; then
-    echo "PASS number-truth-warning" | tee -a "$OUT"; pass=$((pass+1))
+    passed "number-truth-warning"
 else
-    echo "FAIL(number-truth-warning) no warning for a number in and / or" | tee -a "$OUT"; fail=$((fail+1))
+    failed number-truth-warning "no warning for a number in and / or"
 fi
 # A program that needs only the small helpers keeps the minimal runtime.
 printf '%s\n' '(define (g v) (vector-ref v 0))' \
@@ -325,9 +281,9 @@ printf '%s\n' '(define (g v) (vector-ref v 0))' \
 if racket scm2cpp-file.scm -t scm2c.typ "$work/helpers.scm" >"$work/helpers.log" 2>&1 \
    && grep -q '^#define SCM2CPP_MINIMAL' "$work/helpers.hpp" \
    && [ "$(grep -oE 'scm2cpp::(modulo|div|expt|is_integer|lv)\b' "$work/helpers.hpp" | sort -u | wc -l)" = 5 ]; then
-    echo "PASS helpers-minimal" | tee -a "$OUT"; pass=$((pass+1))
+    passed "helpers-minimal"
 else
-    echo "FAIL(helpers-minimal) a helper pulled in the full runtime" | tee -a "$OUT"; fail=$((fail+1))
+    failed helpers-minimal "a helper pulled in the full runtime"
 fi
 if [ -n "$QUICK" ]; then
     echo "---- quick PASS=$pass FAIL=$fail" | tee -a "$OUT"
@@ -349,9 +305,9 @@ if [ -f "$work/range-fold.log" ] && [ -f "$work/range-fold-plain.log" ]; then
     rf=$(grep -c '^range-fold: ' "$work/range-fold.log")
     rp=$(grep -c '^range-fold: ' "$work/range-fold-plain.log")
     if [ "$rf" = 6 ] && [ "$rp" = 0 ]; then
-        echo "PASS range-fold-tables" | tee -a "$OUT"; pass=$((pass+1))
+        passed "range-fold-tables"
     else
-        echo "FAIL(range-fold-tables) $rf folds rewritten (expected 6), $rp under --plain" | tee -a "$OUT"; fail=$((fail+1))
+        failed range-fold-tables "$rf folds rewritten (expected 6), $rp under --plain"
     fi
 fi
 # probe/range-fold-spellings.scm: the same folds spelled other ways --
@@ -379,9 +335,9 @@ run_case probe/range-fold.scm "-omp" "-P omp"
 cp probe/shared-rows.scm "$work/shared-rows.scm"
 if racket scm2cpp-file.scm -t scm2c.typ "$work/shared-rows.scm" >"$work/shared-rows.log" 2>&1 \
    && grep -q 'warning: the rows of g come from (make-vector n' "$work/shared-rows.log"; then
-    echo "PASS shared-rows-warning" | tee -a "$OUT"; pass=$((pass+1))
+    passed "shared-rows-warning"
 else
-    echo "FAIL(shared-rows-warning) no warning for rows shared by make-vector" | tee -a "$OUT"; fail=$((fail+1))
+    failed shared-rows-warning "no warning for rows shared by make-vector"
 fi
 # The device back ends, built for the host: -P gpu (OpenMP target, run
 # with OMP_TARGET_OFFLOAD=DISABLED), -P acc (OpenACC, ACC_DEVICE_TYPE=host)
@@ -402,7 +358,7 @@ for dm in gpu acc thrust; do
     esac
     if { [ $dm = thrust ] && [ -z "$THRUST_INC" ]; } \
        || ! echo 'int main(){return 0;}' | g++ $dflag -x c++ - -o /dev/null >/dev/null 2>&1; then
-        echo "SKIP device-modes-$dm (the compiler has no such back end)" | tee -a "$OUT"; continue
+        skipped "device-modes-$dm (the compiler has no such back end)"; continue
     fi
     mkdir -p "$work/dm-$dm"; cp probe/device-modes.scm "$work/dm-$dm/"
     if timeout "$TIMEOUT" racket test-oracle.rkt run probe/device-modes.scm >"$work/dm-$dm/racket.out" 2>"$work/dm-$dm/oracle.log" \
@@ -411,9 +367,9 @@ for dm in gpu acc thrust; do
        && OMP_TARGET_OFFLOAD=DISABLED ACC_DEVICE_TYPE=host timeout "$TIMEOUT" "$work/dm-$dm/device-modes.exe" >"$work/dm-$dm/cxx.out" 2>&1 \
        && racket test-oracle.rkt diff "$work/dm-$dm/racket.out" "$work/dm-$dm/cxx.out" >"$work/dm-$dm/diff.log" 2>&1 \
        && { [ $dm != thrust ] || grep -q 'thrust::inclusive_scan' "$work/dm-$dm/device-modes.hpp"; }; then
-        echo "PASS device-modes-$dm" | tee -a "$OUT"; pass=$((pass+1))
+        passed "device-modes-$dm"
     else
-        echo "FAIL(device-modes-$dm)   $(tail -1 "$work/dm-$dm/diff.log" 2>/dev/null | cut -c1-120)" | tee -a "$OUT"; fail=$((fail+1))
+        failed "device-modes-$dm" "$(tail -1 "$work/dm-$dm/diff.log" 2>/dev/null | cut -c1-120)"
     fi
 done
 run_case probe/range-fold-spellings.scm "-omp" "-P omp"
@@ -421,9 +377,9 @@ if [ -f "$work/range-fold-spellings.log" ] && [ -f "$work/range-fold-spellings-p
     rf=$(grep -c '^range-fold: ' "$work/range-fold-spellings.log")
     rp=$(grep -c '^range-fold: ' "$work/range-fold-spellings-plain.log")
     if [ "$rf" = 7 ] && [ "$rp" = 0 ]; then
-        echo "PASS range-fold-spellings" | tee -a "$OUT"; pass=$((pass+1))
+        passed "range-fold-spellings"
     else
-        echo "FAIL(range-fold-spellings) $rf folds rewritten (expected 7), $rp under --plain" | tee -a "$OUT"; fail=$((fail+1))
+        failed range-fold-spellings "$rf folds rewritten (expected 7), $rp under --plain"
     fi
 fi
 # A form the macro expander refuses stops the expansion; the translator
@@ -436,9 +392,9 @@ printf '%s\n' '(define (f v n) (for/sum ((e (in-vector v 0 n))) e))' \
 if ! timeout "$TIMEOUT" racket scm2cpp-file.scm -t scm2c.typ "$work/one-arm.scm" >"$work/one-arm.log" 2>&1 \
    && grep -q 'macro expansion failed: .*if: missing an "else" expression' "$work/one-arm.log" \
    && [ ! -f "$work/one-arm.hpp" ]; then
-    echo "PASS expansion-error" | tee -a "$OUT"; pass=$((pass+1))
+    passed "expansion-error"
 else
-    echo "FAIL(expansion-error)   a refused form did not stop the translation" | tee -a "$OUT"; fail=$((fail+1))
+    failed expansion-error "a refused form did not stop the translation"
 fi
 fi   # -P omp and the range folds
 if [ "$PART" = 1 ]; then
@@ -608,7 +564,7 @@ if echo '#include <cblas.h>' | g++ -x c++ -E - >/dev/null 2>&1; then
     # directory, and /usr/include may hold another LAPACKE's
     BLAS_LIBS=$(pkg-config --cflags --libs openblas 2>/dev/null || echo -lopenblas)
 else
-    echo "SKIP derive-*-blas (no cblas.h)" | tee -a "$OUT"
+    skipped "derive-*-blas (no cblas.h)"
 fi
 CUDA_HOME=; CUBLAS_INC=; CUBLAS_LIBS=
 if command -v nvcc >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
@@ -620,7 +576,7 @@ if [ -n "$CUDA_HOME" ] && [ -f "$CUDA_HOME/include/cublas_v2.h" ]; then
     CUBLAS_INC="-I$CUDA_HOME/include"
     CUBLAS_LIBS="-L$CUDA_HOME/lib64 -lcublas -lcudart"
 else
-    echo "SKIP derive-*-cublas (no nvcc, no device or no cublas_v2.h)" | tee -a "$OUT"
+    skipped "derive-*-cublas (no nvcc, no device or no cublas_v2.h)"
 fi
 CUDA_MODE=${CUDA_MODE:-}
 # -P omp where the compiler has OpenMP: translated with SCM2CPP_OMP_MIN=1
@@ -630,7 +586,7 @@ OMP_MODE=
 if echo 'int main(){return 0;}' | g++ -fopenmp -x c++ - -o /dev/null >/dev/null 2>&1; then
     OMP_MODE=omp
 else
-    echo "SKIP *-omp (no OpenMP)" | tee -a "$OUT"
+    skipped "*-omp (no OpenMP)"
 fi
 # probe/derive-tfs-moments.scm has no sweep: its moving averages are
 # for/sum windows, and --derive must read them off prefix sums, lower
@@ -725,12 +681,10 @@ for dk in cuda-loops lasso lasso-wide lasso-inc lasso-col lasso-design enet mt m
            && SCM2CPP_CUDA_MIN=1 OMP_NUM_THREADS=4 timeout 120 "$work/dl/$dbase.$mode.exe" >"$work/dl/$dbase.$mode.out" 2>&1 \
            && { [ $dk != lars ] || { why="a coefficient that left the path is not exactly zero"; grep -q '^residue 0$' "$work/dl/$dbase.$mode.out" && why=; }; } \
            && why=$(racket test-oracle.rkt diff "$work/dl/$dbase.racket" "$work/dl/$dbase.$mode.out"); then
-            echo "PASS $dbase-$mode   output=$(head -c 40 "$work/dl/$dbase.$mode.out" | tr '\n' ' ')" | tee -a "$OUT"
-            pass=$((pass+1))
+            passed "$dbase-$mode   output=$(head -c 40 "$work/dl/$dbase.$mode.out" | tr '\n' ' ')"
         else
             why=${why:-$(grep -m1 -E 'error|:' "$dlog" "$work/dl/$dbase.$mode.cc.log" 2>/dev/null | head -1)}
-            echo "FAIL($dbase-$mode)   ${why:0:80}" | tee -a "$OUT"
-            fail=$((fail+1))
+            failed "$dbase-$mode" "${why:0:80}"
         fi
     done
 done
@@ -753,14 +707,12 @@ if python3 -c "import numpy" >/dev/null 2>&1; then
               >>"$work/py.log" 2>&1 \
        && grep -q "5, 20" "$work/py.log" \
        && grep -q "objective gap" "$work/py.log"; then
-        echo "PASS pymodule-lasso   $(grep -m1 'scm2cpp path' "$work/py.log")" | tee -a "$OUT"
-        pass=$((pass+1))
+        passed "pymodule-lasso   $(grep -m1 'scm2cpp path' "$work/py.log")"
     else
-        echo "FAIL(pymodule-lasso)   $(tail -1 "$work/py.log")" | tee -a "$OUT"
-        fail=$((fail+1))
+        failed pymodule-lasso "$(tail -1 "$work/py.log")"
     fi
 else
-    echo "SKIP pymodule-lasso (no numpy)" | tee -a "$OUT"
+    skipped "pymodule-lasso (no numpy)"
 fi
 # The derived kernel through the -M wrappers, as the scm2cpp-learn
 # package calls it (DerivedLasso): lasso-kernel.scm translated plainly
@@ -786,14 +738,12 @@ if python3 -c "import numpy" >/dev/null 2>&1; then
               "$work/dm/derived/lasso_kernel_capi.cpp" $dlibs >>"$work/dm.log" 2>&1 \
        && timeout 300 python3 examples/kernel-only/derived-check.py \
               "$work/dm/plain" "$work/dm/derived" >>"$work/dm.log" 2>&1; then
-        echo "PASS pymodule-derived ($dmode)   $(tail -1 "$work/dm.log")" | tee -a "$OUT"
-        pass=$((pass+1))
+        passed "pymodule-derived ($dmode)   $(tail -1 "$work/dm.log")"
     else
-        echo "FAIL(pymodule-derived)   $(tail -1 "$work/dm.log")" | tee -a "$OUT"
-        fail=$((fail+1))
+        failed pymodule-derived "$(tail -1 "$work/dm.log")"
     fi
 else
-    echo "SKIP pymodule-derived (no numpy)" | tee -a "$OUT"
+    skipped "pymodule-derived (no numpy)"
 fi
 # The loader and arrays it cannot pass as they are: one the function only
 # reads is converted, one it writes is refused -- the writes would go to
@@ -821,9 +771,9 @@ for b in (np.ones(4, "f4"), np.ones(4, int), np.ones(8)[::2], [1.0] * 4):
         continue
     raise SystemExit("accepted")
 PY
-        echo "PASS pymodule-written" | tee -a "$OUT"; pass=$((pass+1))
+        passed "pymodule-written"
     else
-        echo "FAIL(pymodule-written)   $(tail -1 "$work/wr.log")" | tee -a "$OUT"; fail=$((fail+1))
+        failed pymodule-written "$(tail -1 "$work/wr.log")"
     fi
     # Copies of a function written as one template: the C entries stay
     # one per copy, each calling the template with the vector types the
@@ -855,9 +805,9 @@ d = np.array([1.5, 2.5])
 shapes.scale_2(d, 2, 2.0)
 assert list(d) == [3.0, 5.0] and shapes.total(d, 2) == 8.0
 PY
-        echo "PASS pymodule-templates" | tee -a "$OUT"; pass=$((pass+1))
+        passed "pymodule-templates"
     else
-        echo "FAIL(pymodule-templates)   $(tail -1 "$work/tp.log")" | tee -a "$OUT"; fail=$((fail+1))
+        failed pymodule-templates "$(tail -1 "$work/tp.log")"
     fi
     # An entry's array beside an array of constant length: x and c go
     # to the same two functions, and x took c's length (an array of
@@ -884,9 +834,9 @@ import numpy as np, entry
 x = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
 assert entry.both(x, 5) == 19.5 and list(x) == [0.5, 1.0, 1.5, 2.0, 2.5]
 PY
-        echo "PASS pymodule-entry-length" | tee -a "$OUT"; pass=$((pass+1))
+        passed "pymodule-entry-length"
     else
-        echo "FAIL(pymodule-entry-length)   $(tail -1 "$work/el.log")" | tee -a "$OUT"; fail=$((fail+1))
+        failed pymodule-entry-length "$(tail -1 "$work/el.log")"
     fi
     # Two arrays of an entry through one function, one of integers (it
     # is an index) and one of reals: the function is a copy per element
@@ -917,12 +867,12 @@ tmp = np.zeros(4); itmp = np.zeros(4, dtype=np.int32)
 assert elems.kern(y, idx, tmp, itmp, 4) == 0
 assert list(tmp) == [20.0, 15.0, 10.0, 5.0] and list(itmp) == [3, 2, 1, 0]
 PY
-        echo "PASS pymodule-entry-elements" | tee -a "$OUT"; pass=$((pass+1))
+        passed "pymodule-entry-elements"
     else
-        echo "FAIL(pymodule-entry-elements)   $(tail -1 "$work/ee.log")" | tee -a "$OUT"; fail=$((fail+1))
+        failed pymodule-entry-elements "$(tail -1 "$work/ee.log")"
     fi
 else
-    echo "SKIP pymodule-written (no numpy)" | tee -a "$OUT"
+    skipped "pymodule-written (no numpy)"
 fi
 # The CUDA path runs only where a toolchain and a device exist: the
 # kernel-only covariance lasso is translated, compiled by nvcc through
@@ -941,14 +891,12 @@ if command -v nvcc >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
                -Wno-deprecated-gpu-targets -diag-suppress 174 \
                >>"$work/cuda.log" 2>&1 \
        && timeout 300 "$work/batch-lasso" >>"$work/cuda.log" 2>&1; then
-        echo "PASS cuda-batch   $(grep -o 'speedup=[0-9.]*x' "$work/cuda.log" | tail -1)" | tee -a "$OUT"
-        pass=$((pass+1))
+        passed "cuda-batch   $(grep -o 'speedup=[0-9.]*x' "$work/cuda.log" | tail -1)"
     else
-        echo "FAIL(cuda-batch)   $(tail -1 "$work/cuda.log")" | tee -a "$OUT"
-        fail=$((fail+1))
+        failed cuda-batch "$(tail -1 "$work/cuda.log")"
     fi
 else
-    echo "SKIP cuda-batch (no nvcc or no device)" | tee -a "$OUT"
+    skipped "cuda-batch (no nvcc or no device)"
 fi
 # The translator must start from a directory that is not its own: without
 # -t it reads the scm2c.typ beside scm2cpp-file.scm when the current
@@ -964,10 +912,9 @@ if timeout "$TIMEOUT" racket scm2cpp-file.scm -t scm2c.typ "$work/outside/ref/br
        >"$work/outside/out.log" 2>&1) \
    && cmp -s "$work/outside/br.cpp" "$work/outside/ref/br.cpp" \
    && cmp -s "$work/outside/br.hpp" "$work/outside/ref/br.hpp"; then
-    echo "PASS outside-cwd (bundled scm2c.typ)" | tee -a "$OUT"; pass=$((pass+1))
+    passed "outside-cwd (bundled scm2c.typ)"
 else
-    echo "FAIL(outside-cwd)   $(grep -v dconf "$work/outside/out.log" 2>/dev/null | head -1)" | tee -a "$OUT"
-    fail=$((fail+1))
+    failed outside-cwd "$(grep -v dconf "$work/outside/out.log" 2>/dev/null | head -1)"
 fi
 # Every checked-in binding must still agree with its models: this is the
 # case that catches the span rewrite eating a binding type that happens
@@ -986,11 +933,9 @@ for bind in $BIND_CASES; do
     esac
     if timeout "$TIMEOUT" racket binding-check.rkt -I "$bdir" "${bopts[@]}" "$bind" \
            >"$work/bind.log" 2>&1; then
-        echo "PASS binding-check $(basename "$bind")" | tee -a "$OUT"
-        pass=$((pass+1))
+        passed "binding-check $(basename "$bind")"
     else
-        echo "FAIL(binding-check $(basename "$bind"))   $(tail -1 "$work/bind.log")" | tee -a "$OUT"
-        fail=$((fail+1))
+        failed "binding-check $(basename "$bind")" "$(tail -1 "$work/bind.log")"
     fi
 done
 echo "----${PART:+ part $PART} PASS=$pass FAIL=$fail" | tee -a "$OUT"

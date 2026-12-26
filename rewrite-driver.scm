@@ -27,8 +27,8 @@
 ;;;; refuse rather than half-fire: a failed lowering leaves its fill
 ;;;; exactly as written.
 
-(require (only-in (file "rewrite-incremental.scm")
-                  incrementalize subst walk-collect)
+(require (only-in (file "rewrite-incremental.scm") incrementalize)
+         (only-in (file "sexp-walk.scm") subst walk-collect)
          (only-in (file "rewrite-precompute.scm")
                   precompute-const table-subset-plan apply-table-merge
                   dead-fill-plan)

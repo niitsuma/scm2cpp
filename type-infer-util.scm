@@ -379,7 +379,6 @@
 
 
 (define (expand-type t env)
-  ;(display (list "expand-type0" t env))  
   (let (
 	(vv (var-non-fix-type? t env) )
 	(vt (assq t env))
@@ -472,7 +471,6 @@
     (match 
      exp
      [`(define (,F ,params ...) ,E ... )
-      ;(display (list 'alpha-free-exp->init-type-full-env exp en))(newline)
       (let ((kv (assoc F en)))
 	(when 
 	 (and 
@@ -733,7 +731,6 @@
 			       env-symbol-rel-var-alist 
 			       (cdr x))))
 			   env-type)])
-    ;(display (list 'types-reify types-reify))(newline)
     (values 
      env-type-rel-var
      env-symbol-rel-var-alist 
@@ -755,7 +752,6 @@
   (define (new-var) (gensym 'union))
 
   (define (union-extract expr)
-    ;(display expr)(newline)
     (match
      expr
      [`(,(? union-symbol? U) ,E ...)
@@ -795,12 +791,8 @@
      rel-var-alist)
     (type-env-match->type-env-rel-var-alist env-match unknown-typed-list))
 
-  ;(display  (list 'env-rel-var (run* (q) (== q  env-rel-var))))(newline)
   (define reify-var-list (remove-duplicates (filter var? (flatten env-rel-var))))
-  ;(display  (list 'reify-var-list (run* (q) (== q  reify-var-list))))(newline)
   (define-values (env-rel-var-union env-union) (type-env->env-union-env-values env-rel-var))
-  ;(display  (list 'env-rel-var-union (run* (q) (== q  env-rel-var-union))))(newline)
-  ;(display  (list 'env-union (run* (q) (== q  env-union))))(newline)
   (define env-union-rel-var-alist (map (lambda (kv) (cons (car kv) (var (car kv)))) env-union))
   (define env-union-rel (cl:sublis env-union-rel-var-alist env-union))
   (define env-rel (cl:sublis env-union-rel-var-alist env-rel-var-union))
@@ -822,7 +814,6 @@
 		    [else true]
 		    )))]	       
 	      )
-	  ;(display (list u1 u2))
 	  (for*/list
 	   ([i u1]
 	    [j u2]
@@ -832,7 +823,6 @@
 	   ;(list i j)
 	   ))))
   (define union-relation-alist       (u2c env-union-rel))
-  ;(display union-relation-alist)(newline)
 
   (add-rel-constraints 
    (for-conde-kanren
@@ -959,7 +949,6 @@
   (type-env-rel->unknown-type-list env-rel)))
 
 (define (type-env-unknown-type-list->untype-varname-alist type-env unknown-type-list)
- ;(display (list type-env unknown-type-list))(newline)
   (let* (
 	 [type-env-rev 
 	 (reverse ;;; note rev ;;be careful
@@ -969,8 +958,6 @@
 	[untype-varname-alist   
 	 (let untype-varname-alist-rec 
 	     ((alis '()) (rest unknown-type-list))
-	   ;(display type-env-rev)(newline)
-	   ;(display alis)(newline)
 	   (if (null? rest)
 	       alis
 	       (let* ([ut (car rest)]
@@ -979,10 +966,8 @@
 			   (and (pair? uv) (symbol? (cdr uv))) (cdr uv)
 			   (gen-unknown-type);;;affect general var unknown-type-list
 			      )])
-		 ;(display (list ut v vv))(newline)
 		 (untype-varname-alist-rec (alist-no-overwrite-update ut vv alis) (cdr rest)))))]
 )
-    ;(display type-env-rev)(newline)
     untype-varname-alist
 ))
 
@@ -991,7 +976,6 @@
 (define (type-env-rel--unknown-typed-list->rigid-untype-varname-alist type-env-rel unknown-typed-list 
 								      ;other-env-match-list
 								      )
- ;(display (list type-env-rel unknown-typed-list))(newline)
   (let* (
 	 [type-env-rel-rev 
 	 (reverse ;;; note rev ;;be careful
@@ -1001,14 +985,11 @@
 	[untype-varname-alist   
 	 (let untype-varname-alist-rec 
 	     ((alis '()) (rest unknown-typed-list))
-	   ;(display type-env-rel-rev)(newline)
-	   ;(display alis)(newline)
 	   (if (null? rest)
 	       alis
 	       (let* ([ut (car rest)]
 		      [uv (assoc ut type-env-rel-rev)];;be careful]
 		      )
-		 ;(display (list ut uv))(newline)
 		 (if 
 		  (and (pair? uv) (symbol? (cdr uv)))
 		  (untype-varname-alist-rec (alist-no-overwrite-update ut (cdr uv) alis) (cdr rest))
@@ -1017,7 +998,6 @@
 	       ))		 
 	 ]
 	)
-    ;(display type-env-rel-rev)(newline)
     untype-varname-alist
 ))
 
@@ -1055,7 +1035,6 @@
     		 [ret  (cl:sublis non-rigid-untype-varname-alist  ret1)]
     		 )
 	      ;(set! unknown-typed-list-total (remove-duplicates (append unknown-typed-list unknown-typed-list-total)))
-    	      ;(display untype-varname-alist)(newline)
     	      ;(cons ret env)
 	      (list ret env rigid-untype-varname-alist non-rigid-untype-varname-alist
 		    ;non-rigid-unknown-typed-list-rel rigid-unknown-typed-list-rel
@@ -1081,8 +1060,6 @@
 
        [ret--env--rigid-alist--non-rigid-alist--reduce-list
 	(let ret--env--rigid-alist--non-rigid-alist--reduce ([lst  ret--env--rigid-alist--non-rigid-alist--list  ])
-	  ;(display lst)(newline)
-	  ;(display non-rigid-untype-var-kanren-condition)(newline)	  
 	  (cond
 	   [(null? lst) '()]	   
 	   [else
@@ -1093,9 +1070,7 @@
 		   [e2
 		    (filter
 		     (lambda(e)
-		       ;(display e)(newline)	
 		       (let ([er (car e)][ee (cadr e)])
-			 ;(display (list ee e0e er e0r))(newline)
 			 (if (null? non-rigid-untype-var-kanren-condition)
 			     (not (equal? (list er ee) (list e0r e0e)))
 			     (null? (run* (q)
@@ -1104,7 +1079,6 @@
 					    (list (== ee e0e) (== er e0r)) 
 					    non-rigid-untype-var-kanren-condition ) ))))))
 		     e1)])
-	      ;(display e2)(newline)	
 	      (cons e0 (ret--env--rigid-alist--non-rigid-alist--reduce e2)
 	       ))]))]
        [non-rigid-untype-var-reduce-list 
@@ -1202,7 +1176,6 @@
 	]	
        )
 
-    ;; (newline)
     ;; (display
     ;;  (list 
     ;;   'type-ret-env-rel-list->union-env--unon-ret--unknown-typed-list 
@@ -1217,11 +1190,6 @@
     ;; ;; ;;  ;ret--env--rigid-alist--non-rigid-alist--reduce-list
     ;; ;; ) 
     ;; ;(display ret--env--rigid-alist--non-rigid-alist--reduce-list)
-    ;; (display env-union-match)
-    ;; (newline)
-    ;; (display ret-union-match)
-    ;; (newline)
-    ;; (display unknown-typed-list-total)(newline)
     
     ;; (list 
     ;;  ; (cdar 
@@ -1489,7 +1457,6 @@
 
 (define (type-type->union-refine type1 type2 [refine-alist '()] [removable-type-list '()])
 
-  ;(display (list type1 type2 'type-type->union))(newline)
 
   ;; (define (remove-top-union t)    
   ;;   (match 
@@ -1544,7 +1511,6 @@
 
    [`(,(? atom? X) ,(? atom? Y)) `(,Union ,X ,Y) ]
    [`((,(? union-symbol? U) ,E1 ...)(,(? union-symbol? U) ,E2 ...))
-    ;(display (list E1 E2 'union))(newline)
     (let ([us '()])
       (for 
        ([x E1])
@@ -1580,7 +1546,6 @@
     `((,(? union-symbol? U) ,E1 ...) ,y)
     `(,y ( ,(? union-symbol? U) ,E1 ...))
     )
-    ;(display (list E1 y 'union))(newline)
     (let*-values
 	([(sorted-type-union-type-list refine1)
 	    ;(type-type-list->most-shrink-union y E1 refine-alist)
@@ -1595,7 +1560,6 @@
        union-top 
        union-rest
        )
-      ;(display (list union-top union-rest))(newline)
       ;(cons Union (remove-duplicates (append union-top union-rest) ))
       )
     ]
@@ -1834,7 +1798,6 @@
   (let ((result '()))
     (let loop ((lst1 lst1)
 	       (lst2 lst2))
-      (display (list lst1 lst2))(newline)
       (cond 
        ;;(type-unknown->number-any-union-type? t unknown-typed-vars)
 
@@ -1883,7 +1846,6 @@
 
 
 (define (env-type-match-partial-specialization args-types args-specialization-types env-match [unknown-typed-list null] [rel-constraints-init null])
-  (display (list 'env-type-match-partial-specialization args-types args-specialization-types env-match unknown-typed-list rel-constraints-init ))(newline)
   (let-values([
 	       (env-rel
 		rel-constraints1
@@ -1919,8 +1881,6 @@
 	   ]
 	  
 	  )
-     (display (list rel-var-alist args-rel-types ret-env-type-rel-result)) (newline)
-     ;(display (list env-rel-var)) (newline)
 
       ;;ret-env-type-rel-result
     ;; (values
@@ -1933,7 +1893,6 @@
 		   unknown-typed-list-total)
 		  (type-ret-env-rel-list->union-env--unon-ret--unknown-typed-list ret-env-type-rel-result)  
 		  ])
-      (display (list env-match env-union-match)) (newline)
       (values
        (remove-duplicates (union-types-difference-correspond env-match env-union-match unknown-typed-list ))
        env-union-match

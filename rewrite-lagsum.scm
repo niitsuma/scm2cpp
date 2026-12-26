@@ -22,7 +22,7 @@
 ;;;; the guarded product accumulates straight into the prefix row, so
 ;;;; the materialization step and the table step fuse into one loop.
 
-(require (only-in (file "rewrite-incremental.scm") walk-collect subst))
+(require (only-in (file "sexp-walk.scm") walk-collect subst))
 
 (provide lag-terms lag-lower)
 

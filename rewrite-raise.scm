@@ -41,8 +41,9 @@
 ;;;; Rules apply bottom-up to a fixpoint; one driver firing raises
 ;;;; everything there is to raise.
 
-(require (only-in (file "rewrite-incremental.scm")
-                  walk-collect pure? subst)
+(require (only-in (file "rewrite-incremental.scm") pure?)
+         (only-in (file "sexp-walk.scm")
+                  walk-collect subst tree-map plus minus unit-offset)
          (only-in (file "rewrite-normalize.scm") elem->vexpr))
 
 (provide raise-loops)
@@ -50,32 +51,6 @@
 (define (occurrences e v)
   (length (walk-collect (lambda (x) (eq? x v)) e)))
 
-;; R8's index arithmetic: IX as S*K + D, S = 1 or -1, D free of K
-(define (plus a b)
-  (cond [(and (number? a) (number? b)) (+ a b)]
-        [(eqv? b 0) a] [(eqv? a 0) b]
-        [else `(+ ,a ,b)]))
-(define (minus a b)
-  (cond [(and (number? a) (number? b)) (- a b)]
-        [(eqv? b 0) a]
-        [(equal? a b) 0]
-        [else `(- ,a ,b)]))
-(define (unit-offset ix k)
-  (define (free? e) (zero? (occurrences e k)))
-  (cond
-    [(eq? ix k) (cons 1 0)]
-    [(free? ix) #f]
-    [else
-     (match ix
-       [`(+ ,a ,b)
-        (cond [(free? b) (let ([r (unit-offset a k)]) (and r (cons (car r) (plus (cdr r) b))))]
-              [(free? a) (let ([r (unit-offset b k)]) (and r (cons (car r) (plus a (cdr r)))))]
-              [else #f])]
-       [`(- ,a ,b)
-        (cond [(free? b) (let ([r (unit-offset a k)]) (and r (cons (car r) (minus (cdr r) b))))]
-              [(free? a) (let ([r (unit-offset b k)]) (and r (cons (- (car r)) (minus a (cdr r)))))]
-              [else #f])]
-       [_ #f])]))
 ;; the slice V[S*K + D] covers as K runs over [LO, HI)
 (define (window-slice v ix k lo hi)
   (match (unit-offset ix k)
@@ -269,9 +244,6 @@
                   [else #f])
      a]
     [_ e]))
-
-(define (tree-map f e)
-  (f (if (list? e) (map (lambda (x) (tree-map f x)) e) e)))
 
 ;; Everything raisable, raised: iterate the rules to a fixpoint and
 ;; report #f when nothing moved, so the driver's firing is exactly
