@@ -5953,3 +5953,25 @@ g++ でホスト実行にした `-P gpu`(`-fopenmp`)と `-P acc`(`-fopenacc`)は
 `ACC_DEVICE_TYPE=host`。`device-modes-thrust`:Thrust のホスト用の実装、ヘッダは CUDA ツールキットのもの)。
 コンパイラがその方式を持たないときは飛ばす。`-P thrust` は `nvcc` で作って GPU で動かしても同じ出力に
 なることを手で確かめた。`run-tests.sh` は PASS=375(CI では Thrust のヘッダがないので 310)。
+
+### 214. scm2cpp-learn 0.25.0:同梱の生成コードを作り直す
+
+パッケージが持つ翻訳済みの C++(`python/scm2cpp-learn/src/scm2cpp_learn/_generated/`)は §180 のあと
+作り直していなかった。`regenerate.sh` で作り直し、§189〜§213 の翻訳器の修正を入れる。
+
+- **ローダ(`_loader*.py`)**: 翻訳した関数が書き込む配列は、渡された配列そのものでなければならない
+  (§197)。これまでは `np.ascontiguousarray` を通していたので、型や並びが合わない配列を渡すと写しに
+  書いて結果が捨てられていた。合わないときは `TypeError` にする。パッケージのクラスはもとから合う配列を
+  渡しているので、動作は変わらない。
+- **引数の評価順(§198)**: 副作用が互いに影響する引数を左から束縛する。`nmf_cd`(半ステップ 2 回の和)、
+  `gramops`(`lb_dot` / `lb_vbv`、`kpca_orth` 2 回の和)、`gpu` の該当箇所。
+- **型の明示(§197)**: 整数と実数の実引数に `std::int64_t(..)` / `double(..)` が付く(`lbfgs` の呼び出し)。
+- **実行時ヘッダ**: `scm2cpp.hpp`(行を共有するハンドル、`filled_rows`、ビューの `begin()` / `end()`)と
+  `scm2cpp-cuda.hpp`(配列の配列の行ごとの転送、§208)を今のものに。
+- `classifiers`、`lagops`、`changepoint`、`lasso_cov`、`lasso_design`(3 種)、`accel` は gensym の番号だけ。
+- 版番号:`python/scm2cpp-learn/pyproject.toml` と `__version__` を 0.25.0 に、中継パッケージ
+  `scm2cpp-lasso` も 0.25.0(`scm2cpp-learn>=0.25.0`)。
+
+検査:作り直したパッケージを別の環境に入れて `check-wheel.py`(出力は 0.24.0 と同じ)、`check-sklearn.py`
+(estimators=55 failing=0)、`check-derived.py`、`check-classifiers.py`、`check-gpu.py`。`run-tests.sh` は
+PASS=375。

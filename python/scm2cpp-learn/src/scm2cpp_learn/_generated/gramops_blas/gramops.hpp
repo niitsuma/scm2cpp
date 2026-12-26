@@ -79,10 +79,10 @@ SCM2CPP_FN double
 eig_abs( double  a );
 SCM2CPP_FN std::int64_t
 eig_order( scm2cpp::cspan<double> ev,  scm2cpp::span<int> ord,  std::int64_t  m );
-template< typename Unknown_type3800Type > std::int64_t
-sym_eigen_top( scm2cpp::span<double> a,  scm2cpp::span<double> v,  scm2cpp::span<double> ev,  Unknown_type3800Type  e,  std::int64_t  m,  std::int64_t  k );
-template< typename Unknown_type3799Type > std::int64_t
-sym_eigen_gen( scm2cpp::span<double> a,  scm2cpp::span<double> b,  scm2cpp::span<double> v,  scm2cpp::span<double> ev,  Unknown_type3799Type  e,  std::int64_t  m );
+template< typename Unknown_type8460Type > std::int64_t
+sym_eigen_top( scm2cpp::span<double> a,  scm2cpp::span<double> v,  scm2cpp::span<double> ev,  Unknown_type8460Type  e,  std::int64_t  m,  std::int64_t  k );
+template< typename Unknown_type8463Type > std::int64_t
+sym_eigen_gen( scm2cpp::span<double> a,  scm2cpp::span<double> b,  scm2cpp::span<double> v,  scm2cpp::span<double> ev,  Unknown_type8463Type  e,  std::int64_t  m );
 SCM2CPP_FN double
 ica_tanh( double  x );
 SCM2CPP_FN std::int64_t
@@ -288,8 +288,8 @@ enet_gap( scm2cpp::cspan<double> w,  scm2cpp::cspan<double> q,  scm2cpp::cspan<d
 SCM2CPP_FN inline std::int64_t
 enet_safe_rule( scm2cpp::span<double> w,  scm2cpp::cspan<double> qm,  scm2cpp::span<double> qw,  scm2cpp::cspan<double> xta,  scm2cpp::span<int> active,  scm2cpp::span<int> excl,  const std::array<double,2> & out,  double  alpha,  std::int64_t  m )
 {
-    struct let3808 {
-        let3808() {}
+    struct let8466 {
+        let8466() {}
         double operator()( double  g  )
         {
             if( g < 0.0 ) {
@@ -300,7 +300,7 @@ enet_safe_rule( scm2cpp::span<double> w,  scm2cpp::cspan<double> qm,  scm2cpp::s
             }
         }
     }  ;
-    double radius = (sqrt((2.0*let3808()(out[0])))/alpha);
+    double radius = (sqrt((2.0*let8466()(out[0])))/alpha);
     double dn = out[1];
     std::int64_t nact = 0;
     for( std::int64_t j = 0 ; !(j == m) ; j = (j+1) ) {
@@ -953,7 +953,7 @@ logistic_lbfgs( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::s
     aux[ 0 ] = (1.0/(c*double(n)))   ;
     aux[ 1 ] = ( ( multi == 1 ) ? (1.0) : (0.0) )   ;
     aux[ 2 ] = ( ( fitint == 1 ) ? (1.0) : (0.0) )   ;
-    return lbfgs(0,coef,x,y,aux,work,out,10,maxiter,tol,(64.0*2.220446049250313e-16),50,-1,0.0,(k*(p+1)),n,p,k) ;
+    return lbfgs(0,coef,x,y,aux,work,out,10,maxiter,tol,double((64.0*2.220446049250313e-16)),50,-1,0.0,std::int64_t((k*(p+1))),n,p,k) ;
 }
 
 
@@ -1033,7 +1033,7 @@ huber( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<doubl
     aux[ 0 ] = epsilon   ;
     aux[ 1 ] = alpha   ;
     aux[ 2 ] = ( ( fitint == 1 ) ? (1.0) : (0.0) )   ;
-    return lbfgs(1,coef,x,y,aux,work,out,10,maxiter,tol,(10000000.0*2.220446049250313e-16),20,(p+1),(10.0*2.220446049250313e-16),(p+2),n,p,1) ;
+    return lbfgs(1,coef,x,y,aux,work,out,10,maxiter,tol,double((10000000.0*2.220446049250313e-16)),20,std::int64_t((p+1)),double((10.0*2.220446049250313e-16)),std::int64_t((p+2)),n,p,1) ;
 }
 
 
@@ -1192,7 +1192,7 @@ glm( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<double>
     }  ;
     ym = (ym/double(n))  ;
     coef[ p ] = ( ( fitint == 1 ) ? (( ( family == 3 ) ? (ym) : (log(ym)) )) : (0.0) )   ;
-    return lbfgs(2,coef,x,y,aux,work,out,10,maxiter,tol,(64.0*2.220446049250313e-16),50,-1,0.0,(p+1),n,p,1) ;
+    return lbfgs(2,coef,x,y,aux,work,out,10,maxiter,tol,double((64.0*2.220446049250313e-16)),50,-1,0.0,std::int64_t((p+1)),n,p,1) ;
 }
 
 
@@ -1687,7 +1687,26 @@ lb_direction( scm2cpp::cspan<double> w,  scm2cpp::cspan<double> g,  scm2cpp::spa
         if( (tl <= 0.0 && gs >= 0.0) ) {
             fixed = 1  ;
         } else {
-            dtm = (lb_dot(g,g,nv)/lb_vbv(g,smem,ymem,rho,bm,sb,theta,col,head,m,nv))  ;
+            struct let8670 {
+                std::int64_t & nv;
+                std::int64_t & m;
+                std::int64_t & head;
+                std::int64_t & col;
+                double & theta;
+                scm2cpp::span<double> sb;
+                scm2cpp::span<double> bm;
+                scm2cpp::cspan<double> rho;
+                scm2cpp::cspan<double> ymem;
+                scm2cpp::cspan<double> smem;
+                scm2cpp::cspan<double> g;
+                let8670( std::int64_t & nv,  std::int64_t & m,  std::int64_t & head,  std::int64_t & col,  double & theta,  scm2cpp::span<double> sb,  scm2cpp::span<double> bm,  scm2cpp::cspan<double> rho,  scm2cpp::cspan<double> ymem,  scm2cpp::cspan<double> smem,  scm2cpp::cspan<double> g ):nv(nv),m(m),head(head),col(col),theta(theta),sb(sb),bm(bm),rho(rho),ymem(ymem),smem(smem),g(g)  {}
+                double operator()( double  arg8447  )
+                {
+                    double arg8448 = lb_vbv(g,smem,ymem,rho,bm,sb,theta,col,head,m,nv);
+                    return (arg8447/arg8448) ;
+                }
+            }  ;
+            dtm = let8670(nv,m,head,col,theta,sb,bm,rho,ymem,smem,g)(lb_dot(g,g,nv))  ;
             if( (gs > 0.0 && dtm >= (tl/gs)) ) {
                 fixed = 1  ;
                 delta = (0.0-tl)  ;
@@ -2607,9 +2626,9 @@ eig_order( scm2cpp::cspan<double> ev,  scm2cpp::span<int> ord,  std::int64_t  m 
     return 0 ;
 }
 
-template< typename Unknown_type3800Type >
+template< typename Unknown_type8460Type >
 std::int64_t
-sym_eigen_top( scm2cpp::span<double> a,  scm2cpp::span<double> v,  scm2cpp::span<double> ev,  Unknown_type3800Type  e,  std::int64_t  m,  std::int64_t  k )
+sym_eigen_top( scm2cpp::span<double> a,  scm2cpp::span<double> v,  scm2cpp::span<double> ev,  Unknown_type8460Type  e,  std::int64_t  m,  std::int64_t  k )
 {   std::vector<double> vf((m*m),0.0);
     std::vector<double> evf(m,0.0);
     std::vector<int> ord(m,0);
@@ -2638,9 +2657,9 @@ sym_eigen_top( scm2cpp::span<double> a,  scm2cpp::span<double> v,  scm2cpp::span
     return 0 ;
 }
 
-template< typename Unknown_type3799Type >
+template< typename Unknown_type8463Type >
 std::int64_t
-sym_eigen_gen( scm2cpp::span<double> a,  scm2cpp::span<double> b,  scm2cpp::span<double> v,  scm2cpp::span<double> ev,  Unknown_type3799Type  e,  std::int64_t  m )
+sym_eigen_gen( scm2cpp::span<double> a,  scm2cpp::span<double> b,  scm2cpp::span<double> v,  scm2cpp::span<double> ev,  Unknown_type8463Type  e,  std::int64_t  m )
 {   for( std::int64_t j = 0 ; !(j == m) ; j = (j+1) ) {
         double d = b[(((long long)j*m)+j)];
         for( std::int64_t l = 0 ; !(l == j) ; l = (l+1) ) {
@@ -4907,18 +4926,18 @@ kpca_apply( scm2cpp::span<double> g,  scm2cpp::cspan<double> sa,  scm2cpp::cspan
         for( std::int64_t i = 0 ; i < na ; i += 1 ) {
             for( std::int64_t j = 0 ; !(j == nb) ; j = (j+1) ) {
                 double q = g[(((long long)i*nb)+j)];
-                struct let4166 {
+                struct let8864 {
                     double & gamma;
-                    let4166( double & gamma ):gamma(gamma)  {}
+                    let8864( double & gamma ):gamma(gamma)  {}
                     double operator()( double  d  )
                     {
                         return exp(((0.0-gamma)*( ( d < 0.0 ) ? (0.0) : (d) ))) ;
                     }
                 }  ;
 
-                struct let4198 {
+                struct let8896 {
                     double & q;
-                    let4198( double & q ):q(q)  {}
+                    let8896( double & q ):q(q)  {}
                     double operator()( double  r  )
                     {
                         if( r > 0.0 ) {
@@ -4929,7 +4948,7 @@ kpca_apply( scm2cpp::span<double> g,  scm2cpp::cspan<double> sa,  scm2cpp::cspan
                         }
                     }
                 }  ;
-                g[ (((long long)i*nb)+j) ] = ( ( kind == 1 ) ? (let4166(gamma)(((sa[i]+sb[j])-(2.0*q)))) : (( ( kind == 2 ) ? (std::pow(((gamma*q)+coef0), (1.0*degree))) : (( ( kind == 3 ) ? ((1.0-(2.0/(exp((2.0*((gamma*q)+coef0)))+1.0)))) : (( ( kind == 4 ) ? (let4198(q)((sqrt(sa[i])*sqrt(sb[j])))) : (q) )) )) )) )   ;
+                g[ (((long long)i*nb)+j) ] = ( ( kind == 1 ) ? (let8864(gamma)(((sa[i]+sb[j])-(2.0*q)))) : (( ( kind == 2 ) ? (std::pow(((gamma*q)+coef0), (1.0*degree))) : (( ( kind == 3 ) ? ((1.0-(2.0/(exp((2.0*((gamma*q)+coef0)))+1.0)))) : (( ( kind == 4 ) ? (let8896(q)((sqrt(sa[i])*sqrt(sb[j])))) : (q) )) )) )) )   ;
                 ;
             }  ;
         }
@@ -4937,18 +4956,18 @@ kpca_apply( scm2cpp::span<double> g,  scm2cpp::cspan<double> sa,  scm2cpp::cspan
         for( std::int64_t i = 0 ; i < na ; i += 1 ) {
             for( std::int64_t j = 0 ; !(j == nb) ; j = (j+1) ) {
                 double q = g[(((long long)i*nb)+j)];
-                struct let4166 {
+                struct let8864 {
                     double & gamma;
-                    let4166( double & gamma ):gamma(gamma)  {}
+                    let8864( double & gamma ):gamma(gamma)  {}
                     double operator()( double  d  )
                     {
                         return exp(((0.0-gamma)*( ( d < 0.0 ) ? (0.0) : (d) ))) ;
                     }
                 }  ;
 
-                struct let4198 {
+                struct let8896 {
                     double & q;
-                    let4198( double & q ):q(q)  {}
+                    let8896( double & q ):q(q)  {}
                     double operator()( double  r  )
                     {
                         if( r > 0.0 ) {
@@ -4959,7 +4978,7 @@ kpca_apply( scm2cpp::span<double> g,  scm2cpp::cspan<double> sa,  scm2cpp::cspan
                         }
                     }
                 }  ;
-                g[ (((long long)i*nb)+j) ] = ( ( kind == 1 ) ? (let4166(gamma)(((sa[i]+sb[j])-(2.0*q)))) : (( ( kind == 2 ) ? (std::pow(((gamma*q)+coef0), (1.0*degree))) : (( ( kind == 3 ) ? ((1.0-(2.0/(exp((2.0*((gamma*q)+coef0)))+1.0)))) : (( ( kind == 4 ) ? (let4198(q)((sqrt(sa[i])*sqrt(sb[j])))) : (q) )) )) )) )   ;
+                g[ (((long long)i*nb)+j) ] = ( ( kind == 1 ) ? (let8864(gamma)(((sa[i]+sb[j])-(2.0*q)))) : (( ( kind == 2 ) ? (std::pow(((gamma*q)+coef0), (1.0*degree))) : (( ( kind == 3 ) ? ((1.0-(2.0/(exp((2.0*((gamma*q)+coef0)))+1.0)))) : (( ( kind == 4 ) ? (let8896(q)((sqrt(sa[i])*sqrt(sb[j])))) : (q) )) )) )) )   ;
                 ;
             }  ;
         }
@@ -5159,7 +5178,19 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
     std::vector<int> ord(b,0);
     std::int64_t status = 0;
     std::int64_t steps = 0;
-    if( (kpca_orth(q,g,n,b)+kpca_orth(q,g,n,b)) == 2 ) {
+    struct let8924 {
+        std::int64_t & b;
+        std::int64_t & n;
+        scm2cpp::span<double> g;
+        scm2cpp::span<double> q;
+        let8924( std::int64_t & b,  std::int64_t & n,  scm2cpp::span<double> g,  scm2cpp::span<double> q ):b(b),n(n),g(g),q(q)  {}
+        std::int64_t operator()( std::int64_t  arg8449  )
+        {
+            std::int64_t arg8450 = kpca_orth(q,g,n,b);
+            return (arg8449+arg8450) ;
+        }
+    }  ;
+    if( let8924(b,n,g,q)(kpca_orth(q,g,n,b)) == 2 ) {
         0  ;
     } else {
         status = -1  ;
@@ -5253,7 +5284,20 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
                         q[ s ] = ku[s]   ;
                     }
                 }  ;
-                if( (kpca_orth(q,g,n,b)+kpca_orth(q,g,n,b)) == 2 ) {
+
+                struct let8950 {
+                    std::int64_t & b;
+                    std::int64_t & n;
+                    scm2cpp::span<double> g;
+                    scm2cpp::span<double> q;
+                    let8950( std::int64_t & b,  std::int64_t & n,  scm2cpp::span<double> g,  scm2cpp::span<double> q ):b(b),n(n),g(g),q(q)  {}
+                    std::int64_t operator()( std::int64_t  arg8451  )
+                    {
+                        std::int64_t arg8452 = kpca_orth(q,g,n,b);
+                        return (arg8451+arg8452) ;
+                    }
+                }  ;
+                if( let8950(b,n,g,q)(kpca_orth(q,g,n,b)) == 2 ) {
                     0  ;
                 } else {
                     status = -1  ;

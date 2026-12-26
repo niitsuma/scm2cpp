@@ -923,8 +923,8 @@ logistic_l1( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span
         }
     }  ;
 
-    struct let3094 {
-        let3094() {}
+    struct let8447 {
+        let8447() {}
         std::int64_t operator()( std::int64_t  m  )
         {
             if( m < 1 ) {
@@ -935,7 +935,7 @@ logistic_l1( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span
             }
         }
     }  ;
-    double eps = ((tol*(1.0*let3094()(( ( npos < (n-npos) ) ? (npos) : ((n-npos)) ))))/(1.0*n));
+    double eps = ((tol*(1.0*let8447()(( ( npos < (n-npos) ) ? (npos) : ((n-npos)) ))))/(1.0*n));
     if( (p*n) > 65536 ) {
         #pragma omp parallel for num_threads(scm2cpp::omp_team())
         for( std::int64_t j = 0 ; j < p ; j += 1 ) {
@@ -1803,10 +1803,10 @@ ransac( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::cspan<int
                 }  ;
                 double ratio = ((1.0*nbest)/(1.0*n));
                 double nom = ( ( (1.0-stopprob) > eps ) ? ((1.0-stopprob)) : (eps) );
-                struct let3116 {
+                struct let8469 {
                     double & ratio;
                     std::int64_t & minsamples;
-                    let3116( double & ratio,  std::int64_t & minsamples ):ratio(ratio),minsamples(minsamples)  {}
+                    let8469( double & ratio,  std::int64_t & minsamples ):ratio(ratio),minsamples(minsamples)  {}
                     double operator()( double  acc  )
                 {   if( minsamples > 65536 ) {
                             #pragma omp parallel for num_threads(scm2cpp::omp_team()) reduction(*:acc)
@@ -1821,10 +1821,10 @@ ransac( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::cspan<int
                         return acc ;
                     }
                 }  ;
-                double pw = let3116(ratio,minsamples)(1.0);
+                double pw = let8469(ratio,minsamples)(1.0);
                 double denom = ( ( (1.0-pw) > eps ) ? ((1.0-pw)) : (eps) );
-                struct let3144 {
-                    let3144() {}
+                struct let8497 {
+                    let8497() {}
                     double operator()( double  q  )
                     {
                         double cq = (0.0-std::floor((0.0-q)));
@@ -1836,7 +1836,7 @@ ransac( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::cspan<int
                         }
                     }
                 }  ;
-                double dyn = ( ( nom == 1.0 ) ? (0.0) : (( ( denom == 1.0 ) ? (1e+300) : (let3144()((log(nom)/log(denom)))) )) );
+                double dyn = ( ( nom == 1.0 ) ? (0.0) : (( ( denom == 1.0 ) ? (1e+300) : (let8497()((log(nom)/log(denom)))) )) );
                 if( dyn < limit ) {
                     limit = dyn  ;
                 } else {
@@ -2679,8 +2679,8 @@ svm_l1( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<doub
         }
     }  ;
 
-    struct let3194 {
-        let3194() {}
+    struct let8547 {
+        let8547() {}
         std::int64_t operator()( std::int64_t  mn  )
         {
             if( mn < 1 ) {
@@ -2691,7 +2691,7 @@ svm_l1( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<doub
             }
         }
     }  ;
-    double eps = ((tol*double(let3194()(( ( npos < (n-npos) ) ? (npos) : ((n-npos)) ))))/double(n));
+    double eps = ((tol*double(let8547()(( ( npos < (n-npos) ) ? (npos) : ((n-npos)) ))))/double(n));
     if( (p*n) > 65536 ) {
         #pragma omp parallel for num_threads(scm2cpp::omp_team())
         for( std::int64_t j = 0 ; j < p ; j += 1 ) {
@@ -3676,8 +3676,8 @@ theilsen( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::cspan<i
             std::int64_t usedir = ( ( qn > eps ) ? (1) : (0) );
             double qn2 = ( ( usedir == 1 ) ? (qn) : (1.0) );
             double moved = 0.0;
-            struct let3260 {
-                let3260() {}
+            struct let8613 {
+                let8613() {}
                 double operator()( double  t5  )
                 {
                     if( t5 > 0.0 ) {
@@ -3689,8 +3689,8 @@ theilsen( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::cspan<i
                 }
             }  ;
 
-            struct let3282 {
-                let3282() {}
+            struct let8635 {
+                let8635() {}
                 double operator()( double  t6  )
                 {
                     if( t6 < 1.0 ) {
@@ -3701,8 +3701,8 @@ theilsen( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::cspan<i
                     }
                 }
             }  ;
-            double wa = let3260()((1.0-(double(inx)/qn2)));
-            double wb = let3282()((double(inx)/qn2));
+            double wa = let8613()((1.0-(double(inx)/qn2)));
+            double wb = let8635()((double(inx)/qn2));
             if( d > 65536 ) {
                 #pragma omp parallel for num_threads(scm2cpp::omp_team()) reduction(+:moved)
                 for( std::int64_t j = 0 ; j < d ; j += 1 ) {
