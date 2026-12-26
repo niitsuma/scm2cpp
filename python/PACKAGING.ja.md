@@ -51,7 +51,7 @@ $ python3 -c 'import kernel; kernel.my_entry(x, out, n, p)'  # kernel.py は隣�
 | `src/<pkg>/_libfind.py` | インタプリタの ABI タグがどうであれ、語幹でビルド済み拡張を見つける。任意の変種のどれが入ったかも返す。 |
 | `setup.py` | `_capi.cpp` ごとに `Extension` 1 つ、`include_dirs=[_generated]`。任意の部品(`nvcc` による CUDA ライブラリ、コンパイル・リンクの検査による BLAS 版)は試して駄目なら飛ばす。必須にしない。 |
 | `pyproject.toml` | メタデータ、依存は `numpy`、`package-data` に `_generated/**/*.hpp` と `*.cpp` を列挙して sdist に入れる。 |
-| `src/<pkg>/__init__.py` | 利用者が呼ぶクラス。形を検査し、配列をカーネルの望む配置にし(列優先の設計行列なら `np.ascontiguousarray(X.T)`)、出力を先に確保し、ローダの関数を呼び、結果を reshape する。 |
+| `src/<pkg>/__init__.py` | 利用者が呼ぶクラス。形を検査し、配列をカーネルの望む配置にし(列優先の設計行列なら `np.ascontiguousarray(X.T)`)、出力を先に確保し、ローダの関数を呼び、結果を reshape する。(70 個ある `scm2cpp-learn` は系統ごとのモジュールに分け、ここでは名前だけを公開する。モジュールに拡張と同じ名前は付けない。) |
 | `check-*.py` | 乱数データで参照(numpy、scikit-learn、またはパッケージ自身の別経路)と突き合わせて差を出す。再インストールのたびに venv で走らせる。 |
 
 `src/` の下を変えたら再インストール(`pip install .`、`-e` は使わない)。

@@ -129,7 +129,7 @@ trap 'for p in $(jobs -p); do kill -- -$p 2>/dev/null; done; exit 130' HUP INT T
 # The checks start Racket some thousand times, and a module that is not
 # compiled is compiled in memory every time (16 seconds for one
 # translation): once, here.
-if ! raco make scm2cpp-file.scm binding-check.rkt test-*.rkt >"$work/make.log" 2>&1; then
+if ! raco make scm2cpp-file.scm binding-check.rkt test-*.rkt tools/*.rkt >"$work/make.log" 2>&1; then
     verdicts=/dev/null; failed raco-make "$(head -1 "$work/make.log")"; exit 1
 fi
 
@@ -207,6 +207,17 @@ doc_unit() {
         failed doc-unit "$(grep -m1 -A2 'check failed' "$work/doc.log" | tr '\n' ' ')"
     fi
 }
+# Programs and loops made at random (tools/random-*.rkt): a few of each
+# kind, the same ones every time, so that the two tools keep up with the
+# translator.  Looking for faults takes many more.
+at_random() {   # at_random TOOL ARG..: tools/TOOL.rkt finds nothing wrong
+    local tool=$1; shift
+    if racket "tools/$tool.rkt" "$@" >"$work/$tool.log" 2>&1; then
+        passed "$tool"
+    else
+        failed "$tool" "$(grep -m1 -v ': ok$' "$work/$tool.log")"
+    fi
+}
 if [ "$PART" != 2 ]; then
     for u in liveness incremental internalize precompute normalize lagsum derive contract cost raise; do
         job $u-unit unit $u
@@ -217,6 +228,8 @@ if [ "$PART" != 2 ]; then
     [ -n "$QUICK" ] || job rel-infer-unit unit rel-infer
     job files-doc files_doc
     job match-unit match_unit
+    job random-loops at_random random-loops 1-500
+    [ -n "$QUICK" ] || job random-programs at_random random-programs -j 2 --dir "$work/random" 1-2
     [ -n "$QUICK" ] || job doc-unit doc_unit
 fi
 

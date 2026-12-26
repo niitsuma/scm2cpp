@@ -6,6 +6,8 @@
 ;;;;
 ;;;;   mutation-summary     each function -> the parameters it may write
 ;;;;   row-alias-root       the names a let binds to a row of an array
+;;;;   second-names         the names a let or a loop gives to a vector that is
+;;;;                        there already: another variable's, one of two
 ;;;;   same-vector          per function, names that may be one vector
 ;;;;   fn-globals-read / -written   the top-level variables it touches
 ;;;;   top-function-forms / top-other-forms   the program, by function
@@ -23,14 +25,14 @@
 
 (provide
  ;; the tables
- mutation-summary row-alias-root same-vector fn-globals-read fn-globals-written
+ mutation-summary same-vector fn-globals-read fn-globals-written
  top-function-forms top-other-forms
  ;; filling them
  compute-param-liveness! compute-mutation-summaries! compute-vector-params!
  ;; names as written
- set-alias-name-fn! alias-name alias-roots
+ set-alias-name-fn! alias-name alias-roots row-roots row-arrays value-names
  ;; the questions
- non-mutating-heads stmt-writes? expr-mutated-params row-alias? vector-use?
+ non-mutating-heads stmt-writes? expr-mutated-params row-alias? row-alias-ok? vector-use?
  function-written-params function-output-params function-scratch-params
  param-liveness-alist)
 
@@ -73,11 +75,9 @@
 
 ;; Forcing a promise writes it: the runtime's promise memoises into
 ;; itself, so (force p) mutates p, and (force (vector-ref tab i)) mutates
-;; tab. Left out of the write analysis, a promise reached through a
-;; const capture or parameter went to force's const overload, which
-;; forces a copy -- correct value, no memoisation, and a table of
-;; promises silently exponential. The variable a force reaches is the
-;; root of its argument's access path.
+;; tab: no loop that forces one runs on threads, and none is reached
+;; through a const name. The variable a force reaches is the root of its
+;; argument's access path.
 (define (forced-root e)
   (match e
     [(? symbol? v) v]
@@ -96,7 +96,7 @@
 ;; in stmt-writes?, and in the parallel loops' dependence test.  Only names
 ;; the body uses as a vector are entered (a scalar read out of an array is
 ;; no alias).
-(define row-alias-root (make-hasheq))   ; name -> roots (a name may be bound in several lets)
+(define row-alias-root (make-hasheq))
 ;; The table is keyed by the names of the program as written; the emitter
 ;; works on renamed variables (row -> row1), and sets ALIAS-NAME-FN to its
 ;; renaming's inverse, so that both sides of every lookup and comparison
@@ -104,27 +104,69 @@
 (define alias-name-fn (lambda (x) x))
 (define (set-alias-name-fn! f) (set! alias-name-fn f))
 (define (alias-name x) (if (symbol? x) (alias-name-fn x) x))
+;; The other names a vector goes by, (let ((d a)) ..), (let ((d (if c a b)))
+;; ..), (do ((cur a nxt) (nxt b cur)) ..): d may be a's vector or b's, cur
+;; and nxt either's.  SECOND-NAMES maps each to those variables.
+(define second-names (make-hasheq))
+;; The named lets, name -> functions.  A call of one hands its variables
+;; the vectors SECOND-NAMES has them down for, and what writes them is a
+;; write through those names: the call is none itself.
+(define named-lets (make-hasheq))
+(define (named-let? f fn) (and fn (memq fn (hash-ref named-lets (alias-name f) '())) #t))
+;; Either table: name -> ((function . variable) ..), a name being bound in
+;; several lets, and in several functions, where it is another variable.
+;; What stands outside every function is main's, where C++ has it.  A
+;; question that does not say which function it is about, FN, gets what any
+;; of them has.
+(define (roots-in table x fn)
+  (filter-map (lambda (e) (and (or (not fn) (eq? (car e) fn)) (cdr e))) (hash-ref table x '())))
+(define (add-roots! table fn x roots)
+  (hash-update! table x (lambda (l) (remove-duplicates (append (map (lambda (r) (cons fn r)) roots) l))) '()))
+;; the arrays X, a name bound by a let to a row, is a row of
+(define (row-arrays x [fn #f]) (roots-in row-alias-root x fn))
+;; What the value of E is where that has a name: a variable or a row,
+;; (vector-ref P i), of a choice every arm's; nothing for what E makes
+(define (value-names e)
+  (match e
+    [(? symbol?) (list e)]
+    [`(vector-ref ,_ ,_) (list e)]
+    [`(scm2cpp-unbox ,b) (value-names b)]
+    [`(if ,_ ,a ,b) (append (value-names a) (value-names b))]
+    [`(cond (,_ ,ess ...) ...) (append-map (lambda (es) (if (pair? es) (value-names (last es)) '())) ess)]
+    [`(do ,_ (,_ ,_ ... ,r) ,_ ...) (value-names r)]
+    [`(,(or 'begin 'let 'let* 'letrec) ,_ ... ,b) (value-names b)]
+    [_ '()]))
+;; ... and the variables whose vectors, or rows of them, those are
+(define (value-roots e)
+  (append-map (lambda (n) (if (symbol? n) (list n) (value-roots (vref-root n)))) (value-names e)))
 ;; X's root and every name between, as written: a write through X writes
-;; each of them
-(define (alias-roots x)
-  (let loop ([r (alias-name (vref-root x))] [seen '()])
-    (cond [(memq r seen) '()]
-          [(and (symbol? r) (hash-ref row-alias-root r #f))
-           => (lambda (rs) (remove-duplicates
-                            (cons r (append-map (lambda (s) (loop s (cons r seen))) rs))))]
-          [else (list r)])))
+;; each of them.  Of the two, ROW-ROOTS follows only the names of rows.
+(define (alias-roots x [fn #f]) (roots-through (list row-alias-root second-names) x fn))
+(define (row-roots x [fn #f]) (roots-through (list row-alias-root) x fn))
+(define (roots-through tables x fn)
+  (let loop ([todo (value-roots x)] [seen '()])
+    (if (null? todo)
+        (reverse seen)
+        (let ([r (alias-name (car todo))])
+          (if (memq r seen)
+              (loop (cdr todo) seen)
+              (loop (append (append-map (lambda (t) (roots-in t r fn)) tables) (cdr todo)) (cons r seen)))))))
 (define vector-params (make-hasheq))   ; f -> indices of its vector parameters
-;; X is used as a vector in BODY: the vector of a read, a length or a write
+;; X is used as a vector in BODY: it is, or may be, the vector of a read, a
+;; length or a write
 (define (used-as-vector? body x)
+  (define (x? e) (memq x (value-names e)))
   (let walk ([e body])
     (match e
       [`(quote ,_) #f]
-      [`(,(or 'vector-ref 'vector-length 'vector-set! 'vector-fill!) ,(== x) ,_ ...) #t]
+      [`(,(or 'vector-ref 'vector-length 'vector-set! 'vector-fill! 'vector-copy) ,(? x?) ,_ ...) #t]
+      [`(,(or 'vector-map 'vector-for-each) ,_ ,(? x?)) #t]
       [(? pair?) (or (walk (car e)) (walk (cdr e)))]
       [_ #f])))
 ;; May X, bound to INIT in a let whose body is BODY, be a reference?
 (define (row-alias-ok? x init body)
-  (define root (and (pair? init) (eq? (car init) 'vector-ref) (vref-root init)))
+  (define (in-box? e) (match e [`(vector-ref ,y ,_) (in-box? y)] [`(scm2cpp-unbox ,_) #t] [_ #f]))
+  (define root (and (pair? init) (eq? (car init) 'vector-ref) (not (in-box? init)) (vref-root init)))
   (define depth (vref-depth init))
   (and (symbol? root) (>= depth 1) (not (eq? root x))
        (let walk ([e body])
@@ -145,13 +187,34 @@
             (and (not (memq root args)) (andmap walk args))]
            [(? pair?) (and (walk (car e)) (walk (cdr e)))]
            [_ #t]))))
-;; Every such binding of PROG into row-alias-root.  A name counts as a
-;; vector when the body uses it as one, or hands it to a function of the
-;; program whose parameter there is used as one.
+;; Every such binding of PROG into row-alias-root, and the other names of
+;; its vectors into second-names.  A name counts as a vector when the
+;; body uses it as one, or hands it to a function of the program whose
+;; parameter there is used as one.
 (define (collect-row-aliases! prog)
   (hash-clear! row-alias-root)
+  (hash-clear! second-names)
+  (hash-clear! named-lets)
   (compute-vector-params! prog)
-  (let walk ([e prog])
+  (for ([form (match prog [`(begin ,fs ...) fs] [_ (list prog)])])
+    (collect-names! (match form [`(define (,(? symbol? f) . ,_) ,_ ...) f] [_ 'main]) form)))
+(define (collect-names! fn form)
+  (define (also! x es scope)            ; X is given the vectors of ES in turn
+    (when (vector-use? scope x) (given! x es)))
+  (define (given! x es)
+    (for ([n (append-map value-names es)] #:unless (eq? n x))
+      (add-roots! (if (symbol? n) second-names row-alias-root) fn x (value-roots n))))
+  ;; the variables XS of a loop, each given ESS: one that only hands its
+  ;; vector on to another, or takes it from there, holds vectors as well
+  (define (loop-given! xs ess scope)
+    (define (linked? x y) (or (memq y (append-map value-names (cdr (assq x given)))) (memq x (append-map value-names (cdr (assq y given))))))
+    (define given (map cons xs ess))
+    (let grow ([vs (filter (lambda (x) (vector-use? scope x)) xs)])
+      (define more (filter (lambda (x) (and (not (memq x vs)) (ormap (lambda (v) (linked? x v)) vs))) xs))
+      (if (null? more)
+          (for ([x vs]) (given! x (cdr (assq x given))))
+          (grow (append vs more)))))
+  (let walk ([e form])
     (match e
       [`(quote ,_) (void)]
       [`(,(or 'let 'let*) ,(? list? bs) ,body ...)
@@ -160,59 +223,141 @@
            (match (car bs)
              [`(,(? symbol? x) ,init)
               (let ([scope (append (map (lambda (b) (if (pair? b) (cadr b) b)) (cdr bs)) body)])
-                (when (row-alias? x init scope)
-                  (hash-update! row-alias-root x
-                                (lambda (rs) (remove-duplicates (cons (vref-root init) rs)))
-                                '())))]
+                ;; a row that is no reference is a second name all the same: where
+                ;; the let is a call on the spot, C++ hands it the row itself
+                (cond [(row-alias? x init scope) (add-roots! row-alias-root fn x (list (vref-root init)))]
+                      [(match init [`(vector-ref ,_ ,_) #t] [_ #f])
+                       (when (vector-use? scope x) (add-roots! second-names fn x (value-roots init)))]
+                      [else (also! x (list init) scope)]))]
              [_ (void)])
            (loop (cdr bs))))
        (for-each walk bs) (for-each walk body)]
+      [`(do ,(? list? bs) ,test ,body ...)
+       (let ([bs (filter (lambda (b) (and (pair? b) (symbol? (car b)) (list? b))) bs)])
+         (loop-given! (map car bs) (map cdr bs) (cons test body)))
+       (for-each walk bs) (walk test) (for-each walk body)]
+      [`(let ,(? symbol? loop) ((,(? symbol? xs) ,inits) ...) ,body ...)
+       (loop-given! xs (loop-arguments loop inits body) body)
+       ;; (one name for a loop and for something else: not known)
+       (when (= 1 (count (lambda (x) (eq? x loop)) (bound-names form)))
+         (hash-update! named-lets loop (lambda (l) (cons fn l)) '()))
+       (for-each walk inits) (for-each walk body)]
       [(? pair?) (walk (car e)) (walk (cdr e))]
       [_ (void)])))
+;; E without its calls of LOOP
+(define (drop-calls loop e)
+  (cond [(and (pair? e) (eq? (car e) loop)) #f]
+        [(pair? e) (cons (drop-calls loop (car e)) (drop-calls loop (cdr e)))]
+        [else e]))
+;; the names bound in E, each as often as it is
+(define (bound-names e)
+  (match e
+    [`(quote ,_) '()]
+    [`(lambda ,ps ,b ...) (append (flatten-symbols ps) (append-map bound-names b))]
+    [`(define (,f . ,ps) ,b ...) (append (flatten-symbols ps) (list f) (append-map bound-names b))]
+    [`(define ,(? symbol? x) ,v) (cons x (bound-names v))]
+    [`(,(or 'let 'let* 'letrec 'do) ,(? list? bs) ,b ...)
+     (append (filter-map (lambda (x) (and (pair? x) (car x))) bs)
+             (append-map bound-names bs) (append-map bound-names b))]
+    [`(let ,(? symbol? n) ,(? list? bs) ,b ...)
+     (append (list n) (filter-map (lambda (x) (and (pair? x) (car x))) bs)
+             (append-map bound-names bs) (append-map bound-names b))]
+    [(? list?) (append-map bound-names e)]
+    [_ '()]))
+;; what each variable of the named let LOOP is given: its first value,
+;; and that argument of every call of LOOP in BODY
+(define (loop-arguments loop inits body)
+  (define calls
+    (let find ([e body])
+      (match e
+        [`(quote ,_) '()]
+        [`(,(== loop) ,args ...) (append (if (= (length args) (length inits)) (list args) '()) (find args))]
+        [(? pair?) (append (find (car e)) (find (cdr e)))]
+        [_ '()])))
+  (for/list ([i inits] [k (in-naturals)]) (cons i (map (lambda (args) (list-ref args k)) calls))))
 ;; vector-params: each function of PROG -> the indices of the parameters
 ;; its body uses as vectors
 (define (compute-vector-params! prog)
   (hash-clear! vector-params)
-  (for ([d (match prog [`(begin ,fs ...) fs] [_ (list prog)])])
-    (match d
-      [`(define (,(? symbol? f) ,ps ...) ,body ...)
-       (hash-set! vector-params f
-                  (for/list ([p ps] [i (in-naturals)]
-                             #:when (and (symbol? p) (used-as-vector? body p)))
-                    i))]
-      [_ (void)])))
+  (define forms (match prog [`(begin ,fs ...) fs] [_ (list prog)]))
+  ;; again while one more is found: a parameter may only be handed on
+  (let fix ()
+    (define found
+      (for/list ([d forms])
+        (match d
+          [`(define (,(? symbol? f) ,ps ...) ,body ...)
+           (cons f (for/list ([p ps] [i (in-naturals)] #:when (and (symbol? p) (vector-use? body p))) i))]
+          [_ #f])))
+    (unless (for/and ([d found]) (or (not d) (equal? (cdr d) (hash-ref vector-params (car d) #f))))
+      (for ([d found] #:when d) (hash-set! vector-params (car d) (cdr d)))
+      (fix))))
 ;; X, bound to INIT over SCOPE, is a row of INIT's array that may be a
 ;; reference and is used as a vector: in SCOPE, or handed to a function of
 ;; the program whose parameter there is used as one.
 (define (row-alias? x init scope)
   (and (row-alias-ok? x init scope) (vector-use? scope x)))
-(define (vector-use? scope x)
-    (or (used-as-vector? scope x)
-        (let walk ([e scope])
-          (match e
-            [`(quote ,_) #f]
-            [`(,(? symbol? f) ,args ...)
-             #:when (hash-ref vector-params f #f)
-             (or (for/or ([a args] [i (in-naturals)])
-                   (and (eq? a x) (memv i (hash-ref vector-params f)) #t))
-                 (ormap walk args))]
-            [(? pair?) (or (walk (car e)) (walk (cdr e)))]
-            [_ #f]))))
-;; The members of PARAMS that EXPR may write to.
-(define (expr-mutated-params expr params)
-  (match expr
+;; ... or given to another name that is used as one, SEEN those asked for already
+(define (vector-use? scope x [seen '()])
+  (define (given-on? y es form)         ; to Y, bound in FORM, whose values ES are
+    (and (symbol? y) (not (eq? y x)) (not (memq y seen))
+         (memq x (append-map value-names es))
+         (vector-use? form y (cons x seen))))
+  (or (used-as-vector? scope x)
+      (let walk ([e scope])
+        (define (parts) (or (walk (car e)) (walk (cdr e))))
+        (match e
+          [`(quote ,_) #f]
+          [`(,(? symbol? f) ,args ...)
+           #:when (hash-ref vector-params f #f)
+           (or (for/or ([a args] [i (in-naturals)])
+                 (and (memq x (value-names a)) (memv i (hash-ref vector-params f)) #t))
+               (ormap walk args))]
+          [`(let ,(? symbol? loop) ((,xs ,inits) ...) ,body ...)
+           (or (for/or ([y xs] [es (loop-arguments loop inits body)]) (given-on? y es e)) (parts))]
+          [`(,(or 'let 'let* 'letrec 'do) ,(? bindings? bs) ,_ ...)
+           (or (for/or ([b bs]) (given-on? (car b) (cdr b) e)) (parts))]
+          [`(,(or 'define 'set!) ,(? symbol? y) ,v) (or (given-on? y (list v) scope) (walk v))]
+          [(? pair?) (parts)]
+          [_ #f]))))
+(define (bindings? bs) (and (list? bs) (andmap (lambda (b) (and (list? b) (pair? b) (symbol? (car b)))) bs)))
+;; A let, do or named let as (BINDINGS . the other forms), else #f.  A
+;; binding (d a) is no call of d: what is written through d counts as
+;; written to a, the tables above having d as a name of a's.  NAMES-UNKNOWN:
+;; the variables a binding gives its name to that the tables do not know of,
+;; though the forms SCOPE use the name as a vector.
+(define (binding-form e)
+  (match e
+    [`(let ,(? symbol?) ,(? bindings? bs) ,es ...) (cons bs es)]
+    [`(,(or 'let 'let* 'letrec 'letrec* 'do) ,(? bindings? bs) ,es ...) (cons bs es)]
+    [_ #f]))
+(define (names-unknown b bs es fn)
+  (define known (alias-roots (car b) fn))
+  (define more (filter (lambda (e) (and (symbol? e) (not (memq (alias-name e) known)))) (cdr b)))
+  (if (and (pair? more) (vector-use? (append (append-map cdr bs) es) (car b))) more '()))
+;; The members of PARAMS that EXPR, of the function FN, may write to.
+(define (expr-mutated-params expr params [fn #f])
+  (define (roots x) (alias-roots x fn))
+  (define (handed as)                   ; to a callee not known: it may write any of them
+    (filter (lambda (a) (and (symbol? a) (memq a params)))
+            (append-map (lambda (a) (if (symbol? a) (roots a) (list a))) as)))
+  (let walk ([expr expr])
+   (match expr
     [`(quote ,_) '()]
+    [(or `(lambda ,_ ,es ...) `(define (,_ . ,_) ,es ...)) (append-map walk es)]
     [`(set! ,x ,e)
      (append (if (memq x params) (list x) '())
-	     (expr-mutated-params e params))]
+	     (walk e))]
     [`(,(? (lambda (h) (memq h '(vector-set! set-car! set-cdr! hash-set! memo-call))) _) ,x ,es ...)
-     (append (filter (lambda (r) (memq r params)) (alias-roots x))
-	     (expr-mutated-params x params)
-	     (append-map (lambda (e) (expr-mutated-params e params)) es))]
+     (append (filter (lambda (r) (memq r params)) (roots x))
+	     (walk x)
+	     (append-map walk es))]
+    [(app binding-form (cons bs es))
+     (append (append-map (lambda (b) (append (handed (names-unknown b bs es fn)) (append-map walk (cdr b)))) bs)
+             (append-map walk es))]
     [`(force ,e)
      (let ([r (forced-root e)])
        (append (if (and r (memq r params)) (list r) '())
-	       (expr-mutated-params e params)))]
+	       (walk e)))]
     [`(,(? symbol? f) ,args ...)
      (append
       (cond
@@ -220,7 +365,7 @@
 	=> (lambda (idxs)
 	     (append-map (lambda (i)
 			   (if (< i (length args))
-				(filter (lambda (r) (memq r params)) (alias-roots (list-ref args i)))
+				(filter (lambda (r) (memq r params)) (roots (list-ref args i)))
 				'()))
 			 idxs))]
        ;; A binding-declared operation writes exactly the argument
@@ -229,28 +374,29 @@
        [(binding-op? f)
 	(append-map (lambda (i)
 		      (if (< i (length args))
-			   (filter (lambda (r) (memq r params)) (alias-roots (list-ref args i)))
+			   (filter (lambda (r) (memq r params)) (roots (list-ref args i)))
 			   '()))
 		    (binding-op-mutates f))]
-       [(memq f non-mutating-heads) '()]
+       [(or (memq f non-mutating-heads) (named-let? f fn)) '()]
        ;; Unknown callee -- a closure held in a variable, say: assume it
        ;; writes every parameter it is handed.
-       [else (filter (lambda (a) (and (symbol? a) (memq a params)))
-                     (append-map (lambda (a) (if (symbol? a) (alias-roots a) (list a))) args))])
-      (append-map (lambda (e) (expr-mutated-params e params)) args))]
-    [(? list?) (append-map (lambda (e) (expr-mutated-params e params)) expr)]
-    [_ '()]))
+       [else (handed args)])
+      (append-map walk args))]
+    [(? list?) (append-map walk expr)]
+    [_ '()])))
 
 ;; Two facts the parallel loops' dependence test needs beyond a loop's
 ;; own text, both on the names as written.
 ;;
 ;; same-vector: per function, pairs of names that may be one vector: a
 ;; let, do or named-let variable and the name (or either arm of the if)
-;; it starts from, and two parameters some call may pass one vector to:
+;; it is given, first or later, and two parameters some call may pass one vector to:
 ;; the same name, two names of the caller's that may be one vector, or a
 ;; name and a global the callee mentions.
 ;; fn-globals: each function -> the top-level variables it mentions,
 ;; and the ones it assigns or may write into, calls included.
+;; The statements of the top level, and the values of its definitions, are
+;; main's in both.
 (define same-vector (make-hasheq))      ; f -> list of (name . name)
 (define fn-globals-read (make-hasheq))
 (define fn-globals-written (make-hasheq))
@@ -272,48 +418,51 @@
   (define (vector-names a)
     (match a
       [(? symbol?) (list a)]
-      [`(vector-ref ,_ ,_) (let ([r (vref-root a)]) (if (symbol? r) (list r) '()))]
+      [`(,(or 'vector-ref 'scm2cpp-unbox) ,_ ,_ ...) (let ([r (vref-root a)]) (if (symbol? r) (list r) '()))]
       [`(if ,_ ,x ,y) (append (vector-names x) (vector-names y))]
       [_ '()]))
   (define (site! f h args) (set! sites (cons (list f h (map vector-names args)) sites)))
-  (define (bound-names e)
-    (match e
-      [`(quote ,_) '()]
-      [`(lambda ,ps ,b ...) (append (flatten-symbols ps) (append-map bound-names b))]
-      [`(define (,f . ,ps) ,b ...) (append (flatten-symbols ps) (list f) (append-map bound-names b))]
-      [`(,(or 'let 'let* 'letrec 'do) ,(? list? bs) ,b ...)
-       (append (filter-map (lambda (x) (and (pair? x) (car x))) bs)
-               (append-map bound-names bs) (append-map bound-names b))]
-      [`(let ,(? symbol? n) ,(? list? bs) ,b ...)
-       (append (filter-map (lambda (x) (and (pair? x) (car x))) bs)
-               (append-map bound-names bs) (append-map bound-names b))]
-      [(? list?) (append-map bound-names e)]
-      [_ '()]))
   (for ([d forms])
     (match d
       [`(define (,(? symbol? f) . ,ps) ,_ ...) (hash-set! params f ps)]
       [_ (void)]))
   (for ([d forms])
-    (match d
+    (match (match d [`(define ,(? symbol?) ,v) `(define (main) ,v)] [`(define (,_ . ,_) ,_ ...) d] [_ `(define (main) ,d)])
       [`(define (,(? symbol? f) . ,_) ,body ...)
+       (define (whole e) (filter symbol? (value-names e)))      ; rows are row-alias-root's
        (define (start! b)
          (match b
-           [`(,(? symbol? x) ,init ,_ ...)
-            (let arm ([i init])
-              (match i
-                [(? symbol?) (pair! f x i)]
-                [`(if ,_ ,a ,b) (arm a) (arm b)]
-                [_ (void)]))]
+           [`(,(? symbol? x) ,init ,_ ...) (for ([y (whole init)] #:unless (eq? x y)) (pair! f x y))]
            [_ (void)]))
+       ;; The variables XS of a loop, each given the values of ES in turn.
+       ;; Two that take turns, (do ((cur a nxt) (nxt b cur)) ..), are never
+       ;; one vector unless a and b are; but either may be a, which counts
+       ;; where the loop's body has a of its own accord.
+       (define (start-loop! xs ess body)
+         (define given (for/list ([x xs] [es ess]) (cons x (remq x (remove-duplicates (append-map whole es))))))
+         (define (of x) (cdr (assq x given)))
+         (for ([x xs])
+           (define turns
+             (let grow ([seen (list x)])
+               (let ([more (remove-duplicates (filter (lambda (y) (and (memq y xs) (not (memq y seen)))) (append-map of seen)))])
+                 (if (null? more) seen (grow (append more seen))))))
+           (define (outside ys) (filter (lambda (y) (not (memq y xs))) ys))
+           (define others (outside (append-map of turns)))
+           (for ([y (if (ormap (lambda (y) (or (memq y globals) (sexp-has? body (list y)))) others)
+                        (append (remq x turns) others)
+                        (outside (of x)))])
+             (pair! f x y))))
        (let ([syms (remove-duplicates (flatten-symbols body))])
-         (hash-set! calls f (filter (lambda (s) (hash-has-key? params s)) syms))
+         (note! calls f (filter (lambda (s) (hash-has-key? params s)) syms))
          (note! fn-globals-read f (filter (lambda (s) (memq s globals)) syms)))
        (define bound (bound-names d))
        (let walk ([e body])
          (match e
            [`(quote ,_) (void)]
-           [`(,(or 'let 'let* 'letrec) ,(? symbol?) ,(? list? bs) ,_ ...) (for-each start! bs)]
-           [`(,(or 'let 'let* 'letrec 'do) ,(? list? bs) ,_ ...) (for-each start! bs)]
+           [`(let ,(? symbol? loop) ((,(? symbol? xs) ,inits) ...) ,b ...)
+            (start-loop! xs (loop-arguments loop inits b) (drop-calls loop b))]
+           [`(do ((,(? symbol? xs) ,ess ...) ...) ,b ...) (start-loop! xs ess b)]
+           [`(,(or 'let 'let* 'letrec) ,(? list? bs) ,_ ...) (for-each start! bs)]
            [`(set! ,(? symbol? x) ,v)
             (when (symbol? v) (pair! f x v))
             (when (memq x globals) (note! fn-globals-written f (list x)))]
@@ -322,7 +471,7 @@
             ;; global it reaches
             (unless (memq h non-mutating-heads)
               (note! fn-globals-written f
-                     (filter (lambda (g) (memq g globals)) (map vref-root args))))
+                     (filter (lambda (g) (memq g globals)) (append-map (lambda (a) (alias-roots a f)) args))))
             (when (or (hash-has-key? params h) (memq h bound) (memq h globals))
               (site! f h args))]
            [`((,_ ...) ,args ...) (site! f #f args)]
@@ -364,7 +513,7 @@
             (let ([more (remove-duplicates
                          (filter (lambda (y) (not (memq y seen)))
                                  (append
-                                  (append-map (lambda (y) (hash-ref row-alias-root y '())) seen)
+                                  (append-map (lambda (y) (row-arrays y f)) seen)
                                   (append-map (lambda (p)
                                                 (cond [(memq (car p) seen) (list (cdr p))]
                                                       [(memq (cdr p) seen) (list (car p))]
@@ -419,7 +568,7 @@
 	  (match d
 	    [`(define (,f ,ps ...) ,body ...)
 	     (let* ([m (remove-duplicates
-			(append-map (lambda (e) (expr-mutated-params e ps)) body))]
+			(append-map (lambda (e) (expr-mutated-params e ps f)) body))]
 		    [idxs (sort (filter-map (lambda (x) (index-of ps x)) m) <)])
 	       (unless (equal? idxs (hash-ref mutation-summary f))
 		 (set! changed #t)
@@ -627,31 +776,37 @@
           (list f (function-output-params f) (function-scratch-params f)))
         symbol<? #:key car))
 
-;; Does STMT possibly write V? The per-name direction of the same walk,
+;; Does STMT, of the function FN, possibly write V? The per-name direction of the same walk,
 ;; used to establish that V is write-free across a span of statements.
 ;; (vector-set! (vector-ref m i) j x) writes m: the root of the chain
 ;; (vref-root, rewrite-cxx.scm)
-(define (stmt-writes? stmt v)
-  (match stmt
+(define (stmt-writes? stmt v [fn #f])
+  (define (roots x) (alias-roots x fn))
+  (define (handed? as) (and (memq (alias-name v) (append-map roots (filter symbol? as))) #t))
+  (let walk ([stmt stmt])
+   (match stmt
     [`(quote ,_) #f]
-    [`(set! ,x ,e) (or (eq? x v) (stmt-writes? e v))]
+    [(or `(lambda ,_ ,es ...) `(define (,_ . ,_) ,es ...)) (ormap walk es)] ; a list of parameters is no call
+    [`(set! ,x ,e) (or (eq? x v) (walk e))]
     [`(,(? (lambda (h) (memq h '(vector-set! set-car! set-cdr! hash-set!))) _) ,x ,es ...)
-     (or (memq (alias-name v) (alias-roots x)) (stmt-writes? x v) (ormap (lambda (e) (stmt-writes? e v)) es))]
-    [`(force ,e) (or (eq? (forced-root e) v) (stmt-writes? e v))]
+     (or (memq (alias-name v) (roots x)) (walk x) (ormap walk es))]
+    [(app binding-form (cons bs es))
+     (or (ormap (lambda (b) (or (handed? (names-unknown b bs es fn)) (ormap walk (cdr b)))) bs) (ormap walk es))]
+    [`(force ,e) (or (eq? (forced-root e) v) (walk e))]
     [`(,(? symbol? f) ,args ...)
      (or (cond
 	  [(hash-ref mutation-summary f #f)
 	   => (lambda (idxs)
-		(ormap (lambda (i) (and (< i (length args)) (memq (alias-name v) (alias-roots (list-ref args i)))))
+		(ormap (lambda (i) (and (< i (length args)) (memq (alias-name v) (roots (list-ref args i)))))
 		       idxs))]
 	  [(binding-op? f)
-	   (ormap (lambda (i) (and (< i (length args)) (memq (alias-name v) (alias-roots (list-ref args i)))))
+	   (ormap (lambda (i) (and (< i (length args)) (memq (alias-name v) (roots (list-ref args i)))))
 		  (binding-op-mutates f))]
-	  [(memq f non-mutating-heads) #f]
-	  [else (and (memq (alias-name v) (append-map alias-roots (filter symbol? args))) #t)])
-	 (ormap (lambda (e) (stmt-writes? e v)) args))]
-    [(? list?) (ormap (lambda (e) (stmt-writes? e v)) stmt)]
-    [_ #f]))
+	  [(or (memq f non-mutating-heads) (named-let? f fn)) #f]
+	  [else (handed? args)])
+	 (ormap walk args))]
+    [(? list?) (ormap walk stmt)]
+    [_ #f])))
 
 (module+ test
   (require rackunit)
@@ -675,7 +830,7 @@
   (check-equal? (function-written-params 'fill!) '(0))
   (check-equal? (function-written-params 'total) '())
   (check-equal? (function-written-params 'both!) '(0))
-  (check-equal? (hash-ref row-alias-root 'row #f) '(m))
+  (check-equal? (row-arrays 'row) '(m))
   (check-equal? (function-written-params 'clear-row!) '(0))
   (check-equal? (function-written-params 'scratch!) '(0 1))
   (check-equal? (function-output-params 'scratch!) '(0))
@@ -696,4 +851,48 @@
   (check-equal? (alias-roots 'row7) '(row m))
   (set-alias-name-fn! (lambda (x) x))
   (check-equal? (alias-roots '(vector-ref row 2)) '(row m))
-  (check-equal? (alias-roots 'k) '(k)))
+  (check-equal? (alias-roots 'k) '(k))
+  ;; a name is one function's: w is v in copy-name!, a vector of its own in
+  ;; twice, which writes no parameter
+  (compute-param-liveness!
+   '(begin (define (copy-name! v) (let ((w v)) (vector-set! w 0 1.0) w))
+           (define (twice v n) (let ((w (make-vector n 0.0))) (vector-set! w 0 (vector-ref v 0)) w))))
+  (check-equal? (function-written-params 'copy-name!) '(0))
+  (check-equal? (function-written-params 'twice) '())
+  (check-equal? (alias-roots 'w 'copy-name!) '(w v))
+  (check-equal? (alias-roots 'w 'twice) '(w))
+  (check-equal? (alias-roots 'w) '(w v))
+  ;; two names that take turns: a write through one reaches what either was
+  ;; given, the second named in the loop's head alone
+  (compute-param-liveness!
+   '(begin (define (turns a b n) (do ((k 0 (+ k 1)) (x a y) (y b x)) ((= k n) 0) (vector-set! x 0 1.0)))))
+  (check-equal? (function-written-params 'turns) '(0 1))
+  (check-equal? (alias-roots 'x 'turns) '(x y b a))
+  ;; a call of a loop writes nothing itself: what its variables are given
+  ;; is written where they are, and by what they are handed on to
+  (compute-param-liveness!
+   '(begin (define (total a n) (let go ((i 0) (w a)) (if (< i n) (+ (vector-ref w i) (go (+ i 1) w)) 0.0)))
+           (define (clear! a n) (let go ((i 0) (w a)) (if (< i n) (begin (vector-set! w i 0.0) (go (+ i 1) w)) 0.0)))
+           (define (hand! v) (put! v))
+           (define (put! v) (vector-set! v 0 1.0))
+           (define (choose! c a b) (let ((d (cond (c a) (else (display 1) b)))) (hand! d) (vector-ref b 1)))
+           (define (rows! m k) (do ((i 0 (+ i 1)) (r (vector-ref m 0) (vector-ref m i))) ((= i k)) (vector-set! r 0 1.0)))
+           (define (unknown h a) (h a))))
+  (for ([f '(total clear! hand! choose! rows! unknown)] [written '(() (0) (0) (1 2) (0) (1))])
+    (check-equal? (function-written-params f) written))
+  (check-equal? (value-names '(if c (begin (f) a) (do ((i 0 (+ i 1))) ((= i 3) (vector-ref m i))))) '(a (vector-ref m i)))
+  ;; the statements of the top level are main's
+  (compute-param-liveness! '(begin (define g (make-vector 3 0)) (define h g) (let ((d g)) (vector-set! d 0 1)) (define (f a) a)))
+  (check-equal? (alias-roots 'd 'main) '(d g))
+  (check-equal? (alias-roots 'd 'f) '(d))
+  ;; what is in a box goes by the name of the box
+  (compute-param-liveness!
+   '(begin (define (put! v) (vector-set! v 0 1.0))
+           (define (clear! b) (let ((v (scm2cpp-unbox b))) (put! v)))
+           (define (main) (let ((a (scm2cpp-box (make-vector 3 0.0)))) (put! (scm2cpp-unbox a)) (clear! a)))))
+  (check-equal? (function-written-params 'clear!) '(0))
+  (check-equal? (alias-roots 'v 'clear!) '(v b))
+  (check-equal? (alias-roots '(vector-ref (scm2cpp-unbox a) 1) 'main) '(a))
+  ;; a row of what is in a box, which a closure may give another matrix, is no reference
+  (check-not-false (row-alias-ok? 'r '(vector-ref m (scm2cpp-unbox k)) '((f) (vector-ref r 0))))
+  (check-false (row-alias-ok? 'r '(vector-ref (scm2cpp-unbox m) 0) '((f) (vector-ref r 0)))))

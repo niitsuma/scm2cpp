@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=375 FAIL=0 (310 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=407 FAIL=0 (342 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -29,7 +29,10 @@ per processor by default, at most six).  Every check writes under
 at once need two such directories and two result files.  The script runs
 `raco make` first; by hand in a fresh copy of the tree do the same
 (`raco make scm2cpp-file.scm`), or every translation compiles the
-translator in memory, 16 seconds instead of under 2.
+translator in memory, 16 seconds instead of under 2.  A copy made with
+`cp -r` brings `compiled/` and `tools/compiled/` along; delete them
+there first.  They name the files of the tree they came from, so `raco
+make` looks at those and finds nothing to do.
 
 Translate and run one program (what the suite does with each file of
 `CASES=` in `run-tests.sh`, and then compares the output with Racket's by
@@ -340,7 +343,14 @@ when scikit-learn is installed and from a numpy-only stand-in when it
 is not (`_compat.py`); scikit-learn stays an optional dependency.
 `__init__` stores its arguments untouched (conversions such as
 `float(C)` happen in `fit`), inputs go through `fit_xy` / `fit_x` /
-`pred_x`, and a new estimator gets a line in `check-sklearn.py`.
+`pred_x`.  They stand by family in `_lasso.py`, `_ridge.py`, `_svm.py` and
+so on (section 7 of `FILES.md`), over `_backends.py` (which library a
+fit runs on), `_numerics.py` and `_common.py`; `__init__.py` only names
+them.  A new estimator goes into its family's module, its name into
+`__init__.py` (the import and `__all__`), and gets a line in
+`check-sklearn.py`.  A module there may not have the name of an extension
+in `setup.py` (`_lagops`, `_changepoint`, ..): Python would import the
+library in its place.
 
 ## Branches: ja and master
 
@@ -363,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=375 FAIL=0 (310 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=407 FAIL=0 (342 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -409,14 +419,22 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    own `define-macro`s are expanded first.
 2. **What C++ would read differently** (`same-in-cxx`, `rewrite-cxx.scm`)
    -- source-to-source passes on the expanded program, each leaving it
-   alone unless it has the form in question: an exact fraction (a
+   alone unless it has the form in question: a function of the
+   program's under a builtin's name (`max` goes by `max_scm` from there
+   on, so no later stage has to ask whose it is), an exact fraction (a
    division of ints in C++), a second name for a top-level vector, a
    definition that stands after a statement of the top level (C++ gives
    the globals their values before `main` runs), constant arithmetic beyond
    32 bits, a function that hands back its own argument or a top-level
    vector (a copy in C++: the call is rewritten to name the vector, and
    where that cannot be done and the result is written through, the
-   translation stops), `(or A B)` for its value, argument order, names
+   translation stops), a second name for a vector given by a `define` or
+   in the middle of an expression (`names-by-let`: a `let` around what
+   uses it, the statements of its value before that), a vector, row or
+   list that a function called replaces while a name still stands for the
+   old one (`keep-replaced-vectors`: the name gets a copy, or a warning
+   where the vector is written as well), `(or A B)` for its value,
+   argument order, names
    C++ would spell alike, a local in a lambda spelled like a top-level
    variable, a global defined after its reader.  They run
    between `resolve-scopes` and `unresolve-scopes` (`scope.scm`), where
@@ -425,7 +443,7 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    `gensym` or `scope-respell`.
 2b. **Pre-pass** (`rewrite-named-let` in `rewrite-forms.scm`, with
    `operator-values`, `lift-letrecs`, `index-repointed-rows`,
-   `assign-convert` and
+   `assign-convert`, the two passes of `closure-boxes.scm` (below) and
    `one-function-per-vector-shape`, which copies a function called with
    vectors of several element types, one copy per type; the copies are
    written as one C++ template at the very end, on the finished text,
@@ -618,6 +636,25 @@ inside `scm2cpp-match.scm`:
   rows of the same place, or captured, is first rewritten to its index
   (`index-repointed-rows` in `rewrite-forms.scm`, before
   `assign-convert`).
+- **A second name for a vector is no copy** (`name-of-vector`,
+  `loop-views`; which names may be one vector is `alias-roots`, in
+  `write-analysis.scm`): `(let ((d a)) ..)`, `(let ((d (if c a b))) ..)`,
+  a loop's variable that is `a`, then `b`.  A let's name is a reference,
+  or a view (`span`, `cspan`) where the vector came as one; a loop's
+  variable that is given vectors from outside the loop is a view
+  (`scm2cpp::ref` for an array of constant length); a vector the
+  expression makes stands beside the name (`d_made`), and `cowned` makes
+  a copy of a view where the vector itself is wanted (returned, stored,
+  `vector-copy`).  A write through a name counts as one to every vector
+  it may be; the tables are per function, so a question about one
+  function names it (`(stmt-writes? e v fn)`), and what stands outside
+  every function is `main`'s.  A name that cannot stay with its vector,
+  because one of the two is given another, is a copy, with a warning
+  where either is written.  What a function called does to a vector while
+  a name stands for it is asked before any of that, by
+  `keep-replaced-vectors` in `rewrite-cxx.scm`, on places: `(m 1)` is
+  `m`'s row 1, `(m 1 j)` an element of it, and the effect of a function is
+  the places it puts something at.
 - **One row in two places** (`shared-kind`, `clet-binding`; the
   questions that need no types are `shared-rows.scm`'s): rows that
   Scheme shares -- `(make-vector n row)`, a named vector put into a slot
@@ -627,6 +664,23 @@ inside `scm2cpp-match.scm`:
   the program, captured, handed back) and the arrays do not go to a
   device (`shared-here?`); otherwise a warning says that C++ has a copy
   per slot.
+- **A closure that outlives its scope** (`closure-boxes.scm`): a closure
+  holds vectors, lists and hash tables by reference, and one that is
+  returned, or stored where it stays, would read what is gone.
+  `long-lived` finds those, a fixpoint over the program: what the closures
+  in a function's result, and in what it puts into variables from outside,
+  read, in the words of a call.  `long-lived-vectors` puts that in a box
+  beside the name, `(let ((a-box (scm2cpp-box V))) (let ((a (scm2cpp-unbox
+  a-box))) ..))`: `a` is a C++ reference, so the loops and calls know no
+  box, and the closure holds `a-box`.  Before it `long-lived-closures`
+  replaces a call that hands such a vector to a function whose closure
+  reads it by the function's body, and makes lambdas of the local functions
+  that live on.  A function whose value is such a vector gives the box
+  (`gives`), so that the caller's writes and the closure's are one
+  vector's; a vector that is just the function's value, a table of closures
+  that read the table, needs none as long as the variable it goes to stays
+  (`moved`).  What is in a box goes by the box's name in the analyses
+  (`vref-root`, `value-names`).
 - **Integral images** (`integral-image.scm`, `integ-*`): `-I` recognises box-sum-from-origin
   nests of any rank (the rank is discovered by peeling loops, not
   declared) and rewrites them to summed-area-table build+query.
@@ -639,8 +693,8 @@ inside `scm2cpp-match.scm`:
 
 The runtime is a single header, `scm2cpp.hpp`: streams
 (`stream_cell<T>`), memoising promises (`promise<F,T>`/`make_promise` --
-promises of vectors work, and `force` takes its promise by reference so
-that the memoisation lands in the caller's promise rather than a copy),
+promises of vectors work, and the copies of a promise, in a closure or in
+the copy of a vector, have one state: the body runs once),
 `integral_image<T,N>`, `make_array` for `(vector ...)` literals. Non-template functions emitted into the header
 get `inline` (ODR plus real performance: a non-inlined per-element
 helper cost 3x).
@@ -654,6 +708,16 @@ the same value: pure block = function of its free variables, loop
 indices included). `--llm-hints CMD` is the only model hook in the
 translator itself, is off unless given, and only ever supplies `-I`
 array names.
+
+Two tools look for what nobody thought of.  `racket
+tools/random-programs.rkt 1-100` makes a hundred small programs of each
+of three kinds, translates, compiles and runs them, and compares them
+with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
+on the device; `--print --kind arrays 7`: one program, to look at);
+`racket tools/random-loops.rkt 1-9000` gives the dependence test random
+loops and runs each one it accepts in several orders.  The suite runs a
+few seeds of each, to keep the tools working.  Run them on many after a
+change to the translator, and make a case of what they find.
 
 ## The subset, when writing Scheme meant for translation
 

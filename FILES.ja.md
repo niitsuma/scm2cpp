@@ -33,6 +33,7 @@ scm2cpp-file.scm                          コマンドライン
         |-- rewrite-cxx.scm               C++ で意味が変わる書き方 -> 同じ意味の Scheme
         |     `-- scope.scm                 名前がどの束縛を指すか
         |-- rewrite-forms.scm             出力器がそのままでは扱えない形の書き換え
+        |-- closure-boxes.scm             スコープが終わったあとも残るクロージャ
         |-- write-analysis.scm            プログラムが何を書き換えるか、その書き込みが誰に見えるか
         |-- loop-dependence.scm           ループの各反復を任意の順で実行できるか
         |-- shared-rows.scm               1 本の行が 2 か所にある形: 文面だけで答えられる問い
@@ -54,7 +55,7 @@ scm2cpp-file.scm                          コマンドライン
 | ファイル | 役割 | requires |
 |---|---|---|
 | `scm2cpp-file.scm` | コマンドライン。旗(`-t`, `-M`, `-I`, `-P`, `--derive`, `--blas`, `--cublas`, `--binding`, `--llm-hints`, `-S`, `-N`, `--inference`)を解釈して環境変数(`SCM2CPP_*`)に変え、`scm2cpp-match-list` を 1 回呼び、`<base>.hpp` / `<base>.cpp` を書き、`-M` なら `<base>_capi.cpp` と `<base>.py` も書く。`-I` の名前は空白区切りでもコンマ区切りでもよい。ここでは書き換えをしない: 最適化はすべて `scm2cpp-match-list` の中で走り、環境変数で選ばれる。 | `scm2cpp-match.scm`, `scm-include.rkt` |
-| `scm2cpp-match.scm` | パイプラインと出力器、1 つの大きなスコープ。`scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> マクロ展開 -> `rewrite-named-let`(pre-pass)-> `assign-convert`(捕まえて代入する変数を箱に)-> lower-range-folds-maybe -> save-scm-maybe -> `emit-settled`(`scm2cpp-match-values`(推論、次にトップレベル形式ごとの C++ 化: `cdeffun`, `clambda`, `cstat`, `cexp`)を、行を共有する配列を受ける仮引数が決まるまで繰り返す)。const 性のもとになる変更要約は `write-analysis.scm`、行の共有のうち型の要らない問いは `shared-rows.scm`、積分画像化(`-I`)は `integral-image.scm`、どのループを並列にしてよいかは `loop-dependence.scm` にある。並列バックエンド(`-P`、`--cuda`)、最小ランタイムの判定、`module+ test`(suite の `match-unit`)もここ。 | `alist-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `write-analysis`, `loop-dependence`, `shared-rows`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt`, `integral-image`, `sexp-walk` |
+| `scm2cpp-match.scm` | パイプラインと出力器、1 つの大きなスコープ。`scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> マクロ展開 -> `rewrite-named-let`(pre-pass)-> `long-lived-closures`、`long-lived-vectors`(`closure-boxes.scm`)-> `assign-convert`(捕まえて代入する変数を箱に)-> lower-range-folds-maybe -> save-scm-maybe -> `emit-settled`(`scm2cpp-match-values`(推論、次にトップレベル形式ごとの C++ 化: `cdeffun`, `clambda`, `cstat`, `cexp`)を、行を共有する配列を受ける仮引数が決まるまで繰り返す)。const 性のもとになる変更要約は `write-analysis.scm`、行の共有のうち型の要らない問いは `shared-rows.scm`、積分画像化(`-I`)は `integral-image.scm`、どのループを並列にしてよいかは `loop-dependence.scm` にある。並列バックエンド(`-P`、`--cuda`)、最小ランタイムの判定、`module+ test`(suite の `match-unit`)もここ。 | `alist-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `closure-boxes`, `write-analysis`, `loop-dependence`, `shared-rows`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt`, `integral-image`, `sexp-walk` |
 | `scm-include.rkt` | `read-source-forms` / `read-source-string`: ソースプログラムの唯一の読み手。トップレベルの `(include "file.scm")` を、書かれたファイルからの相対で、プログラムごとに 1 度だけ差し込む。プログラムの全消費者(翻訳器、oracle、relational の門、提案器、テスト)がここを通る。 | -- |
 | `scheme-macro-parser.rkt` | プログラム自身の `define-macro`(と組み込みの `array-macros.scm` 層)を、小さな Racket プログラムを(その実行だけの一時ファイルに)書いて走らせることで展開する。展開はテキストなので oracle と翻訳器が同じ形式を見る。展開器が受け付けない形(腕が 1 本の `if`)はエラー(`scm2cpp: macro expansion failed`)で、その形の手前で切れたプログラムにはしない。 | -- |
 | `array-macros.scm` | 配列と畳み込みの層: 4 つの `define-macro`(`range-for`, `range-fold`, `range-sum`, `with-arrays`)。最後のものが本体内の代数の全形式を展開する: `array-ref`/`array-set!`/`array-inc!`/`array-dec!`/`array-mul!`/`array-div!`(セル単位と要素ごと; `*=` と `/=` はスカラでも)、`array-sum`/`array-reduce`/`array-dot`、`box` と `sub`(prefix 和と超直方体和)、`row`, `slice`, `scale`, `row-inc!`/`row-dec!`, `array-gather!`/`array-permute!`、そして配列全体の積 `matmul`/`transpose`(Gram は上三角 + 鏡映に展開)。全展開と oracle に種として入る。先頭コメントが仕様。 | --(データ; マクロパーサが展開) |
@@ -75,7 +76,7 @@ scm2cpp-file.scm                          コマンドライン
 | `type-rel-util.scm` | 数値型順序上の relational 補助(`number-typeo`)。 | `type-symbols`, `rel-util` |
 | `type-symbols.scm` | 型の語彙: 型記号、数値順序、C 型名(`ctype-alist`)。 | -- |
 | `depend-analysis.scm` | 各トップレベル定義が使う大域変数と関数; 推論の順序付けと、型が開いたままの関数の発見。 | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `rel-util`, `type-infer-util` |
-| `alpha-conv.scm` | プログラムの α 変換、トップレベルの文を `main` に集める処理(`extract-main`)、基本演算子の署名(`op-num-num->num` など)。 | `list-util`, `cl-util` |
+| `alpha-conv.scm` | プログラムの α 変換、トップレベルの文を `main` に集める処理(`extract-main`)、基本演算子の署名(`op-num-num->num` など)、翻訳器が意味を与える名前の一覧(`translated-primitives`。ほかの組み込みも合わせた `scheme-primitive?` は、ラムダの自由変数にしない名前)。 | `list-util`, `cl-util` |
 | `custom-binding.scm` | C++ テンプレートのユーザ binding(`--binding`、および `--blas`/`--cublas` の `bindings/`): 推論用の型構成子、出力器用の演算表、演算ごとの Scheme モデル、テストプログラム。宣言はデータ。 | `type-symbols` |
 
 ### 導出(`--derive`)と積(`--blas` / `--cublas`)
@@ -95,11 +96,12 @@ scm2cpp-file.scm                          コマンドライン
 | `rewrite-cost.scm` | 規則の門が比較する多項式コストモデル(`--cost speed` / `memory`)。自分の添字に比例するループ本体はその添字で和を取る(`sum-over`)。 | `sexp-walk` |
 | `rewrite-blas.scm` | `lower-blas-forms`: 各 `contract` 形(`matmul` もそれに脱糖)を、和を取る添字の位置から転置フラグを読んで `blas-gemm!` / `blas-gemv!` / `blas-syrk!` / `blas-gemm-batched!`(両オペランド先頭の共通添字)1 呼び出しに; cublas では行列オペランドを scope ごとまたは呼び出しごとにアップロード。`lower-library-calls`: 読み込んだ束縛に演算がある Scheme 関数の呼び出しをその演算に(`sym-eigen` を `lapack-syevd!`、LAPACK の dsyevd に)。定義は oracle と束縛のない翻訳のために残る。 | |
 | `rewrite-rangefold.scm` | `lower-range-folds`: 展開後のプログラムで、範囲畳み込みのどの書き方(手書きのループ、行を let で取るか直接読むか、ループの順、for/sum や do の入れ子で書いた和の和、マクロの展開形)もまず 1 つの和の形 `(%range-fold ADD Z V axes ORIG)` にまとめ、書き換えなかったものは `ORIG` に戻す。そのうえで(既定で有効、`--plain` で無効、`-I 名前` で絞る)、範囲畳み込み — ベクタ(任意の深さのベクタのベクタ)を軸ごとの半開区間で + または成分ごとの加算(逆元は `名前-inverse` として書き出す)で畳み込む形(添字はカウンタに定数を足すか定数から引く形)、`for*/sum` や `for/sum+` の展開形 — が、その場でもカーネル関数の本体としても、周りのループが書かない配列についてあれば、そのループの手前で作る原点からの畳み込みの表を包除原理で読む形にする。表の外の箱は書かれたとおりのループで計算する。畳み込みと表のあいだのループが回数を数えられる場合だけで、表はループの手前で 5 回以上(箱の大きさが一定なら配列を覆う回数以上)と分かったときだけ作り、そうでなければ大きさ 0 にする。+ の整数の表は int64。 | , `sexp-walk` |
-| `rewrite-cxx.scm` | `same-in-cxx`: 展開後のプログラムに最初にかける書き換え。C++ では意味が変わる形を、どちらでも同じ意味の Scheme に直す(正確な分数 `fractions-to-doubles`、大域ベクタの別名 `one-name-per-global`、トップレベルの文より後の定義と、プログラム自身が呼ぶ `main` `top-level-in-order`、32 ビットを超える定数計算、別の長さを代入される定数長のベクタ `dynamic-when-resized`、数で作って後から行を入れるベクタ `rows-from-the-start`、引数や大域ベクタをそのまま返す関数 `returned-parameters`、書き換えられずに書き込まれる場合と、`set!` で別の名前に代入したベクタに書き込む場合は翻訳を止める `check-written-results`、ベクタの仮引数への代入も止める `check-assigned-parameters`、値として使う `(or A B)`、引数の評価順、C++ で同じ綴りになる名前、ラムダの中で大域変数と同じ綴りの局所変数、使う関数より後ろの大域変数)。`note-big-elements`(64 ビット要素)もここ。`module+ test` があり、スイートの `match-unit` で走る。 | `scope`, `schlep-name`, `custom-binding` |
+| `rewrite-cxx.scm` | `same-in-cxx`: 展開後のプログラムに最初にかける書き換え。C++ では意味が変わる形を、どちらでも同じ意味の Scheme に直す(組み込みと同じ名前の自前の関数 `own-functions-apart`、正確な分数 `fractions-to-doubles`、大域ベクタの別名 `one-name-per-global`、トップレベルの文より後の定義と、プログラム自身が呼ぶ `main` `top-level-in-order`、32 ビットを超える定数計算、別の長さを代入される定数長のベクタ `dynamic-when-resized`、数で作って後から行を入れるベクタ `rows-from-the-start`、引数や大域ベクタをそのまま返す関数 `returned-parameters`、書き換えられずに書き込まれる場合と、`set!` で別の名前に代入したベクタに書き込む場合は翻訳を止める `check-written-results`、ベクタの仮引数への代入も止める `check-assigned-parameters`、`define` や式の途中でベクタに付けた 2 つ目の名前を `let` に直す `names-by-let`、名前がまだ前のものを指しているあいだに、呼び出した関数がベクタ・行・リストを差し替える場合に写しを渡す(渡せなければ警告する) `keep-replaced-vectors`、値として使う `(or A B)`、引数の評価順、C++ で同じ綴りになる名前、ラムダの中で大域変数と同じ綴りの局所変数、使う関数より後ろの大域変数)。`note-big-elements`(64 ビット要素)もここ。`module+ test` があり、スイートの `match-unit` で走る。 | `scope`, `schlep-name`, `custom-binding`, `alpha-conv` |
 | `rewrite-forms.scm` | `same-in-cxx` のあと、推論の前にかける書き換え: `operator-values`(値として渡す `+` や `max`)、`take-int64-elements` / `note-big-elements!`(要素が 64 ビットの名前)、`lift-letrecs`、`one-function-per-vector-shape`(要素の型が違うベクタで呼ばれる関数を型ごとに複製する。形は `type-infer-hm.scm` の `derive-call-shapes` が返す)、`rewrite-named-let`(末尾再帰の名前付き let を `do` に、`case` と準引用を `cond` と `list` に)、`index-repointed-rows`(同じ配列の行から行へ付け替える名前、捕まえられる行の名前を添字に)、`assign-convert`(捕まえて代入する変数を箱に)。出力器と共有する形の読み手(`sexp-free-var`, `bound-names`, `assigned-names`)もここ。 | `alpha-conv`, `rewrite-cxx`, `write-analysis`, `type-infer-hm`, `scope`, `schlep-name` |
+| `closure-boxes.scm` | 作られたスコープが終わったあとも残るクロージャ。返されるもの、外の変数・ベクタ・表に入るもの、そういうクロージャが持つもの、promise。`long-lived` が、残るクロージャとそれが読むものを、プログラムの関数全体についての不動点で求める。推論の前の処理が 2 つ: `long-lived-closures`(ベクタを、あとで読むクロージャを作る関数に渡す呼び出しは、関数の本体で置き換える。残る局所関数は lambda にする)と `long-lived-vectors`(ベクタ・リスト・ハッシュ表を、名前のとなりの `scm2cpp::box` に入れ、クロージャの複製はどれも箱を持つ。箱 1 つでは済まないときは警告)。 | `rewrite-cxx`, `rewrite-forms`, `alpha-conv`, `scope` |
 | `shape-templates.scm` | `merge-shape-copies`: 出来上がったヘッダと本体の文面で、`one-function-per-vector-shape` が作った複製を、ベクタの実引数についてのテンプレート 1 つにまとめる(`template<typename V1, typename T1 = scm2cpp::wider_t<std::int64_t,scm2cpp::elem_t<V1>>>`)。条件は、複製どうしの違いが型だけで、その型がどれもベクタから決まること(`scm2cpp.hpp` の `elem_t`、`wider_t`、`held_t`)。まとめた関数の呼び出しは `::name` と書き、実引数依存の名前探索で `std::` の関数が選ばれないようにする。数として書かれた長さは `scm2cpp::len_of<V1>()` にする。合わない組は複製のまま。`-M` では C の入口が複製ごとに残り、テンプレートを呼ぶ(`scm2cpp-file.scm`、`shape-merged-copies`)。`--cuda` ではカーネルを起動する関数が複製のまま残る。`-P gpu`・`acc`・`thrust` ではまとめない | -- |
 | `scope.scm` | `resolve-scopes` はプログラムの局所の束縛ごとに専用のシンボル(綴りは元のまま)を割り当てる。`unresolve-scopes` までのあいだ、名前で引く表は変数ごとの表になる。束縛の記録は `scope-binding`(種類、属する関数、仮引数の位置)。`unresolve-scopes` は元の名前に戻し、どの名前も同じ束縛を指したままかを確かめ、邪魔になった束縛は綴りを変える。`module+ test` あり。 | -- |
-| `write-analysis.scm` | プログラムが何を書き換えるかを、C++ を出す前に文面から求める: 変更要約(`mutation-summary`: 関数ごとの、書き込むかもしれない仮引数。呼び出しをたどる不動点。`stmt-writes?`, `expr-mutated-params`)、`let` で束縛した名前が配列の行そのものである対応(`row-alias-root`, `row-alias?`)、並列ループの依存判定がループの外から必要とする事実(`same-vector`, `fn-globals-read`, `fn-globals-written`)、仮引数の生存(書き込みが呼び出し側から見えるか: `function-output-params`, `function-scratch-params`)。`compute-param-liveness!` が 1 つのプログラムについて全部の表を作る。表は書かれたとおりの名前で引き、出力器は名前の付け替えの逆を `set-alias-name-fn!` に渡す。`module+ test` あり(suite の `match-unit` で走る)。 | `rewrite-cxx`, `custom-binding` |
+| `write-analysis.scm` | プログラムが何を書き換えるかを、C++ を出す前に文面から求める: 変更要約(`mutation-summary`: 関数ごとの、書き込むかもしれない仮引数。呼び出しをたどる不動点。`stmt-writes?`, `expr-mutated-params`)、`let` で束縛した名前が配列の行そのものである対応(`row-alias-root`, `row-alias?`)、ベクタの 2 つ目の名前(`let`、条件、ループの変数: `second-names`, `alias-roots`)、並列ループの依存判定がループの外から必要とする事実(`same-vector`, `fn-globals-read`, `fn-globals-written`)、仮引数の生存(書き込みが呼び出し側から見えるか: `function-output-params`, `function-scratch-params`)。`compute-param-liveness!` が 1 つのプログラムについて全部の表を作る。表は書かれたとおりの名前で引き、2 つ目の名前の表は関数でも引く(関数の外にあるものは `main` のもの)。出力器は名前の付け替えの逆を `set-alias-name-fn!` に渡す。`module+ test` あり(suite の `match-unit` で走る)。 | `rewrite-cxx`, `custom-binding` |
 | `loop-dependence.scm` | `-P omp`・`gpu`・`acc` と `--cuda` が使う依存判定。`loop-independent?` は `do` ループの各反復を任意の順で実行できるか(ループが自分の終わりを動かさず、書く要素がその反復だけのものと証明でき、書いたものを別の場所で読まず、出力も、ループに見えない書き込みをしうる呼び出しもない)を答え、必要な縮約 `(X . +)`・`(X . *)` を返す。分からないものは依存と数える。型は要らず、ループの文面と `write-analysis.scm` の表だけを見る。`loop-trip-count` と `inner-work` はループの大きさを各方式に渡す。`module+ test` あり(suite の `match-unit` で走る)。 | `rewrite-cxx`, `custom-binding`, `write-analysis` |
 | `shared-rows.scm` | 1 本の行が 2 か所にある形のうち、プログラムの文面だけで答えられる問い: 名前の付いたベクタを配列の枠に入れてからまた使う(`row-stores`, `used-after-store?`)、行を別の枠に移す(`moves-row?`, `moved-by-call?`)、配列が関数の中に閉じている(`rows-local?`)、関数が作った配列を返す(`tail-bound-var`, `return-held-ok?`)。書き直し(`emit-settled`)のあいだ保つ表もここ: 配列を呼ぶ側が持つ形のまま受ける仮引数(`shared-param-ok?`)と、配列を返す関数(`shared-return-types`)。型が要る判断と宣言の出力は出力器(`shared-kind`, `clet-binding`)。`module+ test` あり(suite の `match-unit` で走る)。 | `write-analysis` |
 | `integral-image.scm` | 積分画像への書き換え(`-I`)。原点からの箱の畳み込みで配列を埋める入れ子ループを、表の構築 1 回と要素ごとの 1 回の参照にする(`integ-boxsum-nest`)。同じ列の中で同じ配列を読む入れ子は表を共有する(`with-integ-share-plan`)。変数と式の C++ への書き方は出力器から受け取る。 | `write-analysis` |
@@ -124,7 +126,7 @@ scm2cpp-file.scm                          コマンドライン
 
 | ファイル | 役割 |
 |---|---|
-| `scm2cpp.hpp` | 唯一のランタイムヘッダ: ストリーム(`stream_cell<T>`)、メモ化 promise(`promise<F,T>`, `make_promise`, 参照渡しの `force`)、`integral_image<T,N>`、`make_array`、`span`。`SCM2CPP_MINIMAL`(数値カーネル)では std だけになり nvcc が通す。 |
+| `scm2cpp.hpp` | 唯一のランタイムヘッダ: ストリーム(`stream_cell<T>`)、メモ化 promise(`promise<F,T>`, `make_promise`, `force`。promise の複製は状態を共有する)、`integral_image<T,N>`、`make_array`、ビューの `span` / `cspan`(ほかが持つベクタ)と `ref`(別の配列を指し直せる名前)。`SCM2CPP_MINIMAL`(数値カーネル)では std だけになり nvcc が通す。 |
 | `scm2cpp-blas.hpp` | binding の 4 演算の cblas 版: `blas_gemm`(フラグ・alpha・beta 付き dgemm)、`blas_gemv`、`blas_syrk`(dsyrk + 鏡映)、`blas_gemm_batched`(連続スラブ上の dgemm のループ)。 |
 | `scm2cpp-cublas.hpp` | 同じ演算の cuBLAS 版、1 度アップロードした `device_matrix` 上で。 |
 | `scm2cpp-cuda.hpp` | `--cuda` の実行時部分: デバイス上の写しの登録簿(`dev`、`need_host`、`wrote_dev`、`wrote_host`、`fresh`、`end_call`。式の途中のデバイス呼び出しには `then` と `argument`)、縮約用の領域、`min_trip`、デバイス上の配列に対する積、`SCM2CPP_CUDA_DEBUG`。 |
@@ -133,8 +135,8 @@ scm2cpp-file.scm                          コマンドライン
 
 ## 3. テスト
 
-`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=375 FAIL=0`;
-CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` と `--part 2` はその半分ずつ、
+`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=407 FAIL=0`;
+CUDA デバイスも `cblas.h` も numpy もない CI では 342。`--part 1` と `--part 2` はその半分ずつ、
 `--only REGEX` は名前が合う検査だけ)。検査 1 つが `job` 1 つで、作業ディレクトリに自分の
 ファイルだけを書き、`-j N` 件ずつ並んで走る。他の検査の出力を読む `late` は最後に走る。
 スクリプトに並ぶ順に:
@@ -147,7 +149,9 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
    require、上のグラフ参照)、`test-files-doc.rkt`(この目録と木の
    突き合わせ); `match-unit`(`raco test
    scm2cpp-match.scm`); `doc-unit`(`raco scribble
-   scribblings/scm2cpp.scrbl`、その `eval:check` 例が走る)。
+   scribblings/scm2cpp.scrbl`、その `eval:check` 例が走る);
+   `random-loops` と `random-programs` は下の 2 つの道具を種いくつかで走らせる
+   (後者はコンパイルもする)。
 2. プログラム(`programs`): `CASES=` のものと `probe/patterns-*.scm` の小さなもの。
    それぞれ翻訳、コンパイル、実行し、出力を `test-oracle.rkt` が同じプログラムの
    Racket 実行と diff(数値は許容差付き)。続けて同じプログラムを
@@ -174,6 +178,9 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 | `tools/publish-master.sh` | `ja` ブランチから `master` を作る。`ja` の木から `;;[ja]` の注釈行をすべて消し(Markdown と `vendor/` には触れない)、その木で suite を走らせ、通れば `Ja-Commit:` を付けて 1 コミットにする。push はしない。 | |
 | `tools/hooks/pre-commit` | ステージした内容を一時ディレクトリに取り出して `./run-tests.sh --quick` を走らせ、失敗したらコミットを止める。翻訳器・試験プログラム・試験スクリプトを含まないコミットは素通し。`git config core.hooksPath tools/hooks` で有効にする。 | |
 | `tools/run-notebook.py` | ノートブックを新しいカーネル(nbclient)で先頭から最後まで実行し、例外を出したセルで失敗する。`wheels.yml` の notebook ジョブが、GPU の無いランナーで Linux の wheel に対して `notebooks/compare-sklearn.ipynb` をこれで実行する。 |
+| `tools/random-programs.rkt` | サブセットの小さなプログラムを乱数で作る。式だけの `expressions`、関数どうしが配列を共有する `arrays`、トップレベルに文と定義が並ぶ `toplevel`。翻訳、コンパイル、実行し、`test-oracle.rkt` で Racket と比べる。`--mode omp` はどのループも並列にし、`--mode cuda` はデバイスで動かす。同じ種からはいつも同じプログラムができる。翻訳器を変えたあとに各種類を 100 本以上。 | `tools/random-choice.rkt` |
+| `tools/random-loops.rkt` | 乱数で作ったループで `loop-independent?` を試す。並列にしてよいと言われたループを Racket で 4 通りの順に実行し、配列と和が同じかを見る。コンパイラは要らず、1 秒に千本ほど。 | `loop-dependence.scm`, `write-analysis.scm`, `tools/random-choice.rkt` |
+| `tools/random-choice.rkt` | 上の 2 つが共有する、重み付きの選択とコマンド行の種の読み方。 | -- |
 | `run-tests-omp.sh` | 同じプログラムを `-P omp` で翻訳し `-fopenmp` でコンパイル、各数回実行; 全実行が oracle と一致すること。OpenMP コンパイラが要り時間が倍になるので別立て。 | |
 | `test-oracle.rkt` | `run PROG.scm` は pre-pass が読むとおりにプログラムを評価(`racket/base` 名前空間、組み込みマクロを種として); `diff A B` は数値許容差付きで出力比較。 | `scm-include.rkt` |
 | `test-liveness.rkt` | 引数生存解析。 | `write-analysis.scm` |
@@ -190,7 +197,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 | `test-rel-infer.rkt` | relational 推論器の前向きと後ろ向き。 | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | 各 binding-test プログラムを、Scheme モデルの下と実ヘッダに対し翻訳して、2 回走らせ比較。 | `custom-binding.scm` |
 | `verify-tr.rkt` | 推論した型を Typed Racket の注釈に変えてそこで型検査: HM pass の独立な証人。 | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=310)。 | |
+| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=342)。 | |
 | `notebooks/compare-sklearn.ipynb` | README の「Open in Colab」バッジの先の Colab ノートブック。パッケージを入れ(CPU ランタイムなら wheel、GPU ランタイムなら CUDA 版つきの sdist)、scikit-learn と時間を比べる: ゼロから解く lasso の格子、LassoCV、L-BFGS ロジスティック回帰、RFE(Ridge)、LassoLarsIC、GridSearchCV と Pipeline の中に置いた推定器、デバイスがあれば DerivedLasso。どれも答えの一致も確かめる。 | |
 | `.github/workflows/wheels.yml` | wheel を手動で作る(`gh workflow run wheels.yml`): cibuildwheel で manylinux x86_64、macOS arm64、Windows AMD64 の `py3-none` wheel を 1 つずつ、OpenBLAS 同梱、CUDA なし。検査は `check-wheel.py`。wheel は実行の成果物として残る。 | |
 | `makefile` | 第 2 節の手書き C++ 例をビルド。 | |
@@ -203,7 +210,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 | `test-scm2cpp/fact.scm` | 階乗。 |
 | `long2/defdef{,2,3}.scm` | 入れ子の define; 2 と 3 がケース。 |
 | `bench/*.scm` | README の計時プログラムを兼ねるケース: `psumnaive`/`psumfast`、`integnaive`/`integfast`/`integdata`/`integrect`/`integ3d`/`prefixsum1d`(箱和、rank 1-3 の `-I` の形)、`sqrttest`(Newton)、`nlet`(named let)、`fft`/`fftrun`、`listtest`、`constest`、`collide`(ケース外)。 |
-| `probe/` | subset の機能 1 つに 1 ケース(各ファイルの先頭コメント参照): `letrec`, `higher-order`, `thunk-arg`, `global-set`, `unary-ops`, `vector-literal`, `promise-vector`, `promise-table`, `hash-memo` + `define-memo`(include される)、`fib`, `alias-binding`, `capture-const`, `inner-define`(ケース外)、`array-fold`(マクロ層)、`matmul`(全積形)、`auto-lasso`, `derive-lasso`/`derive-lasso-wide`(p > n: 導出の guard の else 側)/`derive-lasso-inc`(作業ベクトルを増やす側)/`derive-lasso-col`(設計行列を n 行 p 列で持つ: 列 view)/`derive-lasso-design`(`lasso-design.scm`: ノルムと残差を中で作る)/`derive-enet`/`derive-mt`/`derive-mt-col`(全行列を n 行で持つ: 残差を列ごとに更新)/`derive-mt3`(3 階の残差を fiber ごとに)/`derive-mt-mixed`(X は行、残差は列: 両オペランド転置の縮約)/`derive-svm`、`derive-svm-wide`(線形 SVM、n > p と n < p: カーネル形の側)/`svm-dual`(手書きのカーネル形、plain)/`svm-liblinear`(liblinear のソルバ全体、plain と `--derive`、導出は発火しないこと)/`svm-smo`(libsvm の SMO ソルバ全体、plain)/`logistic-l1`(liblinear の L1 ロジスティック回帰全体、plain)/`svr-liblinear`、`svr-smo`(epsilon-SVR、liblinear と libsvm のもの、plain)/`derive-nmf-half`(NMF の半ステップ: メモ、Gram、残差の分配)/`dbscan`(区画ごとの積による DBSCAN、plain)/`graphical-lasso`、`kmeans`(plain と `--blas`)/`ransac`(plain)/`sgd`、`lars`(plain)/`omp`(plain、`--blas`、`-P omp`。関数 `omp` は `omp_scm` で出る)/`lbfgs`(ロジスティックと Huber の目的関数での L-BFGS-B、plain と `--blas`)/`gmm`、`fastica`、`pca`、`ard`(plain と `--blas`)/`svm-l1`(liblinear の solve_l1r_l2_svc、plain)/`theilsen`(与えた部分集合での Theil-Sen、plain)/`select`(F 統計量、RFE、Gram の積; plain と `--blas`)/`cuda-loops`(`--cuda` が出すカーネル、積なし; plain と `--cuda`)/`cxx-keywords`(C++ の予約語と同じ名前に `_scm`)/`strings-chars`(文字・文字列・変換)/`case-quasi`(前処理で展開する `case` と準クォート、シンボル)/`traversals`(`vector-map`、`vector-for-each`、リストの `map` / `for-each`、`dynamic-wind`、`error`)/`own-builtins`(プログラム自身の `map` / `error` がランタイムのものより優先)/`closure-state`(lambda が捕まえ `set!` で変える変数を共有の箱に)(`examples/kernel-only/` のカーネルを include)。 |
+| `probe/` | subset の機能 1 つに 1 ケース(各ファイルの先頭コメント参照): `letrec`, `higher-order`, `thunk-arg`, `global-set`, `unary-ops`, `vector-literal`, `promise-vector`, `promise-table`, `hash-memo` + `define-memo`(include される)、`fib`, `alias-binding`, `capture-const`, `inner-define`(ケース外)、`array-fold`(マクロ層)、`matmul`(全積形)、`auto-lasso`, `derive-lasso`/`derive-lasso-wide`(p > n: 導出の guard の else 側)/`derive-lasso-inc`(作業ベクトルを増やす側)/`derive-lasso-col`(設計行列を n 行 p 列で持つ: 列 view)/`derive-lasso-design`(`lasso-design.scm`: ノルムと残差を中で作る)/`derive-enet`/`derive-mt`/`derive-mt-col`(全行列を n 行で持つ: 残差を列ごとに更新)/`derive-mt3`(3 階の残差を fiber ごとに)/`derive-mt-mixed`(X は行、残差は列: 両オペランド転置の縮約)/`derive-svm`、`derive-svm-wide`(線形 SVM、n > p と n < p: カーネル形の側)/`svm-dual`(手書きのカーネル形、plain)/`svm-liblinear`(liblinear のソルバ全体、plain と `--derive`、導出は発火しないこと)/`svm-smo`(libsvm の SMO ソルバ全体、plain)/`logistic-l1`(liblinear の L1 ロジスティック回帰全体、plain)/`svr-liblinear`、`svr-smo`(epsilon-SVR、liblinear と libsvm のもの、plain)/`derive-nmf-half`(NMF の半ステップ: メモ、Gram、残差の分配)/`dbscan`(区画ごとの積による DBSCAN、plain)/`graphical-lasso`、`kmeans`(plain と `--blas`)/`ransac`(plain)/`sgd`、`lars`(plain)/`omp`(plain、`--blas`、`-P omp`。関数 `omp` は `omp_scm` で出る)/`lbfgs`(ロジスティックと Huber の目的関数での L-BFGS-B、plain と `--blas`)/`gmm`、`fastica`、`pca`、`ard`(plain と `--blas`)/`svm-l1`(liblinear の solve_l1r_l2_svc、plain)/`theilsen`(与えた部分集合での Theil-Sen、plain)/`select`(F 統計量、RFE、Gram の積; plain と `--blas`)/`cuda-loops`(`--cuda` が出すカーネル、積なし; plain と `--cuda`)/`cxx-keywords`(C++ の予約語と同じ名前に `_scm`)/`strings-chars`(文字・文字列・変換)/`case-quasi`(前処理で展開する `case` と準クォート、シンボル)/`traversals`(`vector-map`、`vector-for-each`、リストの `map` / `for-each`、`dynamic-wind`、`error`)/`own-builtins`(プログラム自身の `map`、`error`、`max` などが呼ばれる: トップレベル、内側の関数、仮引数、ループ)/`closure-state`(lambda が捕まえ `set!` で変える変数を共有の箱に)/`do-multi`、`do-nest`、`let-rebind`、`forms-misc`、`forms-more`(以前に誤っていたループ、付け直し、組み込み)/`patterns-*`(1 つの形につき 1 本の小さなプログラムを約 730 本、題目ごとに集めたもの。`patterns-loops-*` は `-P omp` の依存判定、`patterns-vectors-*` はベクタの 2 つ目の名前と、その写し、`patterns-closures*` は返されたり外に置かれたりするクロージャ、`patterns-promises` は名前がいくつかある promise)(`examples/kernel-only/` のカーネルを include)。 |
 | `examples/tfs-lasso.scm` | ケース: 合成系列での temporal feature selection; `kernel-only/soft-threshold.scm` を include。 |
 
 ## 4. 例とカーネル
@@ -322,7 +329,15 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 | `python/PACKAGING.md`, `PACKAGING.ja.md` | Scheme のカーネルから `pip install` まで: `-M` 向けの書き方、写すべきパッケージ配置、suite への組み込み、公開。 |
 | `python/generate.sh` | 2 つのパッケージの `regenerate.sh` が読み込む共通部分: `unit` は `examples/kernel-only/` のカーネルをライブラリ 1 つ分のソースとローダに翻訳し(他の unit と並べて走る)、`generated` は全部が終わるのを待つ。 |
 | `scm2cpp-learn/regenerate.sh`, `scm2cpp-tfs/regenerate.sh` | パッケージの `_generated/` を作り直す: ライブラリごとに `unit` の行が 1 つあり、カーネルと旗を並べる。Racket が要るのはこの手順だけ。 |
-| `scm2cpp-learn/src/scm2cpp_learn/__init__.py` | `CovLasso`, `CovLassoCV`, `CovRidge`, `CovLogistic`, `CovGroupLasso`, `CovMultiTaskLasso`, `CovMultiTaskLassoCV`: 翻訳した `cov_descend`/`enet_descend`/`mt_descend` 上の covariance 経路推定器; `fit_path_batch`、`bootstrap`、CV 格子は `_grid_descend` 経由で GPU へ。 `DerivedLasso`: X と y を渡すと導出カーネル(`lasso-kernel.scm --derive` の cuBLAS / CBLAS / ループ版)が残りを全部やる。`CovBayesianRidge`: `BayesianRidge` の反復を X'X の固有基底で(numpy)。`LinearSVM`、`KernelSVM`、`LinearSVR`、`KernelSVR`、`L1LogisticRegression`: `classifiers.*` の翻訳した liblinear / libsvm ソルバ。`CDNMF`: 導出した `nmf-cd.scm`(`nmf_cublas/`、`nmf_blas/`、`nmf_loops/`)。`CDGraphicalLasso`、`GramOMP`(`gramops_*/`)、`LinearRANSAC`、`SGDLinearClassifier`、`SGDLinearRegressor`、`GramLars`、`GramLassoLars`(`classifiers.*` の中)。 |
+| `scm2cpp-learn/src/scm2cpp_learn/__init__.py` | 公開名(`__all__`)と版。名前はどれも下の各モジュールから取り込むだけで、ここでは何も定義しない。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_backends.py` | 翻訳したライブラリをローダ経由で読み、fit がどれを使うかを決める: デバイスが答えるか(`cuda_available`)、導出した lasso と NMF の版(`derived_backend`、`nmf_backend`)、大きな問題での `--cuda` 版と `--cublas` 版(`_gpu_or_cpu`、`_accel`)、`batch_capi.cu` のバッチ(`_grid_descend`)。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_numerics.py` | Gram 経路の推定器が共有する計算: 密または CSR の設計行列の X'X と X'y(中心化した写しを作らずに中心化する)、ridge の連立方程式。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_common.py` | 2 クラスのラベル、ソルバの乱数の種、scikit-learn と同じ fold、反復上限で止まったときの警告。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_lasso.py`, `_group_lasso.py` | `CovLasso`、`CovLassoCV`、`GramLasso`、`GramElasticNet`: 翻訳した `cov_descend` / `enet_descend` の上の covariance 経路。`fit_path_batch`、`bootstrap`、CV 格子は `_grid_descend` 経由で GPU へ。`DerivedLasso`、`DesignLasso`: X と y を渡すと導出カーネル(`lasso-design.scm --derive` の cuBLAS / CBLAS / ループ版)が残りをすべて行う。group lasso と、`mt_descend` の上の multi-task lasso・elastic net。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_ridge.py`, `_linear.py`, `_lars.py` | ridge(パス、1 つの罰則、leave-one-out、ベイズ、ARD)。最小二乗、分位点損失、RANSAC、Theil-Sen。直交マッチング追跡、LARS とそれによる lasso、それらの交差検証と情報量規準による選択。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_logistic.py`, `_glm.py`, `_svm.py`, `_sgd.py` | L-BFGS、liblinear の手順、優関数によるロジスティック回帰。Poisson、Gamma、Tweedie、Huber の損失。liblinear の線形 SVM と、カーネル行列全体の上の libsvm。確率的勾配降下。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_decomposition.py`, `_pls.py`, `_lda.py`, `_mixture.py`, `_graphical_lasso.py` | NMF(導出した `nmf-cd.scm`)、PCA、カーネル PCA、打ち切り SVD、因子分析、ICA。PLS と CCA。線形判別分析。混合ガウス。グラフィカル lasso。 |
+| `scm2cpp-learn/src/scm2cpp_learn/_selection.py`, `_timeseries.py` | F 値、それによる選択と再帰的な消去。ラグの設計(`lag_moments`、`LagRidge`)と変化点(`Pelt`、`Binseg`)。 |
 | `scm2cpp-learn/src/scm2cpp_learn/batch_capi.cu` | CUDA カーネル: `scm2cpp_cv_descend`(問題 1 つにブロック 1 つ、fold 索引 Gram; スレッド版フォールバック)、`scm2cpp_batch_descend`(問題 1 つにスレッド 1 本、比較用に残置)。 |
 | `scm2cpp-learn/src/scm2cpp_learn/_generated/` | `lasso-cov.scm` の翻訳出力(`lasso_cov.cpp/.hpp`, `_capi.cpp`, `_loader.py`)、`lasso-kernel.scm` の `--derive --cublas` / `--derive --blas` / `--derive` の翻訳出力(`derived_cublas/`、`derived_blas/`、`derived_loops/`、それぞれの `_loader_derived_*.py`)、`svm-liblinear.scm` + `svm-smo.scm` + `logistic-l1.scm` + `svr-liblinear.scm` + `ransac.scm` + `sgd.scm` + `lars.scm` + `svm-l1.scm` + `theilsen.scm` を 1 つにした翻訳出力(`classifiers.cpp/.hpp`、`_capi.cpp`、`_loader_classifiers.py`)、`nmf-cd.scm` の `--derive --cublas` / `--derive --blas` / `--derive` の翻訳出力(`nmf_cublas/`、`nmf_blas/`、`nmf_loops/`、それぞれの `_loader_nmf_*.py`)、`graphical-lasso.scm` + `omp.scm` + `lbfgs-objectives.scm` + `gmm.scm` + `fastica.scm` + `pca.scm` + `ard.scm` + `fscore.scm` + `rfe.scm` + `gram.scm` + `ridge-gcv.scm` + `kernel-pca.scm` + `lda.scm` + `truncated-svd.scm` + `pls.scm` + `fa.scm` + `linreg.scm` + `sparse.scm` + `quantile.scm` の `--blas` / 普通の翻訳出力(`gramops_blas/`、`gramops_loops/`)、`fscore.scm` + `rfe.scm` + `pca.scm` + `gram.scm` の `--cublas` の翻訳出力(`accel_cublas/`)、`fastica.scm` + `gmm.scm` + `lbfgs-objectives.scm` の `--cuda` の翻訳出力(`gpu_cuda/`、nvcc で `libscm2cpp_gpu.so` に)、`lag-gram.scm` の `--derive` の翻訳出力(`lagops.cpp/.hpp`, `lagops_capi.cpp`, `_loader_lagops.py`)、`changepoint.scm` の `-I y,r` の翻訳出力(`changepoint.cpp/.hpp`, `changepoint_capi.cpp`, `_loader_changepoint.py`)、`scm2cpp.hpp`・`scm2cpp-blas.hpp`・`scm2cpp-cublas.hpp` の写し; pip に Racket が要らないようコミット済み。`regenerate.sh` が更新。 |
 | `scm2cpp-learn/src/scm2cpp_learn/_libfind.py` | ビルド済み共有ライブラリを探し C の入口を名前で束縛; `derived_backend()` がどちらの導出版が入ったかを返す。 |
@@ -369,6 +384,9 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 - 新しい subset 機能: `probe/` にケース、`CASES=` に 1 行(カーネルなら回を並べた `kernel` の行)、
   `scm2cpp-match.scm` に出力、`type-infer-hm.scm` に型付け(relational
   経路も追従させるなら `type-infer-rel.scm` に節)。
+- C++ では意味が変わる形: `rewrite-cxx.scm` の `same-in-cxx` に 1 パス、その
+  `module+ test` に検査、`probe/patterns-*.scm` にケース。そこでの表は綴りではなく
+  記号そのもので引く(`scope.scm`)。
 - 型なしでプログラムの文面から答えられる問い(関数がどの仮引数に書くか、
   配列が関数の中に閉じているか): `write-analysis.scm`、`loop-dependence.scm`(ループを並列に
   してよいか)、`shared-rows.scm` のどれかに置き、
@@ -381,8 +399,12 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
   モデル、`probe/matmul.scm` にケース。
 - Python 向けの新カーネル: `examples/kernel-only/` に `.scm`、
   `regenerate.sh` の `unit` の行でパッケージの `_generated/` に `-M` 出力、
-  `__init__.py` に推定器、GPU 経路があれば `check-gpu.py` に 1 行。
+  系統ごとのモジュール(`_linear.py`、`_svm.py` など)に推定器、`__init__.py` にその名前、
+  GPU 経路があれば `check-gpu.py` に 1 行。
 - provide された Racket 関数の変更: `scribblings/scm2cpp.scrbl` の
   `@defproc` 例。
 - モジュールの追加・改名、`require` の変更: ここと `FILES.md` の行
   (`test-files-doc.rkt` が落ちる)。
+- 翻訳器を変えたあとは、suite のほかに `racket tools/random-programs.rkt 1-100`、依存判定を
+  変えたあとは `racket tools/random-loops.rkt 1-9000`。見つかったものは `probe/` のケースか
+  `module+ test` の検査にする。

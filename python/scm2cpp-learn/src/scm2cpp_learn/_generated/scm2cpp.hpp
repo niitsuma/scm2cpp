@@ -326,11 +326,11 @@ inline auto dynamic_wind(B before, T thunk, A after) -> decltype(thunk())
 // same value.  make_box keeps the initial value's own type, and the
 // box it is assigned to converts it (a literal 0 into an int64 box).
 template <class T> struct box_init { T v; };
-template <class T> inline box_init<T> make_box(T v) { return {v}; }
+template <class T> inline box_init<T> make_box(T v) { return {std::move(v)}; }
 template <class T> struct box {
   std::shared_ptr<T> p;
   box() : p(std::make_shared<T>()) {}
-  template <class U> box(box_init<U> i) : p(std::make_shared<T>(i.v)) {}
+  template <class U> box(box_init<U> i) : p(std::make_shared<T>(std::move(i.v))) {}
 };
 template <class T> inline T& unbox(const box<T>& b) { return *b.p; }
 template <class T, class U> inline void set_box(const box<T>& b, U&& v)
@@ -340,6 +340,7 @@ template <class T, class U> inline void set_box(const box<T>& b, U&& v)
 
 #ifndef SCM2CPP_MINIMAL // the full-feature runtime: everything a numeric kernel never touches
 
+#include <optional>
 #include <boost/function.hpp>
 #include <boost/functional.hpp>
 
@@ -1071,34 +1072,33 @@ optional_attach(const T &x)
 
 }
 
+// A promise is one thing under all its names: its copies -- in a closure,
+// in the copy of a vector -- have one state, and the body runs once.
+// What the body holds is let go when it has run.
 template<typename F,typename ResultType>
   struct promise
   {
     typedef ResultType result_type;
-    result_type result;
-    bool is_evaled;    
-    F f;
-    promise(F & _f):f(_f),is_evaled(false){}
-    inline result_type operator()(){ 
-      if(is_evaled)
-	return result;
-      else{	
-	result=f();
-	is_evaled=true;	
-	return result;
-      }}
+    struct state { std::optional<F> f; result_type result; int running; bool done; };
+    std::shared_ptr<state> s;
+    promise(const F & f):s(std::make_shared<state>(state{f,result_type(),0,false})){}
+    result_type operator()() const {
+      if(s->done) return s->result;
+      std::shared_ptr<state> p(s);	// the body may take this name away
+      ++p->running;
+      result_type r=(*p->f)();
+      if(!p->done){ p->result=std::move(r); p->done=true; }	// else forced from inside: that value stays
+      if(--p->running==0) p->f.reset();
+      return p->result;
+    }
 };
 
 template<typename F> auto make_promise(F f) -> promise<F,decltype(f())>{return promise<F,decltype(f())>(f);}
 
 template<typename F> promise<boost::function<F>,typename boost::function<F>::result_type> make_promise(boost::function<F> &f){  return promise<boost::function<F>,typename boost::function<F>::result_type>(f);}
 
-// By reference: a promise memoises into itself, so forcing a copy computes
-// the value again and leaves the original still unevaluated. Taking it by
-// value made (force p) twice run the body twice, which is exactly what a
-// promise is for not doing. The const overload serves promises reached
-// through a const reference; those cannot memoise, but they still yield
-// the right value.
+// The const overload is for what can be called only when it is not const;
+// the copy has the promise's state.
 template<typename PromiseType>
 auto force(PromiseType & promise) -> decltype(promise())
 {
@@ -1198,6 +1198,7 @@ namespace scm2cpp {
   // n is the length when the span was made from a container (or given
   // one), 0 when only a pointer was; the --cuda back end needs it to copy
   // the elements, nothing else reads it.
+  template<typename C> struct ref;	// below
   template<typename T> struct span {
     T* p;
     std::size_t n;
@@ -1207,6 +1208,7 @@ namespace scm2cpp {
     span(bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> span(std::array<T, N>& a) : p(a.data()), n(N) {}
     template<class R> span(const shared<R>& s) : p(s.data()), n(s.size()) {}  // a shared row, the row itself
+    template<class C> span(const ref<C>& r) : p(r.data()), n(r.size()) {}
     SCM2CPP_FN T& operator[](std::size_t i) const { return p[i]; }
     T* data() const { return p; }
     std::size_t size() const { return n; }
@@ -1223,12 +1225,39 @@ namespace scm2cpp {
     cspan(const bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> cspan(const std::array<T, N>& a) : p(a.data()), n(N) {}
     template<class R> cspan(const shared<R>& s) : p(s.data()), n(s.size()) {}
+    template<class C> cspan(const ref<C>& r) : p(r.data()), n(r.size()) {}
     SCM2CPP_FN const T& operator[](std::size_t i) const { return p[i]; }
     const T* data() const { return p; }
     std::size_t size() const { return n; }
     const T* begin() const { return p; }
     const T* end() const { return p + n; }
   };
+  // What a span is to a std::vector, for an array of constant length, and
+  // for one use: a loop's variable that is one array after another,
+  // (do ((cur a nxt) (nxt b cur)) ..).  Assigning a ref names another
+  // array, where assigning a reference would copy into the first.
+  template<typename C> struct ref {
+    C* p;
+    ref(C& c) : p(&c) {}
+    template<class D> ref(const ref<D>& r) : p(r.p) {}	// one to write through, to one that only reads
+    operator C&() const { return *p; }
+    auto operator[](std::size_t i) const -> decltype((*p)[i]) { return (*p)[i]; }
+    auto data() const -> decltype(p->data()) { return p->data(); }
+    std::size_t size() const { return p->size(); }
+    auto begin() const -> decltype(p->begin()) { return p->begin(); }
+    auto end() const -> decltype(p->end()) { return p->end(); }
+  };
+  // The vector such a view shows, copied, where the program wants a value
+  // of its own: what a function returns, a slot of another vector.  And
+  // (vector-copy v) of any other: a new one, where v alone would be taken
+  // by reference.
+  template<typename C> C copied(const C& c) { return c; }
+  template<typename R> R copied(const shared<R>& r) { return *r.p; }
+  template<typename T> std::vector<T> copied(span<T> s) { return std::vector<T>(s.begin(), s.end()); }
+  template<typename T> std::vector<T> copied(cspan<T> s) { return std::vector<T>(s.begin(), s.end()); }
+  inline bool_vector copied(span<bool> s) { return bool_vector(s.begin(), s.end()); }
+  inline bool_vector copied(cspan<bool> s) { return bool_vector(s.begin(), s.end()); }
+  template<typename C> typename std::remove_const<C>::type copied(ref<C> r) { return *r.p; }
 
   // A memo for a pure call: (memo-call M E KEY ...) is
   //   memo_get(M, memo_key().add(KEY)...str(), [&]() { return E; })

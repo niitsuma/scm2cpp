@@ -6,7 +6,7 @@
 ;;;;   racket test-files-doc.rkt        exit 0 when FILES.md and FILES.ja.md agree with the tree
 ;;;;
 ;;;; A module is a .scm or .rkt file at the top of the tree or under
-;;;; bindings/ (vendor/ is upstream and not inventoried).  Its actual
+;;;; bindings/ or tools/ (vendor/ is upstream and not inventoried).  Its actual
 ;;;; dependencies are the (file "x.scm") and "x.rkt" references inside
 ;;;; its require, load and include forms.  Its documented dependencies
 ;;;; are the backticked names in the third cell of its row -- the row
@@ -29,20 +29,17 @@
     (and git
          (parameterize ([current-directory here])
            (let ([out (with-output-to-string
-                        (lambda () (system* git "ls-files" "-z" "--" "." "bindings")))])
+                        (lambda () (system* git "ls-files" "-z" "--" "." "bindings" "tools")))])
              (and (non-empty-string? out)
                   (list->set (string-split out "\0"))))))))
 (define (tracked? p) (or (not tracked) (set-member? tracked p)))
 
 (define (module-files)
   (filter tracked?
-   (append
-    (for/list ([f (directory-list here)]
+   (for*/list ([dir '("" "bindings/" "tools/")]
+               [f (directory-list (if (string=? dir "") here (in-tree dir)))]
                #:when (regexp-match? #rx"[.](scm|rkt)$" (path->string f)))
-      (path->string f))
-    (for/list ([f (directory-list (in-tree "bindings"))]
-               #:when (regexp-match? #rx"[.]scm$" (path->string f)))
-      (string-append "bindings/" (path->string f))))))
+     (string-append dir (path->string f)))))
 
 (define (basename p)
   (regexp-replace #rx"[.](scm|rkt)$" (last (string-split p "/")) ""))
@@ -97,9 +94,8 @@
   (for ([r rows])
     (define n (car r))
     (when (and (regexp-match? #rx"[.](scm|rkt)$" n)
-               (not (regexp-match? #rx"/" (regexp-replace #rx"^bindings/" n "")))
-               (not (member n modules))
-               (not (member (string-append "bindings/" n) modules)))
+               (not (regexp-match? #rx"/" (regexp-replace #rx"^(bindings|tools)/" n "")))
+               (not (ormap (lambda (dir) (member (string-append dir n) modules)) '("" "bindings/" "tools/"))))
       (fail! "~a: row for `~a`, which is not a module of the tree" doc n)))
   (for ([m modules])
     (define cell (or (hash-ref by-name m #f)

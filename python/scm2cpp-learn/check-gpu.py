@@ -17,8 +17,8 @@ import sys
 import numpy as np
 
 from scm2cpp_learn import (CovLasso, CovLassoCV, CovMultiTaskLasso,
-                           CovMultiTaskLassoCV, cuda_available,
-                           _batch_descend_multi, kernel)
+                           CovMultiTaskLassoCV, cuda_available, kernel)
+from scm2cpp_learn._backends import _batch_descend_multi
 
 LIMIT = 1e-12
 worst = 0.0
