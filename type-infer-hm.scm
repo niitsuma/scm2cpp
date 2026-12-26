@@ -169,7 +169,11 @@
 (define (resolve t)
   (let ([t (walk t)])
     (cond [(fun-type? t) (list 'lambda (map resolve (cadr t)) (resolve (caddr t)))]
-          [(vec-type? t) (list 'make-vector (cadr t) (resolve (caddr t)))]
+          [(vec-type? t)
+           (let ([r (list 'make-vector (cadr t) (resolve (caddr t)))])
+             ;; an extent open for good stays so in the copy
+             (when (hash-ref kept-open t #f) (hash-set! kept-open r #t))
+             r)]
           [(list-type? t) (cons 'list (map resolve (cdr t)))]
           [(stream-type? t) (list 'scm2cpp-stream (resolve (cadr t)))]
           [(box-type? t) (list 'scm2cpp-box (resolve (cadr t)))]
@@ -724,6 +728,15 @@
     [_ #f]))
 
 ;; The call of a function: one of the program, or whatever F turns out to be.
+;; A vector of constant length as an argument.  What the parameter comes
+;; to be, a view where another call hands it a vector of another length,
+;; is the function's business: the argument has a type of its own, with
+;; the same elements, and the caller's variable keeps its length.
+;;[ja] 定数長のベクタを実引数にするとき、仮引数の長さが「不定」に変わっても、
+;;[ja] 呼び出し側の変数の長さは変わらないようにする(要素の型は共有)。
+(define (handed t)
+  (let ([w (walk t)])
+    (if (and (vec-type? w) (exact-integer? (cadr w))) (list 'make-vector (cadr w) (caddr w)) t)))
 (define (infer-call env e)
   (match e
     ;; inside a body read for one call (infer-call-body!): the calls
@@ -732,7 +745,7 @@
      #:when (and call-shapes (pair? inline-stack) (hash-ref program-functions f #f)
                  (not (memq f inline-stack)) (< (length inline-stack) 8)
                  (= (length args) (length (car (hash-ref program-functions f)))))
-     (infer-call-body! f (infer-all env args))]
+     (infer-call-body! f (map handed (infer-all env args)))]
     [`(,f ,args ...)
      (let* ([ft (infer env f)]
             [ats (infer-all env args)]
@@ -742,7 +755,7 @@
             ;; parameter may turn out wider when a and h do
             [ats (if (tvar? (walk ft)) (map widenable ats) ats)]
             [rt (fresh-tvar!)])
-       (unify! ft (list 'lambda ats rt))
+       (unify! ft (list 'lambda (map handed ats) rt))
        (resolve rt))]
     [_ #f]))
 

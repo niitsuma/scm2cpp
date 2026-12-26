@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=377 FAIL=0 (312 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=389 FAIL=0 (324 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=377 FAIL=0 (312 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=389 FAIL=0 (324 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -428,7 +428,10 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    32 bits, a function that hands back its own argument or a top-level
    vector (a copy in C++: the call is rewritten to name the vector, and
    where that cannot be done and the result is written through, the
-   translation stops), `(or A B)` for its value, argument order, names
+   translation stops), a second name for a vector given by a `define` or
+   in the middle of an expression (`names-by-let`: a `let` around what
+   uses it, the statements of its value before that), `(or A B)` for its
+   value, argument order, names
    C++ would spell alike, a local in a lambda spelled like a top-level
    variable, a global defined after its reader.  They run
    between `resolve-scopes` and `unresolve-scopes` (`scope.scm`), where
@@ -630,6 +633,21 @@ inside `scm2cpp-match.scm`:
   rows of the same place, or captured, is first rewritten to its index
   (`index-repointed-rows` in `rewrite-forms.scm`, before
   `assign-convert`).
+- **A second name for a vector is no copy** (`name-of-vector`,
+  `loop-views`; which names may be one vector is `alias-roots`, in
+  `write-analysis.scm`): `(let ((d a)) ..)`, `(let ((d (if c a b))) ..)`,
+  a loop's variable that is `a`, then `b`.  A let's name is a reference,
+  or a view (`span`, `cspan`) where the vector came as one; a loop's
+  variable that is given vectors from outside the loop is a view
+  (`scm2cpp::ref` for an array of constant length); a vector the
+  expression makes stands beside the name (`d_made`), and `cowned` makes
+  a copy of a view where the vector itself is wanted (returned, stored,
+  `vector-copy`).  A write through a name counts as one to every vector
+  it may be; the tables are per function, so a question about one
+  function names it (`(stmt-writes? e v fn)`), and what stands outside
+  every function is `main`'s.  A name that cannot stay with its vector,
+  because one of the two is given another, is a copy, with a warning
+  where either is written.
 - **One row in two places** (`shared-kind`, `clet-binding`; the
   questions that need no types are `shared-rows.scm`'s): rows that
   Scheme shares -- `(make-vector n row)`, a named vector put into a slot

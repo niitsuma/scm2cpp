@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=377 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 312)
+$ ./run-tests.sh                         # PASS=389 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 324)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -373,13 +373,20 @@ C++ の両方で示します。どちらも書き換えが見つけるもので�
 `lasso-cov.scm` を取り込みます)。
 
 Scheme の値は定まった型の C++ オブジェクトへ対応づけられます。その帰結を
-1 つ明記しておきます。名前をベクタに束縛すると別名になります — 2 つの名前は
-1 つのベクタを指し、翻訳器はどちらを通じた書き込みも両方から見えるように
-参照を出します。この対応が破れるのは、そうした名前を `set!` で指し直すときです。
-C++ の参照は指し直せないので、翻訳器はコピーに退避し、警告します。
-`(set! v w)` の後、両言語は食い違います。Scheme は `v` を通じて `w` の
-ベクタへ書きますが、C++ はコピーへ書きます。名前を指し直すのではなく、
-要素を通じて代入するか、意図したベクタを渡してください。
+1 つ明記しておきます。ベクタに付けた 2 つ目の名前はコピーではありません。
+`(let ((d a)) ..)`、`(let ((d (if c a b))) ..)`、変数が `a` になり次に `b` に
+なるループのどれでも、一方の名前を通じた書き込みはもう一方からも見えます。
+C++ の名前は参照か、ループの次の歩で別のベクタを指せるビュー
+(`scm2cpp::span`、`cspan`、`ref`)になります。
+
+この対応が破れるのは、ベクタを共有している名前に別のベクタを与えるときです。
+`(set! v w)` の後、Scheme は `v` を通じて `w` のベクタへ書きますが、C++ では
+コピーへ書くことになります。そのあとで `v` か `w` に書き込みがあれば、翻訳器は
+2 つの名前を示して翻訳を止めます。コピーのつもりなら `(set! v (vector-copy w))`
+と書き、同じベクタを指すつもりなら `let` で束縛するか、要素を通じて代入して
+ください。いくつかの名前のうち 1 つだけがベクタを失う場合(`d` が前のベクタを
+指しているあいだに、lambda が変数へ別のベクタを代入するなど)は、`d` がコピーに
+なり、どちらかに書き込みがあれば警告が出ます。
 
 ### 配列と fold の層
 
@@ -449,7 +456,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=377 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=389 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ

@@ -1198,6 +1198,7 @@ namespace scm2cpp {
   // n is the length when the span was made from a container (or given
   // one), 0 when only a pointer was; the --cuda back end needs it to copy
   // the elements, nothing else reads it.
+  template<typename C> struct ref;	// below
   template<typename T> struct span {
     T* p;
     std::size_t n;
@@ -1207,6 +1208,7 @@ namespace scm2cpp {
     span(bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> span(std::array<T, N>& a) : p(a.data()), n(N) {}
     template<class R> span(const shared<R>& s) : p(s.data()), n(s.size()) {}  // a shared row, the row itself
+    template<class C> span(const ref<C>& r) : p(r.data()), n(r.size()) {}
     SCM2CPP_FN T& operator[](std::size_t i) const { return p[i]; }
     T* data() const { return p; }
     std::size_t size() const { return n; }
@@ -1223,12 +1225,35 @@ namespace scm2cpp {
     cspan(const bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> cspan(const std::array<T, N>& a) : p(a.data()), n(N) {}
     template<class R> cspan(const shared<R>& s) : p(s.data()), n(s.size()) {}
+    template<class C> cspan(const ref<C>& r) : p(r.data()), n(r.size()) {}
     SCM2CPP_FN const T& operator[](std::size_t i) const { return p[i]; }
     const T* data() const { return p; }
     std::size_t size() const { return n; }
     const T* begin() const { return p; }
     const T* end() const { return p + n; }
   };
+  // What a span is to a std::vector, for an array of constant length, and
+  // for one use: a loop's variable that is one array after another,
+  // (do ((cur a nxt) (nxt b cur)) ..).  Assigning a ref names another
+  // array, where assigning a reference would copy into the first.
+  template<typename C> struct ref {
+    C* p;
+    ref(C& c) : p(&c) {}
+    template<class D> ref(const ref<D>& r) : p(r.p) {}	// one to write through, to one that only reads
+    operator C&() const { return *p; }
+    auto operator[](std::size_t i) const -> decltype((*p)[i]) { return (*p)[i]; }
+    auto data() const -> decltype(p->data()) { return p->data(); }
+    std::size_t size() const { return p->size(); }
+    auto begin() const -> decltype(p->begin()) { return p->begin(); }
+    auto end() const -> decltype(p->end()) { return p->end(); }
+  };
+  // The vector such a view shows, copied, where the program wants a value
+  // of its own: what a function returns, a slot of another vector.
+  template<typename T> std::vector<T> copied(span<T> s) { return std::vector<T>(s.begin(), s.end()); }
+  template<typename T> std::vector<T> copied(cspan<T> s) { return std::vector<T>(s.begin(), s.end()); }
+  inline bool_vector copied(span<bool> s) { return bool_vector(s.begin(), s.end()); }
+  inline bool_vector copied(cspan<bool> s) { return bool_vector(s.begin(), s.end()); }
+  template<typename C> typename std::remove_const<C>::type copied(ref<C> r) { return *r.p; }
 
   // A memo for a pure call: (memo-call M E KEY ...) is
   //   memo_get(M, memo_key().add(KEY)...str(), [&]() { return E; })

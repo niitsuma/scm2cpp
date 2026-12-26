@@ -237,6 +237,26 @@
 
 (define (test d s) `(,(pick '> '<) ,(value (- d 1) s) ,(pick 1.0 4.0 10.0 30.0)))
 
+;; An array by more than a name: one of two by a test, perhaps one made
+;; there, or what a statement or a loop runs before.  The two have a
+;; length that is a constant (their names begin with g) or both have not:
+;; C++ has no one type for a choice of the others.
+;;[ja] 名前だけでは済まない配列: 条件で選ぶ、その場で作る、文やループを実行してから名前を返す。
+;;[ja] 選ぶ 2 つは、長さが定数のもの(名前が g で始まる)同士か、そうでないもの同士にする。
+(define (constant-length? a) (and (symbol? a) (char=? #\g (string-ref (symbol->string a) 0))))
+(define (like a s)                      ; another of A's kind
+  (one-of (cons a (filter (lambda (b) (eq? (constant-length? a) (constant-length? b))) (scope-arrays s)))))
+(define (name-for a [other 'v]) (name (if (constant-length? a) 'g other)))
+(define (an-array d s [a (array s)])
+  (define (made) (if (constant-length? a) `(make-vector 40 ,(constant)) (pick `(ramp n ,(constant)) `(make-vector n ,(constant)))))
+  (choose [2 a]
+          [2 `(if ,(test 1 s) ,a ,(like a s))]
+          [1 `(if ,(test 1 s) ,a ,(made))]
+          [1 `(cond (,(test 1 s) ,(made)) (,(test 1 s) ,a) (else ,(like a s)))]
+          [1 `(begin ,(statement (- d 1) s) ,a)]
+          [1 (let ([x (name 's)]) `(let ((,x ,(value 0 s))) ,(statement (- d 1) (with s #:scalar x)) ,a))]
+          [1 (let ([j (name 'j)]) `(do ((,j 0 (+ ,j 1))) ((= ,j 2) ,a) ,(statement (- d 1) (with s #:index j))))]))
+
 ;; An expression with a double value; it may write arrays on the way.
 (define (value d s)
   (define (sub) (value (- d 1) s))
@@ -252,6 +272,8 @@
        [1 `(put! ,(array s) ,(index s) ,(sub))]
        [1 `(g-put! ,(index s) ,(sub))]
        [1 `(get ,(array s) ,(index s))]
+       [1 `(,(pick 'digest 'halve-first!) ,(an-array d s) n)]
+       [1 `(vector-ref ,(an-array d s) ,(index s))]
        [1 `(if ,(test d s) ,(sub) ,(sub))]
        [1 (let ([x (name 's)]) `(let ((,x ,(sub))) ,(value (- d 1) (with s #:scalar x))))]
        [1 (let* ([x (name 's)] [s1 (with s #:scalar x)])
@@ -333,6 +355,25 @@
               ,@(two (with-new w))
               ,(count! (at w))))]
       [1 (let ([r (name 'r)]) `(let ((,r (vector-ref m ,(random 3)))) ,@(two (with-new r))))]
+      [1 `(vector-set! ,(an-array d s) ,(index s) ,(constant))]
+      [2 (let* ([a (array s)] [v (name-for a)]) `(let ((,v ,(an-array d s a))) ,@(two (with-new v))))]
+      ;; (not under the name of the top-level g2, which the value may mean)
+      [1 (let* ([a (array s)] [v (let new () (let ([v (name-for a)]) (if (eq? v 'g2) (new) v)))] [x (name 's)])
+           `(let ((,x ,(value 0 s))) (define ,v ,(an-array 1 s a)) ,@(two (with (with-new v) #:scalar x))))]
+      ;; arrays that a loop hands from one name to another
+      [1 (let* ([a (array s)] [j (name 'j)] [v (name-for a)] [w (name-for a 'w)] [s1 (with s #:array (list v w v w) #:index j)]
+                [made (if (constant-length? a) `(make-vector 40 ,(constant)) `(ramp n ,(constant)))])
+           `(do ((,j 0 (+ ,j 1)) (,v ,a ,w) (,w ,(pick (like a s) made) ,v)) ((= ,j 3)) ,@(two s1)))]
+      [1 (let* ([a (array s)] [j (name 'j)] [v (name-for a)] [w (name-for a 'w)] [next (name 'next)]
+                [s1 (with s #:array (list v w v w) #:index j)])
+           `(let ,next ((,j 0) (,v ,a) (,w ,(like a s)))
+              (if (< ,j 3)
+                  (begin ,(sub s1) (,next (+ ,j 1) ,(pick w `(if ,(test 1 s1) ,v ,w) (if (constant-length? a) v `(vector-ref m ,j))) ,v))
+                  (put! ,v ,(index s) 1.0))))]
+      [1 (let* ([a (array s)] [j (name 'j)] [v (name-for a)] [s1 (with s #:array (list v v) #:index j)])
+           `(do ((,j 0 (+ ,j 1)) (,v ,a ,(if (constant-length? a) `(make-vector 40 (vector-ref ,v ,j)) `(ramp n (* 0.5 (vector-ref ,v ,j))))))
+                ((= ,j 3) ,(count! `(vector-ref ,v 1)))
+              ,(sub s1)))]
       [1 (let ([w (name 'w)])
            `(let ((,w (make-vector n ,(constant))))
               ,(sub (with-new w))

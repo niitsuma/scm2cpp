@@ -324,7 +324,11 @@
     [(list 'letrec _ ...)
      (let ([rewritten (letrec->named-let (map rewrite-named-let expr))])
        (or (and rewritten (rewrite-named-let rewritten))
-	   (map rewrite-named-let expr)))]
+	   ;; functions called anywhere in the body: definitions at its head
+	   (match expr
+	     [`(letrec ((,(? symbol? fs) (lambda ,pss ,bodies ...)) ...) ,body ...)
+	      (rewrite-named-let `(let () ,@(map (lambda (f ps b) `(define (,f . ,ps) ,@b)) fs pss bodies) ,@body))]
+	     [_ (map rewrite-named-let expr)])))]
     ;;[ja] 値位置ループの正規化: 再帰呼び出しが else 側にある
     ;;[ja] (if TEST FINAL (NAME step...)) を枝交換で (if (not TEST) CALL FINAL)
     ;;[ja] に直す。出力器の IIFE-while 経路は then 側の再帰しか受けないため。
@@ -824,6 +828,9 @@
   (check-match (operator-values '(define (f max) (let* ((a (g max)) (min 1) (b (g min))) (do ((abs 0 (+ abs 1))) ((g abs)) (g max exp)))))
                `(define (f max) (let* ((a (g max)) (min 1) (b (g min))) (do ((abs 0 (+ abs 1))) ((g abs)) (g max (lambda (,c) (exp ,c)))))))
   (let ([p '(begin (define max 3) (define (f) (define min 1) (g max min)))]) (check-equal? (operator-values p) p))
+  ;; functions a letrec binds are definitions at the head of its body
+  (check-equal? (rewrite-named-let '(letrec ((even (lambda (n) (if (= n 0) 1 (odd (- n 1))))) (odd (lambda (n) (if (= n 0) 0 (even (- n 1)))))) (+ (even k) 1)))
+                '(let () (define (even n) (if (= n 0) 1 (odd (- n 1)))) (define (odd n) (if (= n 0) 0 (even (- n 1)))) (+ (even k) 1)))
   ;; rows that start empty have no constant length
   (check-equal? (operator-values '(define (f n) (make-vector n (make-vector 0 1.5)))) '(define (f n) (make-vector n (make-vector (+ 0 0) 1.5))))
   ;; one shape: nothing is copied

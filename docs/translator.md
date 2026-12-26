@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=377 FAIL=0 (312 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=389 FAIL=0 (324 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -408,14 +408,20 @@ side by side (`examples/kernel-only/lasso-auto.scm` takes
 `lasso-kernel.scm` and `lasso-cov.scm`).
 
 A Scheme value is mapped to a C++ object of a definite type, and one
-consequence is worth stating. Binding a name to a vector aliases it -- the
-two names denote one vector, and the translator emits a reference so that
-writes through either are seen through both. Re-pointing such a name with
-`set!` is where the mapping runs out: a C++ reference cannot be re-pointed,
-so the translator falls back to a copy and warns. After `(set! v w)` the two
-languages then disagree, Scheme writing through `v` into `w`'s vector where
-the C++ writes into a copy. Assign through the elements, or pass the vector
-you mean, rather than re-pointing the name.
+consequence is worth stating. A second name for a vector is no copy: with
+`(let ((d a)) ..)`, `(let ((d (if c a b))) ..)` or a loop whose variable is
+`a`, then `b`, a write through one name is seen through the other. The C++
+name is a reference, or a view -- `scm2cpp::span`, `cspan` or `ref`, which
+can be given another vector at the next step of a loop.
+
+The mapping runs out where a name that shares its vector is given another
+one. After `(set! v w)`, Scheme writes through `v` into `w`'s vector, where
+C++ would write into a copy: if `v` or `w` is written afterwards, the
+translation stops and names the two. Write `(set! v (vector-copy w))` if a
+copy is meant, bind the name with `let` if it is to be the same vector, or
+assign through the elements. Where only one of several names loses its
+vector -- a lambda assigns the variable while `d` still stands for the old
+vector -- `d` is a copy, and a warning says so if either is written.
 
 ### The array and fold layer
 
@@ -493,7 +499,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=377 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=389 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

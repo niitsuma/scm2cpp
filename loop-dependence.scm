@@ -247,11 +247,11 @@
     [else #f]))
 
 ;; The names of the function FN that may be the vector X, X included, as
-;; written.
+;; written.  FN is #f outside every function, in the value of a definition.
 ;;[ja] 関数 fn の中で、ベクタ x と同じものかもしれない名前(x 自身を含む)。
 (define (vector-class fn x)
-  (let ([pairs (hash-ref same-vector fn '())])
-    (let grow ([seen (alias-roots x)])
+  (let ([pairs (hash-ref same-vector (or fn 'main) '())])
+    (let grow ([seen (row-roots x fn)])
       (let ([more (filter-map (lambda (p)
                                 (cond [(and (memq (car p) seen) (not (memq (cdr p) seen))) (cdr p)]
                                       [(and (memq (cdr p) seen) (not (memq (car p) seen))) (car p)]
@@ -417,13 +417,13 @@
   ;; through it, or a write to an array whose rows the loop reads through
   ;; one, is a write this test cannot place.
   (define (rows-by-name-untouched?)
-    (let ([aliases (filter (lambda (x) (hash-ref row-alias-root x #f))
+    (let ([aliases (filter (lambda (x) (pair? (row-arrays x fn)))
                            (remove-duplicates (map alias-name (flatten-symbols e))))])
       (or (null? aliases)
-          (let ([roots (append-map alias-roots aliases)])
+          (let ([roots (append-map (lambda (x) (row-roots x fn)) aliases)])
             (every-write (lambda (w)
                            (not (or (memq (root-name (cadr w)) aliases)
-                                    (ormap (lambda (r) (memq r roots)) (alias-roots (cadr w)))))))))))
+                                    (ormap (lambda (r) (memq r roots)) (row-roots (cadr w) fn))))))))))
   ;; An array the loop writes must not be read at some other index, which
   ;; would be another iteration's element.
   (define (reads-own-element? r)
@@ -573,6 +573,27 @@
   (for ([body (list (down 'm) (by-twos 'g) (named '(* 2 j)) (named '(look j)) (named '(- n i)))])
     (check-false (beside-row body)))
   ;; the parameter of a local function, of a loop that is no tail call
+  ;; two vectors that take turns are two, but either may be the one the
+  ;; loop also has under its first name; a name of another function's is
+  ;; another variable
+  (define (turning body)
+    (verdict `(begin (define (g x y) (let ((nxt x) (cur y)) (vector-set! nxt 0 (vector-ref cur 1))))
+                     (define (f a b n) (let loop ((k 0) (cur a) (nxt b)) (if (< k 9) (begin (do ((i 0 (+ i 1))) ((= i n)) ,body) (loop (+ k 1) nxt cur)) 0)))
+                     (define (main) (let ((v (make-vector 9 1.0)) (w (make-vector 9 2.0))) (f v w 8))))
+             'f))
+  (check-equal? (turning '(vector-set! nxt i (+ (vector-ref cur i) (vector-ref cur (+ i 1))))) '())
+  (check-false (turning '(vector-set! nxt i (+ (vector-ref cur i) (vector-ref a (+ i 1))))))
+  (check-false (turning '(vector-set! nxt i (vector-ref nxt (+ i 1)))))
+  ;; a statement of the top level, and one vector in two parameters there
+  (define (at-the-top second)
+    (define prog
+      `(begin (define g (make-vector 9 1.0)) (define h (make-vector 9 1.0))
+              (define (rev! a b n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! a i (vector-ref b (- n i)))))
+              (rev! g ,second 8)
+              (let ((v g)) (do ((i 0 (+ i 1))) ((= i 8)) (vector-set! v i (vector-ref ,second (- 8 i)))))))
+    (list (verdict prog 'rev!) (loop-independent? #f '((i 0 (+ i 1))) '((= i 8)) `((vector-set! v i (vector-ref ,second (- 8 i)))))))
+  (check-equal? (at-the-top 'g) '(#f #f))
+  (check-equal? (at-the-top 'h) '(() ()))
   (check-false (beside-row '(let ((put (lambda (r) (vector-set! a (+ (* i m) r) 0.0))))
                               (do ((j 0 (+ j 1))) ((= j g)) (put j)))))
   (check-false (beside-row '(let next ((r 0))
