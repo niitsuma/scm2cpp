@@ -127,7 +127,7 @@ scm2cpp-file.scm                          コマンドライン
 | `scm2cpp.hpp` | 唯一のランタイムヘッダ: ストリーム(`stream_cell<T>`)、メモ化 promise(`promise<F,T>`, `make_promise`, 参照渡しの `force`)、`integral_image<T,N>`、`make_array`、`span`。`SCM2CPP_MINIMAL`(数値カーネル)では std だけになり nvcc が通す。 |
 | `scm2cpp-blas.hpp` | binding の 4 演算の cblas 版: `blas_gemm`(フラグ・alpha・beta 付き dgemm)、`blas_gemv`、`blas_syrk`(dsyrk + 鏡映)、`blas_gemm_batched`(連続スラブ上の dgemm のループ)。 |
 | `scm2cpp-cublas.hpp` | 同じ演算の cuBLAS 版、1 度アップロードした `device_matrix` 上で。 |
-| `scm2cpp-cuda.hpp` | `--cuda` の実行時部分: デバイス上の写しの登録簿(`dev`、`need_host`、`wrote_dev`、`wrote_host`、`fresh`、`end_call`)、縮約用の領域、`min_trip`、デバイス上の配列に対する積、`SCM2CPP_CUDA_DEBUG`。 |
+| `scm2cpp-cuda.hpp` | `--cuda` の実行時部分: デバイス上の写しの登録簿(`dev`、`need_host`、`wrote_dev`、`wrote_host`、`fresh`、`end_call`。式の途中のデバイス呼び出しには `then` と `argument`)、縮約用の領域、`min_trip`、デバイス上の配列に対する積、`SCM2CPP_CUDA_DEBUG`。 |
 | `usage.cpp`, `list-test.cpp`, `equal-test.cpp` | ランタイムヘッダの手書き例。 |
 | `ideal/stream-ideal-new.cpp` | 遅延ストリームの生成コードのあるべき形、手書き。 |
 

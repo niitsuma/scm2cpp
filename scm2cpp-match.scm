@@ -5,6 +5,7 @@
  scm2cpp-match-values
  scm2cpp-match-list
  capi-functions
+ capi-arrays
  shape-merged-copies
 )
 
@@ -17,8 +18,15 @@
 (define capi-function-list '())
 ;;[ja] 収集済みの C-API 用シグネチャを、定義順に並べ直して返す。
 (define (capi-functions) (reverse capi-function-list))
+;; The top-level arrays, by their C++ names, in reverse: under --cuda an
+;; entry brings them back to the host before it returns, as it does the
+;; caller's, and so does the definition of a variable (cuda-definition).
+;;[ja] 大域の配列の C++ 名(定義と逆の順)。--cuda のラッパが呼び出しの終わりに、変数の定義が
+;;[ja] その終わりに、ホストへ戻す。
+(define capi-array-list '())
+(define (capi-arrays) (reverse capi-array-list))
 ;;[ja] 収集リストを空に戻す。翻訳のたびに呼んで前回分を捨てる。
-(define (capi-reset!) (set! capi-function-list '()))
+(define (capi-reset!) (set! capi-function-list '()) (set! capi-array-list '()))
 ;;[ja] 1 関数分のシグネチャ entry を収集リストの先頭に積む。
 (define (capi-add! entry) (set! capi-function-list (cons entry capi-function-list)))
 
@@ -385,24 +393,37 @@
                  (if dir
                      (cons (format "~n~a~a~a~n" dir extra guard) (and (string=? m "omp") cnd))
                      (cons "" #f)))])))))
-  ;;;; --cuda (SCM2CPP_PARALLEL=cuda): a loop the dependence test accepts, whose body only computes on scalars and array elements, is
-  ;;;; emitted as a CUDA kernel -- one thread per iteration, a sum reduction
-  ;;;; through atomicAdd -- launched when the trip count reaches
+  ;;;; --cuda (SCM2CPP_PARALLEL=cuda): a loop the dependence test accepts,
+  ;;;; whose body only computes on scalars and array elements, is emitted as
+  ;;;; a CUDA kernel -- one thread per iteration, a sum reduction through
+  ;;;; atomicAdd -- launched when the trip count reaches
   ;;;; scm2cpp::cu::min_trip(), the host loop otherwise.  Arrays live on the
   ;;;; device across statements (scm2cpp-cuda.hpp): a device statement takes
   ;;;; cu::dev(a) and marks what it writes; in a function that reaches a
-  ;;;; device statement, every other statement is bracketed by
-  ;;;; cu::need_host for the arrays it mentions and cu::wrote_host for the
-  ;;;; ones it may write.  A statement that only contains device statements
-  ;;;; (a loop around them, a call to such a function) is not bracketed as
-  ;;;; a whole: its parts are.
+  ;;;; device statement, every other statement is bracketed (cuda-wrap) by
+  ;;;; cu::need_host for the arrays it uses and cu::wrote_host for the ones
+  ;;;; it may write.  Of a statement that contains device statements (a loop
+  ;;;; around them, a call to such a function) the brackets are for what it
+  ;;;; evaluates itself (cuda-head); its parts have their own.  Where the
+  ;;;; device runs in the middle of an expression, the arrays the rest of
+  ;;;; the expression uses are brought back right after it (cuda-then), and
+  ;;;; at the end of a loop's body those of its test and its steps
+  ;;;; (cuda-loop-end).  An array that is made drops the mirror a dead one
+  ;;;; may have left at its address (cu::fresh, cuda-declared).
   ;;[ja] --cuda: 依存解析を通り、本体がスカラーと配列要素だけを計算するループを
   ;;[ja] CUDA カーネルとして出す(1 反復 1 スレッド、和の縮約は atomicAdd)。
-  ;;[ja] 配列は文をまたいでデバイスに置き、ホストの文の前後で同期する。
+  ;;[ja] 配列は文をまたいでデバイスに置き、ホストの文の前後で同期する。デバイスの文を
+  ;;[ja] 中に持つ文は、自分で計算する部分(cuda-head)の配列だけを同期する。式の途中や
+  ;;[ja] ループの本体でデバイスが動いた後は、残りの部分が使う配列をそこで取り戻す。
   (define (cuda-mode?) (parallel-mode? "cuda"))
+  ;; statements are given brackets: inside a function that reaches the
+  ;; device, but not inside a statement that has its own
   (define cuda-sync-active #f)
+  ;; (statement . lambda): the statement whose expressions are being
+  ;; written, and what makes the host copies good for them again, a C++
+  ;; function without arguments
+  (define cuda-resync #f)
   (define in-cuda-kernel #f)
-  (define cuda-suppress #f)
   ;; the loop bodies being emitted as their host fallback, by identity
   (define cuda-host-forced (make-hasheq))
   (define cuda-kernel-count 0)
@@ -410,58 +431,64 @@
   (define cuda-scalar-ops
     '(+ - * / < > <= >= = not and or abs sqrt exp log sin cos tan atan floor expt
       exact->inexact inexact->exact remainder quotient modulo max min zero? negative?
-      positive? if begin cond when unless else let do set! vector-ref vector-set!))
+      positive? if))
 
-  ;; The program's functions, by name: (params . body).
-  (define cuda-fn-table
-    (let ([h (make-hasheq)])
-      (for ([f (match expr-org [`(begin ,fs ...) fs] [_ (list expr-org)])])
-        (match f
-          [`(define (,F ,ps ...) ,body ...) (hash-set! h F (cons ps body))]
-          [_ (void)]))
-      h))
+  ;; The program's functions as they are emitted, names told apart, by
+  ;; name: (params . body).  Not as written: the dependence test goes by
+  ;; names, and on a loop whose inner counter is called like its bound it
+  ;; said no in the text and yes at the loop, so that the kernel was made
+  ;; and the callers did not know that the arrays were on the device.
+  ;;[ja] 出力するとおりの(名前の付け替えが済んだ)関数の表。書かれたままの文面で引くと、
+  ;;[ja] 出力時の判定と答えが食い違うことがある。
+  (define cuda-fn-table-cache #f)
+  (define (cuda-fn-table)
+    (unless cuda-fn-table-cache
+      (set! cuda-fn-table-cache
+	    (for/hasheq ([f (cdr expr-alpha)] #:when (match f [`(define (,_ ,_ ...) ,_ ...) #t] [_ #f]))
+	      (values (caadr f) (cons (cdadr f) (cddr f))))))
+    cuda-fn-table-cache)
 
   ;; Only scalars and array elements, the operations the device has, and
-  ;; calls to functions in DEV.
+  ;; calls to functions in DEV.  A let, do, cond or begin only where it is
+  ;; a statement (or the tail of a function): inside an expression it is a
+  ;; function object, whose members are host functions, and nvcc lets a
+  ;; kernel call those with a warning and no value.
+  ;;[ja] 式の中の let・do・cond・begin は関数オブジェクトになり、そのメンバはホストの関数なので
+  ;;[ja] カーネルでは使えない(nvcc は警告だけで通し、値はでたらめになる)。文としてなら使える。
   (define (cuda-kernel-ok? e dev)
+    (define (value-ok? e)
+      (match e
+        [(or (? number?) (? boolean?) (? symbol?)) #t]
+        [`(vector-ref ,(? symbol?) ,i) (value-ok? i)]
+        [`(,(? symbol? f) ,args ...)
+         (and (or (memq f cuda-scalar-ops) (memq f dev)) (andmap value-ok? args))]
+        [_ #f]))
+    (define (all-ok? es) (andmap (lambda (x) (cuda-kernel-ok? x dev)) es))
     (match e
-      [(? number?) #t]
-      [(? boolean?) #t]
-      [(? symbol?) #t]
-      [`(vector-ref ,(? symbol?) ,i) (cuda-kernel-ok? i dev)]
-      [`(vector-set! ,(? symbol?) ,i ,v) (and (cuda-kernel-ok? i dev) (cuda-kernel-ok? v dev))]
-      [`(set! ,(? symbol?) ,v) (cuda-kernel-ok? v dev)]
-      [`(let ,(? list? bs) ,body ...)
-       (and (andmap (lambda (b) (and (pair? b) (pair? (cdr b))
-                                     (not (and (pair? (cadr b))
-                                               (memq (car (cadr b)) '(make-vector make-list vector))))
-                                     (cuda-kernel-ok? (cadr b) dev)))
-                    bs)
-            (andmap (lambda (x) (cuda-kernel-ok? x dev)) body))]
-      [`(do ,(? list? bs) ,pred ,body ...)
-       (and (andmap (lambda (b) (and (pair? b) (andmap (lambda (x) (cuda-kernel-ok? x dev)) (cdr b)))) bs)
-            (andmap (lambda (x) (cuda-kernel-ok? x dev)) pred)
-            (andmap (lambda (x) (cuda-kernel-ok? x dev)) body))]
-      [`(,(? symbol? f) ,args ...)
-       (and (or (memq f cuda-scalar-ops) (memq f dev))
-            (andmap (lambda (x) (cuda-kernel-ok? x dev)) args))]
-      [_ #f]))
+      [`(vector-set! ,(? symbol?) ,i ,v) (and (value-ok? i) (value-ok? v))]
+      [`(set! ,(? symbol?) ,v) (value-ok? v)]
+      [`(begin ,es ...) (all-ok? es)]
+      [`(,(or 'if 'when 'unless) ,c ,es ...) (and (value-ok? c) (all-ok? es))]
+      [`(cond (,cs ,ess ...) ...)
+       (and (andmap (lambda (c) (or (eq? c 'else) (value-ok? c))) cs) (andmap all-ok? ess))]
+      [`(let ((,_ ,inits) ...) ,body ...) (and (andmap value-ok? inits) (all-ok? body))]
+      [`(do ((,_ ,inits-steps ...) ...) (,test ,results ...) ,body ...)
+       (and (andmap value-ok? (cons test (append* inits-steps))) (all-ok? results) (all-ok? body))]
+      [_ (value-ok? e)]))
 
-  ;; A function the device may call: its parameters are never indexed or
-  ;; passed on as arrays, and its body is kernel material.
-  (define (cuda-uses-as-array? p e)
-    (match e
-      [`(,(or 'vector-ref 'vector-set! 'vector-length) ,(? symbol? v) ,_ ...) (or (eq? v p) (ormap (lambda (x) (cuda-uses-as-array? p x)) (cddr e)))]
-      [(? pair?) (ormap (lambda (x) (cuda-uses-as-array? p x)) e)]
-      [_ #f]))
+  ;; The functions a kernel may call: of scalars, their bodies kernel
+  ;; material that touches no top-level variable (which is host memory).
   (define cuda-device-fns-cache #f)
   (define (cuda-device-fns)
     (or cuda-device-fns-cache
         (let loop ([dev '()])
-          (let ([new (for/list ([(F d) cuda-fn-table]
+          (let ([new (for/list ([(F d) (cuda-fn-table)]
                                 #:when (and (not (memq F dev))
                                             (not (eq? F 'main))
-                                            (not (ormap (lambda (p) (cuda-uses-as-array? p (cdr d))) (car d)))
+                                            (null? (hash-ref fn-globals-read (alias-name F) '()))
+                                            (andmap cuda-scalar-cpptype (car d))
+                                            (match (cuda-type F)
+                                              [`(lambda ,_ ,r) (cuda-scalar-type? r)] [_ #f])
                                             (andmap (lambda (x) (cuda-kernel-ok? x (cons F dev))) (cdr d))))
                        F)])
             (if (null? new)
@@ -476,107 +503,182 @@
        (list v start N)]
       [_ #f]))
 
-  ;; The syntactic part of the test, usable on the source (no types).
-  (define (cuda-kernel-shape? bindings pred E)
+  ;; The part of the test that needs no types, for a loop of the function F.
+  (define (cuda-kernel-shape? F bindings pred E)
     (let ([sh (cuda-loop-shape bindings pred)])
       (and sh
            (not (and (number? (caddr sh)) (< (caddr sh) 4096)))
            (cuda-kernel-ok? `(begin ,@E) (cuda-device-fns))
-           (let ([reductions (loop-independent? current-top-fn bindings pred E)])
+           (let ([reductions (loop-independent? (alias-name F) bindings pred E)])
              (and reductions (andmap (lambda (r) (eq? (cdr r) '+)) reductions))))))
 
-  ;; A function that reaches a device statement: a product of the array
-  ;; algebra, a kernel loop, or a call to such a function.
-  (define (cuda-has-device? e active)
+  ;; The expressions and statements right inside E.
+  (define (cuda-parts e)
+    (match e
+      [`(quote ,_) '()]
+      [(or `(let ,(? symbol?) ,(? list? bs) ,body ...) `(let ,(? list? bs) ,body ...))
+       (append (append-map cdr bs) body)]
+      [`(do ,(? list? bs) ,(? list? pred) ,body ...) (append (append-map cdr bs) pred body)]
+      [`(cond ,(? list? clauses) ...) (append* clauses)]
+      [(or `(lambda ,_ ,body ...) `(define ,_ ,body ...)) body]
+      [`(,(? symbol?) ,args ...) args]
+      [(? list?) e]
+      [_ '()]))
+
+  ;; The program's code by function, #f for the values of its top-level
+  ;; variables: ((name . body) ..).
+  (define (cuda-bodies)
+    (cons (cons #f (filter-map (lambda (f) (match f [`(define ,(? symbol?) ,E) E] [_ #f])) (cdr expr-alpha)))
+          (for/list ([(F d) (cuda-fn-table)]) (cons F (cdr d)))))
+
+  ;; Which functions reach a device statement -- a product of the array
+  ;; algebra, a kernel loop, a call to such a function -- and whether a
+  ;; function value may be one of them: (functions . values?), #f among
+  ;; the functions when a top-level variable's value does.  With VALUES?
+  ;; any call of a value -- a parameter, a local function, a promise that
+  ;; is forced, a function handed to map -- may reach the device.
+  ;;[ja] デバイスの文にたどり着く関数の集合と、関数の値がその 1 つでありうるか。大域変数の値が
+  ;;[ja] たどり着くときは #f も入る。値を通した呼び出し(仮引数、局所関数、force、map に渡す関数)は、
+  ;;[ja] 後者のときデバイスに届きうる。
+  (define cuda-reach-cache #f)
+  (define (cuda-reach)
+    (or cuda-reach-cache
+        (let loop ([act '()] [values? #f])
+          (define (reaches? F e)
+            (or (match e
+                  [`(do ,(? list? bs) ,(? list? pred) ,E ...) (cuda-kernel-shape? F bs pred E)]
+                  [_ (cuda-call? e act values?)])
+                (ormap (lambda (x) (reaches? F x)) (cuda-parts e))))
+          (define (hands-on? F e)       ; does a function value in E reach the device?
+            (match e
+              [(? symbol? s) (and (memq s act) #t)]
+              [(or `(lambda ,_ ,body ...) `(define (,_ ...) ,body ...) `(let ,(? symbol?) ,_ ,body ...))
+               (ormap (lambda (x) (or (reaches? F x) (hands-on? F x))) body)]
+              [_ (ormap (lambda (x) (hands-on? F x)) (cuda-parts e))]))
+          (define (in-body? ask b) (ormap (lambda (x) (ask (car b) x)) (cdr b)))
+          (let ([act2 (for/list ([b (cuda-bodies)] #:when (or (memq (car b) act) (in-body? reaches? b))) (car b))]
+                [values2 (or values? (ormap (lambda (b) (in-body? hands-on? b)) (cuda-bodies)))])
+            (if (and (= (length act2) (length act)) (eq? values2 values?))
+                (begin (set! cuda-reach-cache (cons act values?)) cuda-reach-cache)
+                (loop act2 values2))))))
+  (define (cuda-active-fns) (car (cuda-reach)))
+  ;; Is E a call that may run something on the device, ACT being the
+  ;; functions that do and VALUES? saying whether a function value may?
+  (define (cuda-call? e act values?)
+    (define (local? x) (and (assq x env-type-local) (not (hash-ref (cuda-fn-table) x #f)))) ; not a builtin either
+    (define (value? x)
+      (match x
+        [(? symbol?) (or (hash-ref (cuda-fn-table) x #f) (match (cuda-type x) [`(lambda ,_ ...) #t] [_ #f]))]
+        [`(lambda ,_ ...) #t]
+        [`(let ((,f (lambda ,_ ...))) ,f) #t]
+        [_ #f]))
     (match e
       [`(,(? symbol? f) ,args ...)
-       #:when (or (memq f cuda-device-ops) (memq f active))
-       #t]
-      [`(do ,(? list? bs) ,(? list? pred) ,E ...)
-       (or (cuda-kernel-shape? bs pred E) (ormap (lambda (x) (cuda-has-device? x active)) E))]
-      [(? pair?) (ormap (lambda (x) (cuda-has-device? x active)) e)]
+       (and (or (memq f cuda-device-ops) (memq f act)
+                (and values?
+                     (not (hash-ref (cuda-fn-table) f #f))
+                     (not (memq f '(quote let do if cond when unless begin define lambda set! and or not)))
+                     (or (memq f '(force cdr)) (local? f) (ormap value? args))))
+            #t)]
       [_ #f]))
-  (define cuda-active-cache #f)
-  (define (cuda-active-fns)
-    (or cuda-active-cache
-        (let loop ([act '()])
-          (let ([new (for/list ([(F d) cuda-fn-table]
-                                #:when (and (not (memq F act))
-                                            (ormap (lambda (x) (cuda-has-device? x act)) (cdr d))))
-                       F)])
-            (if (null? new)
-                (begin (set! cuda-active-cache act) act)
-                (loop (append new act)))))))
+  (define (cuda-device-call? e) (cuda-call? e (car (cuda-reach)) (cdr (cuda-reach))))
 
-  ;; The free symbols of E (not bound inside it), call heads left out.
+  ;; The free symbols of E, call heads left out.
   (define (cuda-free-syms e bound)
+    (define (all es bound) (append-map (lambda (x) (cuda-free-syms x bound)) es))
     (match e
       [(? symbol? s) (if (memq s bound) '() (list s))]
-      [`(let ,(? list? bs) ,body ...)
-       (let ([nb (append (filter-map (lambda (b) (and (pair? b) (car b))) bs) bound)])
-         (append (append-map (lambda (b) (if (pair? b) (cuda-free-syms (cadr b) bound) '())) bs)
-                 (append-map (lambda (x) (cuda-free-syms x nb)) body)))]
-      [`(do ,(? list? bs) ,pred ,body ...)
-       (let ([nb (append (filter-map (lambda (b) (and (pair? b) (car b))) bs) bound)])
-         (append (append-map (lambda (b) (if (pair? b) (cuda-free-syms (cadr b) bound) '())) bs)
-                 (append-map (lambda (b) (if (and (pair? b) (pair? (cddr b))) (cuda-free-syms (caddr b) nb) '())) bs)
-                 (append-map (lambda (x) (cuda-free-syms x nb)) pred)
-                 (append-map (lambda (x) (cuda-free-syms x nb)) body)))]
       [`(quote ,_) '()]
-      [`(,(? symbol? f) ,args ...) (append-map (lambda (x) (cuda-free-syms x bound)) args)]
-      [(? pair?) (append-map (lambda (x) (cuda-free-syms x bound)) e)]
+      [`(let ,(? symbol? name) ((,vs ,inits) ...) ,body ...)
+       (append (all inits bound) (all body (cons name (append vs bound))))]
+      [`(let ((,vs ,inits) ...) ,body ...) (append (all inits bound) (all body (append vs bound)))]
+      [`(do ((,vs ,inits ,steps ...) ...) ,pred ,body ...)
+       (append (all inits bound) (all (append (append* steps) pred body) (append vs bound)))]
+      [`(lambda ,ps ,body ...) (all body (append (if (list? ps) ps '()) bound))]
+      [`(begin ,es ...)
+       (all es (append (filter-map (lambda (x) (match x [`(define ,(? symbol? v) ,_) v] [_ #f])) es) bound))]
+      [`(define ,(? symbol?) ,e) (cuda-free-syms e bound)]
+      [`(cond ,(? list? clauses) ...) (all (append* clauses) bound)]
+      [`(,(? symbol?) ,args ...) (all args bound)]
+      [(? list?) (all e bound)]
       [_ '()]))
 
   (define (cuda-type v)
     (with-handlers ([(lambda (x) #t) (lambda (x) #f)]) (vtype v)))
+  ;; an array, or a box that holds one (a captured array that is assigned)
   (define (cuda-array? v)
-    (let ([t (cuda-type v)]) (and t (container-type? t))))
+    (match (cuda-type v)
+      [`(scm2cpp-box ,t) (container-type? t)]
+      [t (and t (container-type? t))]))
+  ;; the element type of the array V where a kernel can take it, or #f
   (define (cuda-elem-cpptype v)
     (match (cuda-type v)
-      [`(,(or 'make-vector 'make-list) ,_ ,T) (let ([c (cpptype-elem T)]) (and (member c '("double" "int")) c))]
+      [`(,(or 'make-vector 'make-list) ,_ ,T)
+       (let ([c (parameterize ([int64-now (and (memq (orgn v) int64-elem-names) #t)]) (cpptype-elem T))])
+         (and (member c '("double" "int" "std::int64_t")) c))]
       [_ #f]))
+  (define (cuda-scalar-type? t)
+    (and (not (pair? t)) (member (cpptype t) '("double" "int" "long" "std::int64_t" "bool")) #t))
   (define (cuda-scalar-cpptype v)
-    (let ([t (cuda-type v)])
-      (and t (not (container-type? t))
-           (let ([c (cpptype t)]) (and (member c '("double" "int" "long" "std::int64_t" "bool")) c)))))
+    (let ([t (cuda-type v)]) (and t (cuda-scalar-type? t) (cpptype t))))
 
-  ;; The arrays E mentions and the ones it may write (vector-set! targets,
-  ;; and the arguments a called function's mutation summary says it writes).
+  ;; What of E the host computes itself, for the two questions below: E
+  ;; without the bodies of its functions (they have brackets of their own,
+  ;; clambda), without an array only measured, and without the arrays
+  ;; handed whole to something that runs on the device and sees to them.
+  ;;[ja] 式や文 e のうちホストが自分で計算する部分。関数の本体、長さを聞くだけの配列、
+  ;;[ja] デバイスに届く関数へ丸ごと渡す配列(渡した先が面倒を見る)を除く。
+  (define (cuda-host-part e)
+    (define (array-itself a)            ; the indices of a row; of a name, nothing
+      (match a
+        [(or (? symbol?) `(scm2cpp-unbox ,_)) 0]
+        [`(vector-ref ,x ,i) (list 'begin (array-itself x) (cuda-host-part i))]
+        [_ (cuda-host-part a)]))
+    (match e
+      [`(quote ,_) e]
+      [(or `(lambda ,_ ...) `(define (,_ ...) ,_ ...)) 0]
+      [`(vector-length ,x) (array-itself x)]
+      [`(,(? symbol? f) ,args ...)
+       #:when (or (memq f cuda-device-ops) (memq f (cuda-active-fns)))
+       (cons 'begin
+             (for/list ([a args])
+               (match a
+                 [(? symbol?) (if (cuda-array? a) 0 a)]
+                 [`(,(or 'vector-ref 'scm2cpp-unbox) ,_ ...) #:when (container-type? (expr->type a)) (array-itself a)]
+                 [_ (cuda-host-part a)])))]
+      [(? list?) (map cuda-host-part e)]
+      [_ e]))
+  ;; The arrays E uses, those a function called in it reaches by their
+  ;; top-level names included, and the ones it may write.
+  (define (cuda-globals table e)
+    (define (called e)
+      (append (match e
+                [`(,(? symbol? f) ,_ ...)
+                 #:when (and (hash-ref (cuda-fn-table) f #f) (not (memq f (cuda-active-fns)))) (list f)]
+                [_ '()])
+              (append-map called (cuda-parts e))))
+    (append-map (lambda (f) (hash-ref table (alias-name f) '())) (called e)))
   (define (cuda-arrays-in e)
-    (remove-duplicates (filter cuda-array? (cuda-free-syms e '()))))
-  (define (row-root x)		; m of m, (vector-ref m i), (vector-ref (vector-ref m i) j)
-    (match x
-      [(? symbol?) x]
-      [`(vector-ref ,y ,_) (row-root y)]
-      [_ #f]))
+    (remove-duplicates (filter cuda-array? (append (cuda-free-syms e '()) (cuda-globals fn-globals-read e)))))
+  ;; (the arrays of a list or a hash table: whenever it is used)
   (define (cuda-written-in e)
-    (remove-duplicates
-     (filter cuda-array?
-             (let walk ([e e])
-               (match e
-                 ;; a write to a row is a write to the array that holds it
-                 [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
-                  #:when (row-root tgt)
-                  (cons (row-root tgt) (append (walk tgt) (append-map walk rest)))]
-                 [`(,(? symbol? f) ,args ...)
-                  (append (let ([idx (hash-ref mutation-summary f '())])
-                            (filter-map (lambda (i) (and (< i (length args)) (row-root (list-ref args i))))
-                                        idx))
-                          (append-map walk args))]
-                 [(? pair?) (append-map walk e)]
-                 [_ '()])))))
+    (let ([globals (cuda-globals fn-globals-written e)])
+      (filter (lambda (a)
+                (or (stmt-writes? e a) (memq a globals)
+                    (match (cuda-type a) [(or `(make-vector ,_ ...) `(vector ,_ ...)) #f] [`(scm2cpp-box ,_) #f] [_ #t])))
+              (cuda-arrays-in e))))
 
   (define (cuda-kernel-plan bindings pred E)
-    (and (cuda-mode?) (not in-cuda-kernel) (not cuda-suppress) (not in-parallel-loop)
+    (and (cuda-mode?) (not in-cuda-kernel) (not in-parallel-loop)
          (not (hash-ref cuda-host-forced E #f))
-         (cuda-kernel-shape? bindings pred E)
+         (cuda-kernel-shape? current-top-fn bindings pred E)
          (let* ([sh (cuda-loop-shape bindings pred)]
                 [v (car sh)]
                 [body `(begin ,@E)]
                 [reds (scalars-written body)]
                 [free (remove-duplicates
                        (filter (lambda (s) (not (or (eq? s v) (memq s reds)
-                                                    (hash-ref cuda-fn-table s #f))))
+                                                    (hash-ref (cuda-fn-table) s #f))))
                                (cuda-free-syms body '())))]
                 [arrays (filter cuda-array? free)]
                 [scalars (filter (lambda (s) (not (cuda-array? s))) free)])
@@ -586,11 +688,19 @@
                 (cuda-scalar-cpptype v)
                 (list v (cadr sh) (caddr sh) arrays (cuda-written-in body) scalars reds)))))
 
-  (define (cuda-calls str-fn vs)
-    (apply str-a (map (lambda (a) (format "scm2cpp::cu::~a(~a);~n" str-fn (cname a))) vs)))
+  ;; The runtime's NAME (need_host, wrote_host, ..) of one array, and of several.
+  (define (cuda-runtime-call name a)
+    (format "scm2cpp::cu::~a(~a)" name
+            (if (container-type? (cuda-type a)) (cname a) (format "scm2cpp::unbox(~a)" (cname a)))))
+  (define (cuda-calls name vs)
+    (apply str-a (map (lambda (a) (format "~a;~n" (cuda-runtime-call name a))) vs)))
+  ;; CALLS as the body of a C++ function, on one line.
+  (define (cuda-function captures calls)
+    (format "~a{ ~a}" captures (string-replace calls "\n" " ")))
 
-  ;; The kernel for the loop of PLAN (its definition goes before the
-  ;; function), and the launch, with the host loop below the threshold.
+  ;; The kernel for the loop of PLAN (its definition is written at once,
+  ;; so that it stands before the function, or the function object, that
+  ;; launches it), and the launch, with the host loop below the threshold.
   (define (cuda-kernel-code plan bindings pred E host-loop-thunk)
     (match plan
       [(list v start N arrays written scalars reds)
@@ -617,8 +727,14 @@
                             (apply str-a (for/list ([r reds] [k (in-naturals)])
                                            (format "  scm2cpp::cu::atomic_add(scm2cpp_red + ~a, ~a);~n" k (cname r)))))]
               [args (append (map (lambda (a) (format "scm2cpp::cu::dev(~a)" (cname a))) arrays)
-                            (map cname scalars))])
-         (add-pre-cfun kdef)
+                            (map cname scalars))]
+              ;; the host loop: bracketed as a whole when nothing in it
+              ;; runs on the device, statement by statement otherwise (an
+              ;; inner loop may still be a kernel)
+              [whole? (begin (hash-set! cuda-host-forced E #t)
+                             (begin0 (not (ormap cuda-contains-device? E))
+                                     (hash-remove! cuda-host-forced E)))])
+         (hout kdef)
          (format "{ long scm2cpp_cnt = (long)(~a) - (long)(~a);~nif (scm2cpp_cnt >= scm2cpp::cu::min_trip()) {~ndouble* scm2cpp_red = scm2cpp::cu::reduction_slots(~a);~n~a<<<(unsigned)((scm2cpp_cnt + 255) / 256), 256>>>(scm2cpp_cnt, ~a~a, scm2cpp_red);~nscm2cpp::cu::launched(\"~a\");~n~a~a} else {~n~a~a~a}~n}"
                  (cexp N) (cexp start) (max 1 (length reds))
                  kname (cexp start) (apply str-a (map (lambda (x) (str-a ", " x)) args)) kname
@@ -626,59 +742,136 @@
                  (apply str-a (for/list ([r reds] [k (in-naturals)])
                                 (format "~a = ~a + scm2cpp::cu::reduction_value(scm2cpp_red, ~a);~n"
                                         (cname r) (cname r) k)))
-                 ;; the host loop: bracketed as a whole when nothing in it
-                 ;; runs on the device, statement by statement otherwise
-                 ;; (an inner loop may still be a kernel)
-                 (let ([inner-dev (begin (hash-set! cuda-host-forced E #t)
-                                         (begin0 (ormap cuda-contains-device? E)
-                                                 (hash-remove! cuda-host-forced E)))])
-                   (if inner-dev "" (cuda-calls "need_host" arrays)))
+                 (if whole? (cuda-calls "need_host" arrays) "")
                  (host-loop-thunk)
-                 (if (begin (hash-set! cuda-host-forced E #t)
-                            (begin0 (ormap cuda-contains-device? E)
-                                    (hash-remove! cuda-host-forced E)))
-                     ""
-                     (cuda-calls "wrote_host" written))))]))
+                 (if whole? (cuda-calls "wrote_host" written) "")))]))
 
-  ;; How a statement takes part in a device function.
-  (define (cuda-device-stmt? s)
-    (match s
-      [`(,(? symbol? f) ,_ ...) #:when (memq f cuda-device-ops) #t]
-      [`(do ,(? list? bs) ,(? list? pred) ,E ...) (and (cuda-kernel-plan bs pred E) #t)]
-      [_ #f]))
+  ;; Does running S run something on the device?  Making a function does not.
   (define (cuda-contains-device? s)
-    (or (cuda-device-stmt? s)
-        (match s
-          [`(,(? symbol? f) ,args ...)
-           #:when (memq f (cuda-active-fns))
-           #t]
-          [(? pair?) (ormap cuda-contains-device? s)]
-          [_ #f])))
-  ;; The parts of a statement that run on the host before its body.
-  (define (cuda-header-arrays s)
     (match s
-      [`(let ,(? list? bs) ,_ ...) (cuda-arrays-in (map (lambda (b) (if (pair? b) (cadr b) b)) bs))]
-      [`(do ,(? list? bs) ,pred ,_ ...) (cuda-arrays-in (list bs pred))]
-      [`(if ,c ,_ ...) (cuda-arrays-in c)]
-      [`(,(or 'when 'unless) ,c ,_ ...) (cuda-arrays-in c)]
-      [_ '()]))
+      [(or `(lambda ,_ ...) `(define (,_ ...) ,_ ...)) #f]
+      [_ (or (match s
+               [`(do ,(? list? bs) ,(? list? pred) ,E ...) (and (cuda-kernel-plan bs pred E) #t)]
+               [_ (cuda-device-call? s)])
+             (ormap cuda-contains-device? (cuda-parts s)))]))
+  ;; What a statement that contains device statements evaluates itself,
+  ;; as one form: the inits of a let, the test of an if, the bounds of a
+  ;; kernel, all of an expression.
+  ;;[ja] デバイスの文を中に持つ文が自分で計算する部分(let の初期値、if の条件、ループの初期値・
+  ;;[ja] 終了条件・更新、式の文ならその全部)。
+  (define (cuda-head s)
+    (match s
+      [`(begin ,_ ...) 0]
+      [`(let ,(? list? bs) ,_ ...) `(let ,bs 0)]
+      [`(do ,(? list? bs) ,(? list? pred) ,E ...)
+       (if (cuda-kernel-plan bs pred E) `(begin ,(cadar bs) ,(car pred)) `(do ,bs ,pred))]
+      [`(,(or 'if 'when 'unless) ,c ,_ ...) c]
+      [`(cond (,cs ,_ ...) ...) (cons 'begin (remq 'else cs))]
+      [_ s]))
   ;; Bracket the statement S, whose translation THUNK produces; TAIL says
-  ;; it is the function's last (nothing may follow a return).
+  ;; it is the function's last (nothing may follow a return).  A statement
+  ;; that keeps the device busy marks what it writes beforehand -- the
+  ;; host copies are good and the device's stale from there on, as after
+  ;; every device call inside it -- and so does a returned value.  A row
+  ;; put into an array is a new array: marked once it is there.
   (define (cuda-wrap s thunk tail)
+    (define made			; the array an internal define makes
+      (match s
+        [`(define ,(? symbol? x) ,_)
+         #:when (and (cuda-mode?) (not in-cuda-kernel) current-top-fn (cuda-array? x))
+         (c-includes-add "\"scm2cpp-cuda.hpp\"")
+         (cuda-calls "fresh" (list x))]
+        [_ ""]))
     (cond
-      [(not (and (cuda-mode?) cuda-sync-active (not in-cuda-kernel))) (thunk)]
-      [(cuda-device-stmt? s) (thunk)]
-      [(cuda-contains-device? s)
-       (str-a (cuda-calls "need_host" (cuda-header-arrays s)) (thunk))]
+      [(not (and (cuda-mode?) cuda-sync-active (not in-cuda-kernel))) (str-a (thunk) made)]
+      [(and cuda-resync (eq? s (car cuda-resync))) (thunk)] ; has its brackets (cuda-definition)
       [else
-       (c-includes-add "\"scm2cpp-cuda.hpp\"")
-       (let* ([arrs (cuda-arrays-in s)]
-              [wr (if tail '() (filter (lambda (a) (memq a arrs)) (cuda-written-in s)))]
-              [pre (cuda-calls "need_host" arrs)])
-         (set! cuda-sync-active #f)
-         (let ([r (thunk)])
+       (let* ([dev? (cuda-contains-device? s)]
+              [head (if dev? (cuda-head s) s)]
+              [part (cuda-host-part head)]
+              [used (cuda-arrays-in part)]
+              [need (cuda-calls "need_host" used)]
+              [wrote (cuda-calls "wrote_host" (cuda-written-in part))]
+              [after? (and (or (not tail) current-fn-ret-void)
+                           (or (not dev?) (and (eq? head s) (not (cuda-device-call? s)))))]
+              [was cuda-resync])
+         (unless (null? used) (c-includes-add "\"scm2cpp-cuda.hpp\""))
+         (set! cuda-sync-active dev?)
+         (set! cuda-resync (and dev? (pair? used) (cons s (cuda-function "[&]" (str-a need wrote)))))
+         (let ([code (thunk)])
            (set! cuda-sync-active #t)
-           (str-a pre r (cuda-calls "wrote_host" wr))))]))
+           (set! cuda-resync was)
+           (str-a need (if (or dev? (not after?)) wrote "") code (if after? wrote "") made)))]))
+  ;; CODE is the expression E inside a statement (cexp): where it may run
+  ;; something on the device, the arrays the statement goes on to use are
+  ;; brought back as soon as it is done.
+  (define (cuda-then e code)
+    (define (runs-device?)
+      (match e
+        [`(,(or 'let 'do 'cond) ,_ ...) (cuda-contains-device? e)] ; a function object called on the spot
+        [_ (cuda-device-call? e)]))
+    (define (void?)
+      (equal? "void" (with-handlers ([(lambda (x) #t) (lambda (x) #f)])
+                       (cpptype (match e
+                                  [`(,(? symbol? f) ,_ ...) #:when (hash-ref (cuda-fn-table) f #f) (last (vtype f))]
+                                  [_ (expr->type e)])))))
+    (cond
+      [(not (and cuda-resync cuda-sync-active (not in-cuda-kernel) (pair? e) (not (eq? e (car cuda-resync)))
+                 (runs-device?)))
+       code]
+      [(void?) (format "(~a, ~a())" code (cdr cuda-resync))]
+      [else (format "scm2cpp::cu::then(~a, ~a)" code (cdr cuda-resync))]))
+  ;; The definition D of a top-level variable: it stands between
+  ;; functions, where a call can only be another variable's value.  One
+  ;; that runs something on the device brings the top-level arrays back at
+  ;; its end, for whoever comes next: another definition, a main that
+  ;; stays on the host, a caller in C.
+  ;;[ja] 大域変数の定義。関数の外なので、同期の呼び出しは別の変数の初期値として書く。デバイスを使った定義は、
+  ;;[ja] 終わりに大域の配列をホストへ戻す(次の定義、デバイスを使わない main、C からの呼び出しのため)。
+  (define (cuda-definition d thunk)
+    (define (before-main calls)
+      (cond
+        [(string=? calls "") ""]
+        [else (set! cuda-kernel-count (+ cuda-kernel-count 1))
+              (c-includes-add "\"scm2cpp-cuda.hpp\"")
+              (format "const bool scm2cpp_sync~a = ~a();~n" cuda-kernel-count
+                      (cuda-function "[]" (str-a calls "return true;\n")))]))
+    (cond
+      [(and (cuda-mode?) (pair? (cuda-active-fns)))
+       (let* ([X (cadr d)] [E (caddr d)]
+              [dev? (cuda-contains-device? E)]
+              [part (cuda-host-part E)]
+              [used (cuda-arrays-in part)]
+              [wrote (cuda-calls "wrote_host" (cuda-written-in part))])
+         (set! cuda-sync-active dev?)
+         (set! cuda-resync (and dev? (pair? used)
+                                (cons d (cuda-function "[]" (str-a (cuda-calls "need_host" used) wrote)))))
+         (let ([code (thunk)])
+           (set! cuda-sync-active #f)
+           (set! cuda-resync #f)
+           (str-a (if dev? (before-main wrote) "")
+                  code
+                  (before-main
+                   (str-a wrote
+                          (if (cuda-array? X) (cuda-calls "fresh" (list X)) "")
+                          (if dev? (str-j (map (lambda (g) (format "scm2cpp::cu::need_host(~a);~n" g)) (capi-arrays)) "") ""))))))]
+      [else (thunk)]))
+  ;; The declaration of V: unless it is a reference to an array that is
+  ;; there, it makes one, which may sit where a dead one's mirror is.
+  (define (cuda-declared v decl)
+    (cond
+      [(and (cuda-mode?) (not in-cuda-kernel) (cuda-array? v)
+            (not (regexp-match? (regexp (string-append "& " (regexp-quote (cname v)) " =")) decl)))
+       (c-includes-add "\"scm2cpp-cuda.hpp\"")
+       (format "~a; ~a" decl (cuda-runtime-call "fresh" v))]
+      [else decl]))
+  ;; The test, the steps and the result of a loop run on the host after
+  ;; its body, which may have left their arrays on the device.
+  (define (cuda-loop-end bindings pred E)
+    (if (and (cuda-mode?) cuda-sync-active (not in-cuda-kernel) (ormap cuda-contains-device? E))
+        (let ([part (cuda-host-part `(begin ,@(append-map cddr bindings) ,@pred))])
+          (str-a (cuda-calls "need_host" (cuda-arrays-in part)) (cuda-calls "wrote_host" (cuda-written-in part))))
+        ""))
 
   ;;;; The Thrust back end does not annotate the loop but replaces it. Two
   ;;;; shapes are recognised, both written as an accumulator over a vector:
@@ -1491,10 +1684,19 @@
 		(cpptype lambda-ret-type)  
 		(svars->cargs params #false) 
 		(begin-inc-dev-lv
-		 (let ([was current-fn-ret-void])
+		 (let ([was current-fn-ret-void] [sync cuda-sync-active] [resync cuda-resync])
 		   (set! current-fn-ret-void (equal? (cpptype lambda-ret-type) "void"))
+		   ;; --cuda: a function that is a value may be called from any
+		   ;; statement, which cannot name the arrays it uses: its
+		   ;; statements have their own brackets.  One called on the
+		   ;; spot is part of the statement it stands in.
+		   (set! cuda-resync #f)
+		   (unless free-ref-flag
+		     (set! cuda-sync-active (and (cuda-mode?) (not in-cuda-kernel) (pair? (cuda-active-fns)))))
 		   (let ([body (with-fn-declared params (lambda () (cstat-ret (cons 'begin E))))])
 		     (set! current-fn-ret-void was)
+		     (set! cuda-sync-active sync)
+		     (set! cuda-resync resync)
 		     body))) cdef-lambda-obj )
 	]
        ))))
@@ -1721,7 +1923,7 @@
 			(define written? (and (symbol? E0) (memq i (or (hash-ref mutation-summary E0 #f) '())) #t))
 			(if (or (fresh-container? e) (and written? (returned-container? e)))
 			    (cexp-arg e p written?)
-			    (cexp-cond-cast e p)))
+			    (cuda-argument e (cexp-cond-cast e p))))
 		      ",") ")" )]
 		   [ _ 
 		    (str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")]
@@ -1749,12 +1951,22 @@
     (and (pair? e) (memq (car e) '(vector make-vector list vector-copy)) #t))
   (define (returned-container? e)
     (match e
+      [`(scm2cpp-unbox ,_) #f]		; the array itself
       [(list* (? symbol? f) _) (match (vtype f) [`(lambda ,_ ,r) (container-type? r)] [_ #f])]
       [_ #f]))
   (define (cexp-arg e [t #f] [written? #f]) ; T: the parameter's type
     (if (or (fresh-container? e) (and written? (returned-container? e)))
-	(format "scm2cpp::lv(~a)" (cexp-typed e t))
-	(cexp e)))
+	(format "scm2cpp::lv(~a)" (cuda-argument e (cexp-typed e t)))
+	(cuda-argument e (cexp e))))
+  ;; --cuda: the argument E, whose translation is CODE, may be an array
+  ;; made on the spot, and that sit where a dead one's mirror is.
+  (define (cuda-argument e code)
+    (match e
+      [(or (? (lambda (e) (not (pair? e)))) `(quote ,_) `(,(or 'vector-ref 'scm2cpp-unbox) ,_ ...)) code]
+      [_ (if (and (cuda-mode?) (not in-cuda-kernel) (pair? (cuda-active-fns)) (container-type? (expr->type e)))
+	     (begin (c-includes-add "\"scm2cpp-cuda.hpp\"")
+		    (format "scm2cpp::cu::argument(~a)" code))
+	     code)]))
   (define (cexp-with-cast expr-local t-cast)
     (cond
      [(eq? t-cast Number)  (format "scm2cpp::get_number(~a)" (cexp expr-local))]
@@ -1938,8 +2150,8 @@
                 (let ([r (vref-root X)])
                   (and (symbol? r) (memq (orgn r) int64-elem-names) #t))]
                [_ #f]))
-        (parameterize ([int64-now #t]) (cexp-main expr t-ref))
-        (cexp-main expr t-ref)))
+        (parameterize ([int64-now #t]) (cuda-then expr (cexp-main expr t-ref)))
+        (cuda-then expr (cexp-main expr t-ref))))
   (define (cexp-main expr [t-ref NoType])
     (match
      expr
@@ -2639,7 +2851,7 @@
                   (cond [(regexp-match (pregexp (string-append "^(.*?) " (regexp-quote (cname v)) "[ (]")) decl)
                          => (lambda (m) (hash-set! shared-decl-types v (cadr m)))])
                   decl]
-            [else (clet-binding-plain v init body)])))
+            [else (cuda-declared v (clet-binding-plain v init body))])))
   (define (clet-binding-plain v init body)
     (cond
       [(and (pair? init) (eq? (car init) 'vector-ref)
@@ -2712,11 +2924,7 @@
        (when (and (symbol? init) (container-type? (vtype v)))
 	 (eprintf "warning: ~a is bound to the container ~a and then re-pointed by set!; C++ assignment copies contents where Scheme rebinds the name, so writes through ~a after the set! will not be seen through the other name~n"
 		  (cname v) (cexp init) (cname v)))
-       ;; --cuda: a fresh array may sit where a dead one's mirror is
-       (if (and (cuda-mode?) (not in-cuda-kernel) (container-type? (vtype v)))
-           (begin (c-includes-add "\"scm2cpp-cuda.hpp\"")
-                  (format "~a; scm2cpp::cu::fresh(~a)" (cexp `(define ,v ,init)) (cname v)))
-           (cexp `(define ,v ,init)))]))
+       (cexp `(define ,v ,init))]))
 
   ;;[ja] 文の翻訳。display/newline/set!/vector-set!/do ループ・
   ;;[ja] 文位置の if などはここ。cexp と違い値を作らない形を許す。
@@ -2833,7 +3041,10 @@
 	    (tail-after (and tail-stat
 			     (pair? bindings) (null? (cdr bindings))
 			     (not (mentions-cname? (cadr pred) (list (cname (caar bindings)))))))
+	    ;; --cuda: a loop variable that is an array is a new one at every step
+	    (cuda-arrays (if (and (cuda-mode?) (not in-cuda-kernel)) (filter cuda-array? (map car bindings)) '()))
 	    (multi (or (and tail-stat (not tail-after))
+		       (pair? cuda-arrays)
 		       (and (pair? bindings) (pair? (cdr bindings)))))
 	    (stepped (filter (lambda (e) (pair? (cddr e))) bindings))
 	    (cross (and multi
@@ -2859,6 +3070,7 @@
 			(str-a do-shadow-pre
 			       (if shadow "{" "")
 			       (apply str-a (map (lambda (c) (str-a c ";")) cvarsinit))
+			       (cuda-calls "fresh" cuda-arrays)
 			       (if cross
 				   (apply str-a (map (lambda (e)
 						       (format "decltype(~a) ~a = ~a;"
@@ -2880,6 +3092,9 @@
 				     (format "~a += ~a" (cexp (car e)) (cexp s))]
 				    [_ (cexp `(set! ,(car e) ,(caddr e)))]))
 				stepped)))
+	    (cvarsnext (append cvarsnext
+			       (map (lambda (a) (cuda-runtime-call "fresh" a))
+				    (filter (lambda (a) (assq a stepped)) cuda-arrays))))
 	    ;; under a directive the test is OpenMP's canonical form (i < n,
 	    ;; i <= n), which MSVC requires and which the counts the
 	    ;; directive was granted on (loop-trip-count) imply
@@ -2891,6 +3106,7 @@
 	    (cret (if ( >  (length pred) 1)
 		      (cexp (cadr pred)) ""))
 	    (outer in-parallel-loop)
+	    (cbody (lambda () (let ([c (cstat-semi `(begin . ,E))]) (str-a c (cuda-loop-end bindings pred E)))))
 	    ;; The body is generated with the flag set only if this loop was
 	    ;; actually annotated, so that a nested loop does not get a second
 	    ;; directive -- but does get its chance when this one was rejected.
@@ -2898,7 +3114,7 @@
 		  (set! in-parallel-loop (or outer (not (equal? prag ""))))
 		  (let ([r (if (null? E) ""
 			       (begin-inc-dev-lv
-				(str-a "{" (in-c-block (lambda () (cstat-semi `(begin . ,E))) do-cn) "}")))])
+				(str-a "{" (in-c-block cbody do-cn) "}")))])
 		    (set! in-parallel-loop outer)
 		    r))))
 	(if ii ii
@@ -2914,7 +3130,7 @@
 			      (if tail-stat (cstat-semi (cadr pred)) ""))
 		       (str-a
 			(format "for( ;; ~a )" (str-j cvarsnext ","))
-			(format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (keep-pre-cexp (lambda () (in-c-block (lambda () (cterm-stat (cadr pred)))))) (begin-inc-dev-lv (in-c-block (lambda () (cstat-semi `(begin . ,E))))))))
+			(format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (keep-pre-cexp (lambda () (in-c-block (lambda () (cterm-stat (cadr pred)))))) (begin-inc-dev-lv (in-c-block cbody)))))
 		   (if shadow "}}" "}"))
 	(str-a
 	 (if shadow (str-a "{" do-shadow-pre) "")
@@ -2931,7 +3147,7 @@
 			 (if tail-after (cstat-semi (cadr pred)) ""))))
 	    (str-a 
 	     (format "for( ~a ;; ~a )" do-head (str-j cvarsnext ","))
-	     (format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (keep-pre-cexp (lambda () (in-c-block (lambda () (cterm-stat (cadr pred)))))) (begin-inc-dev-lv (in-c-block (lambda () (cstat-semi `(begin . ,E))))))))
+	     (format "if( ~a ){ ~a }else{ ~a }  " (cexp (car pred)) (keep-pre-cexp (lambda () (in-c-block (lambda () (cterm-stat (cadr pred)))))) (begin-inc-dev-lv (in-c-block cbody)))))
 	 (if shadow "}" ""))))))]
      [_ (cterm-exp  expr)]
      ))
@@ -2976,9 +3192,10 @@
              (o2 (format "~a ~a" (stack-top pre-cexp) o)))
         (stack-set! pre-cexp 0 "")
         o2))
-    (if (and (pair? expr) (eq? (car expr) 'begin))
-        (go)
-        (cuda-wrap expr go #t)))
+    (match expr
+      [`(begin ,e) #:when (cuda-mode?) (cstat-ret e)]	; a body of one statement has its brackets too
+      [`(begin ,_ ...) (go)]
+      [_ (cuda-wrap expr go #t)]))
 
       ;(cstat expr cstat-ret cexp-ret))
   ;;[ja] トップレベル形の振り分け: (define (f ...) ...) → cdeffun、
@@ -2991,7 +3208,9 @@
      ;; header; writing them to the source file inverts the declaration order.
      [`(define ,(? symbol? X) ,E)
       (set! port-o port-h)
-      (pout (cstat-semi expr))]
+      (set! current-top-fn #f)
+      (when (cuda-array? X) (set! capi-array-list (cons (cname X) capi-array-list)))
+      (pout (cuda-definition expr (lambda () (cstat-semi expr))))]
      [_
       (set! port-o port-c)
       (pout (cstat-semi expr))]))
@@ -3174,15 +3393,18 @@
 			body))))
 		 ;; A function whose signature and body stay inside the
 		 ;; device-safe subset -- no streams, no containers, no
-		 ;; closures, no runtime tables backed by std::vector --
+		 ;; closures (the struct of a let inside an expression
+		 ;; is one), no runtime tables backed by std::vector, no
+		 ;; top-level variable, which is in host memory --
 		 ;; is marked SCM2CPP_FN: __host__ __device__ under nvcc,
 		 ;; nothing anywhere else.  main and templates are never
 		 ;; marked.
 		 (device-kw
 		  (if (and (string=? "" (string-trim ctemplatedef))
 			   (not (equal? (cname F) "main"))
+			   (null? (hash-ref fn-globals-read (alias-name F) '()))
 			   (not (regexp-match?
-				 #px"std::cout|std::cerr|std::endl|std::vector|std::string|std::list|std::map|std::function|make_promise|integral_image|monoid_table|\\bnew\\b|\\bdelete\\b|<<<|scm2cpp::cu::"
+				 #px"\\bstruct\\b|std::cout|std::cerr|std::endl|std::vector|std::string|std::list|std::map|std::function|make_promise|integral_image|monoid_table|\\bnew\\b|\\bdelete\\b|<<<|scm2cpp::cu::"
 				 (string-append func-def-cstr body-cstr))))
 		      "SCM2CPP_FN " ""))
 		 (cfunstr	    
@@ -3641,6 +3863,25 @@
                         "(define (main) (display (put! (mk 1.5))) (display (get (mk 2.5))) 0)")))
   (check-regexp-match #px"put\\(scm2cpp::lv\\(mk\\(1\\.5\\)\\)\\)" ret-out)
   (check-regexp-match #px"get\\(mk\\(2\\.5\\)\\)" ret-out)
+  ;; --cuda.  After a device call in the middle of an expression the
+  ;; arrays the rest of it reads come back; an array made is fresh.
+  (define (cuda-cxx src)
+    (parameterize ([current-environment-variables (environment-variables-copy (current-environment-variables))])
+      (putenv "SCM2CPP_PARALLEL" "cuda")
+      (cxx src)))
+  (define cuda-out
+    (cuda-cxx (string-append "(define (twice! v n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* 2.0 (vector-ref v i)))) (vector-ref v 0))"
+                             "(define (main) (let ((v (make-vector 5000 1.0))) (display (+ (twice! v 5000) (vector-ref v 1))) 0))")))
+  (check-regexp-match #px"cu::fresh\\(v\\);" cuda-out)
+  (check-regexp-match #px"cu::then\\(twice\\(v,5000\\), \\[&\\] ?\\{ scm2cpp::cu::need_host\\(v\\);" cuda-out)
+  ;; A top-level variable whose value runs a loop on the device: the
+  ;; kernel stands before the function object that launches it, and the
+  ;; array comes back for a main that stays on the host.
+  (check-regexp-match
+   #px"(?s:void scm2cpp_k\\d+\\(.*struct let\\d+ .*scm2cpp_k\\d+<<<.*double s = [^;]*let\\d+\\{\\}\\(2\\.0\\).*cu::need_host\\(g\\);[^{}]*\\}\\(\\);.*main\\(\\))"
+   (cuda-cxx (string-append "(define n 5000) (define g (make-vector n 1.0))"
+                            "(define s (let ((t 2.0)) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! g i t)) t))"
+                            "(define (main) (display (vector-ref g 3)) 0)")))
   ;; a form given directly: the literal 10 fixes every type
   (define shown
     (with-output-to-string

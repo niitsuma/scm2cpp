@@ -106,11 +106,18 @@ SCM2CPP_FN inline typename std::common_type<A, B>::type max2(A a, B b)
 { typedef typename std::common_type<A, B>::type T; return T(a) < T(b) ? T(b) : T(a); }
 // Scheme's modulo: the result has the sign of the divisor (% gives the
 // sign of the dividend).  The same value as % when the signs agree.
+// In device code by a second division: nvcc 12.9 turns the choice below,
+// for its default architecture and a constant divisor, into r + 1.
 template <class A, class B>
 SCM2CPP_FN inline typename std::common_type<A, B>::type modulo(A a, B b)
 { typedef typename std::common_type<A, B>::type T;
   T r = T(a) % T(b);
-  return (r != 0 && ((r < 0) != (T(b) < 0))) ? r + T(b) : r; }
+#ifdef __CUDA_ARCH__
+  return T(((long long)r + (long long)T(b)) % (long long)T(b));
+#else
+  return (r != 0 && ((r < 0) != (T(b) < 0))) ? r + T(b) : r;
+#endif
+}
 // The types a function template over its vector arguments is written
 // with (shape-templates.scm): the element type of a container or view
 // V, and the wider of two number types (the usual arithmetic conversion).

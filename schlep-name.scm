@@ -284,7 +284,7 @@
        ;; a Scheme name that spells a C++ keyword (case, new, class, int
        ;; ..) gets a suffix no translated name ends with otherwise
        (display (if (or (member s cxx-keywords) (member s c-library-names)
-                        (member s header-namespace-names))
+                        (member s header-namespace-names) (cuda-header-type? s))
                     (string-append s "_scm") s)
                 port)))))
 
@@ -295,6 +295,12 @@
 ;; function omp (orthogonal matching pursuit) stopped compiling there.
 (define header-namespace-names
   '("omp" "ompx"))
+
+;; Types that CUDA's headers declare at global scope (cuda_fp16.h,
+;; vector_types.h): a program's function half did not compile under --cuda.
+(define (cuda-header-type? s)
+  (and (equal? (getenv "SCM2CPP_PARALLEL") "cuda")
+       (regexp-match? #px"^(half2?|dim3|(u?(char|short|int|long|longlong)|float|double)[1-4])$" s)))
 
 ;; Global functions of the C library that the generated code sees through
 ;; the standard headers and that no Scheme builtin of the subset emits:

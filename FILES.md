@@ -128,7 +128,7 @@ scm2cpp-file.scm                          the command line
 | `scm2cpp.hpp` | The single runtime header: streams (`stream_cell<T>`), memoising promises (`promise<F,T>`, `make_promise`, `force` by reference), `integral_image<T,N>`, `make_array`, `span`.  Under `SCM2CPP_MINIMAL` (numeric kernels) it is std-only and nvcc takes it. |
 | `scm2cpp-blas.hpp` | The four binding ops as cblas calls: `blas_gemm` (dgemm with flags, alpha, beta), `blas_gemv`, `blas_syrk` (dsyrk + mirror), `blas_gemm_batched` (a loop of dgemm over contiguous slabs). |
 | `scm2cpp-cublas.hpp` | The same ops as cuBLAS calls over a `device_matrix` uploaded once. |
-| `scm2cpp-cuda.hpp` | The `--cuda` runtime: the registry of device mirrors (`dev`, `need_host`, `wrote_dev`, `wrote_host`, `fresh`, `end_call`), the reduction slots, `min_trip`, the products on device arrays, `SCM2CPP_CUDA_DEBUG`. |
+| `scm2cpp-cuda.hpp` | The `--cuda` runtime: the registry of device mirrors (`dev`, `need_host`, `wrote_dev`, `wrote_host`, `fresh`, `end_call`; `then` and `argument` for a device call in the middle of an expression), the reduction slots, `min_trip`, the products on device arrays, `SCM2CPP_CUDA_DEBUG`. |
 | `usage.cpp`, `list-test.cpp`, `equal-test.cpp` | Hand-written examples of the runtime header. |
 | `ideal/stream-ideal-new.cpp` | The intended shape of generated code for delayed streams, written by hand. |
 

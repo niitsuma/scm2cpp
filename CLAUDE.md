@@ -566,10 +566,18 @@ call (`gram-ridge-solve`); the
    above `cu::min_trip()`, the host loop below), and in every function
    that reaches a device statement (`cuda-active-fns`) each other
    statement is bracketed by `cu::need_host` / `cu::wrote_host`
-   (`cuda-wrap`); the runtime is `scm2cpp-cuda.hpp`, a registry of
+   (`cuda-wrap`; of a statement with device statements inside, what it
+   evaluates itself, `cuda-head`; after a device call in the middle of
+   an expression, `cuda-then`; at the end of a loop's body,
+   `cuda-loop-end`; around a top-level variable, `cuda-definition`);
+   the runtime is `scm2cpp-cuda.hpp`, a registry of
    device mirrors keyed by data pointer (spans carry their length for
-   it).  `SCM2CPP_CUDA_DEBUG=1` synchronises and reports every launch
-   and transfer. Functions go through `cdeffun`;
+   it), so **whatever makes an array must `cu::fresh` it**: a dead
+   array's mirror may be at the same address (`cuda-declared`, and
+   `cu::argument` for one made in an argument list).
+   `SCM2CPP_CUDA_DEBUG=1` synchronises and reports every launch
+   and transfer; `SCM2CPP_CUDA_MIN=1` puts every loop on the device,
+   which is how a program is tried against Racket. Functions go through `cdeffun`;
    expression-position lambdas and named lets become functor structs via
    `clambda`. `clambda` looks the loop's type up in the front-end's
    table rather than re-deriving it relationally (the relational
@@ -668,7 +676,8 @@ array names.
   So is a C library function's name (`rand`) and a namespace of
   `omp.h` (`omp`, `ompx`: GCC 16 declares them, and `scm2cpp.hpp`
   includes `omp.h` under OpenMP), also in the `-M` wrapper and loader:
-  `omp.scm`'s `omp` is `omp_scm`, `lib.omp_scm` in the package.
+  `omp.scm`'s `omp` is `omp_scm`, `lib.omp_scm` in the package.  Under
+  `--cuda` so is a type of CUDA's headers (`half`, `dim3`, `int2`).
 - Column-major flat matrices indexed `j*n+i` suit kernels whose sweeps
   touch one column at a time (see `examples/kernel-only/`).
 - A definition several programs share is written once and taken by
