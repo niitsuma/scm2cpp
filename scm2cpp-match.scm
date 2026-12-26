@@ -355,14 +355,9 @@
     (let ([m (getenv "SCM2CPP_PARALLEL")])
       (if (or in-parallel-loop (not m) (string=? m "thrust") (not (pair? bindings)))
           (cons "" #f)
-          (let* ([var (car (car bindings))]
-                 [carried (filter (lambda (b) (sexp-has? (caddr b) (list (car b))))
-                                  (cdr bindings))]
-                 [reductions (and (null? carried)
-                                  (loop-independent? current-top-fn var `(begin ,@body)
-                                                     (loop-bound bindings pred)))]
+          (let* ([reductions (loop-independent? current-top-fn bindings pred body)]
                  [trip (loop-trip-count bindings pred)]
-                 [inner (inner-work var body)]
+                 [inner (inner-work (caar bindings) body)]
                  [work (cond [(not trip) #f]
                              [(equal? inner 1) trip]
                              [(and (number? trip) (number? inner)) (* trip inner)]
@@ -487,8 +482,7 @@
       (and sh
            (not (and (number? (caddr sh)) (< (caddr sh) 4096)))
            (cuda-kernel-ok? `(begin ,@E) (cuda-device-fns))
-           (let ([reductions (loop-independent? current-top-fn (car sh) `(begin ,@E)
-                                                (loop-bound bindings pred))])
+           (let ([reductions (loop-independent? current-top-fn bindings pred E)])
              (and reductions (andmap (lambda (r) (eq? (cdr r) '+)) reductions))))))
 
   ;; A function that reaches a device statement: a product of the array

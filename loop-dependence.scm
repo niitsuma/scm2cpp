@@ -29,7 +29,7 @@
 (require (only-in "custom-binding.scm" binding-op?))
 (require "write-analysis.scm")
 
-(provide loop-independent? loop-bound scalars-written loop-trip-count inner-work)
+(provide loop-independent? scalars-written loop-trip-count inner-work)
 
 ;; the names a let or do binds: BS its list of bindings
 (define (names-bound bs) (filter-map (lambda (b) (and (pair? b) (car b))) bs))
@@ -78,26 +78,46 @@
     [(? list?) (append-map loop-reads e)]
     [_ '()]))
 
-;; The bound of every counted loop inside E, as written: (do ((k 0 ...))
-;; ((= k p)) ...) contributes p.  Used to recognise a row-major index.
-;;[ja] 式 e の中にある計数 do ループの上限式をすべて集めて返す。
-;;[ja] 行優先の添字 i*S+j の S が内側ループの上限と一致するかの判定に使う。
-(define (inner-loop-bounds e)
-  (cond
-    [(not (pair? e)) '()]
-    [(and (eq? (car e) 'do) (pair? (cdr e)) (pair? (cddr e)))
-     (append (match (car (caddr e))
-               [`(= ,_ ,b) (list b)]
-               [_ '()])
-             (inner-loop-bounds (cdr e)))]
-    [else (append (inner-loop-bounds (car e)) (inner-loop-bounds (cdr e)))]))
+;; What the names bound inside E range over, as (NAME KIND EXPR): the
+;; counter of a loop that runs through 0 .. END-1, whole or in part, up or
+;; down, is (J below END); a name a let gives E is (K is E).  A name that
+;; is neither, or assigned as well, is (X any #f).  Used to recognise a
+;; row-major index.
+;;[ja] 式 e の中で束縛される名前が取る値を (名前 種類 式) で集める。0〜END-1 を動く
+;;[ja] ループ変数は (j below END)、let の名前は (k is 式)、分からないものは (x any #f)。
+;;[ja] 行優先の添字 i*S+j で、j が行 i の中に収まるかの判定に使う。
+(define (inner-names e)
+  (define (from-zero? s) (not (and (real? s) (negative? s))))
+  (define (counter j start step test)
+    (match (list step test)
+      [`((+ ,(== j) ,(? exact-positive-integer?)) (,(or '= '>=) ,(== j) ,end)) #:when (from-zero? start) `(,j below ,end)]
+      [`(,(or `(- ,(== j) 1) `(+ ,(== j) -1)) ,(or `(< ,(== j) 0) `(= ,(== j) -1)))
+       (match start [`(- ,end 1) `(,j below ,end)] [_ `(,j any #f)])]
+      [_ `(,j any #f)]))
+  (match e
+    [`(do ,(? list? bs) ,test ,body ...)
+     (append (for/list ([b bs] #:when (pair? b))
+               (match b [`(,j ,start ,step) (counter j start step (car test))] [_ `(,(car b) any #f)]))
+             (append-map inner-names (append (map cdr (filter pair? bs)) test body)))]
+    [`(let ,(? list? bs) ,body ...)
+     (append (for/list ([b bs] #:when (pair? b)) `(,(car b) is ,(cadr b)))
+             (append-map inner-names (append (map cdr (filter pair? bs)) body)))]
+    [`(set! ,(? symbol? x) ,v) (cons `(,x any #f) (inner-names v))]
+    [(? list?) (append-map inner-names e)]
+    [_ '()]))
 
-;; The names bound or assigned inside E: not the same in every iteration.
-;;[ja] e の中で束縛または代入される名前。反復ごとに値が変わりうる。
+;; The names bound or assigned inside E, a local function's parameters and
+;; a named let's variables too: not the same in every iteration.
+;;[ja] e の中で束縛または代入される名前(局所関数の引数、名前付き let の変数も)。
+;;[ja] 反復ごとに値が変わりうる。
 (define (varying-names e)
   (match e
-    [`(,(or 'let 'let* 'letrec 'do) ,(? list? bs) ,rest ...)
+    [`(,(or 'let 'let* 'letrec 'letrec* 'do) ,(? list? bs) ,rest ...)
      (append (names-bound bs) (append-map varying-names bs) (append-map varying-names rest))]
+    [`(let ,(? symbol? f) ,(? list? bs) ,rest ...)
+     (cons f (varying-names `(let ,bs . ,rest)))]
+    [`(,(or 'lambda 'let-values 'let*-values 'define) ,bound ,rest ...)
+     (append (flatten-symbols bound) (append-map varying-names rest))]
     [`(set! ,(? symbol? x) ,v) (cons x (varying-names v))]
     [(? list?) (append-map varying-names e)]
     [_ '()]))
@@ -126,22 +146,33 @@
     [`(+ ,(? symbol? s) ,off) #:when (and (eq? s var) (free? off)) #t]
     [_ #f]))
 
+;; IDX as a place in the row of VAR, (+ (* VAR STRIDE) REST): the stride
+;; and the rest, or #f.
+(define (row-major idx var)
+  (match idx
+    [`(+ (* ,(== var) ,s) ,rest) (cons s rest)]
+    [`(+ (* ,s ,(== var)) ,rest) (cons s rest)]
+    [_ #f]))
+
 ;; Can two writes into one vector, each landing on its own element per
 ;; iteration, stay apart across iterations?  Yes when the index is the
 ;; same, when the two are VAR and (+ VAR BOUND), and when both stay in the
-;; iteration's own row of one stride.
+;; iteration's own row of one stride, shifted alike: (WINDOW REST STRIDE)
+;; is by how much a write's row is shifted, or `one' for a single place,
+;; which is taken for one of the row itself (a column of the matrix).
 ;;[ja] 1 つのベクタへの 2 つの書き込みが、反復をまたいで同じ要素に当たらないか。
-(define (writes-apart? i1 i2 var bound)
+(define (writes-apart? i1 i2 var bound window)
   (define (up? i)
     (and bound (or (equal? i `(+ ,var ,bound)) (equal? i `(+ ,bound ,var)))))
-  (define (stride i)
-    (match i
-      [`(+ (* ,a ,b) ,_) (cond [(eq? a var) b] [(eq? b var) a] [else #f])]
-      [_ #f]))
   (or (equal? i1 i2)
       (and (eq? i1 var) (up? i2))
       (and (eq? i2 var) (up? i1))
-      (and (stride i1) (equal? (stride i1) (stride i2)))))
+      (match (list (row-major i1 var) (row-major i2 var))
+        [`((,s . ,r1) (,s . ,r2))
+         (let ([w1 (window r1 s)] [w2 (window r2 s)])
+           (define (column? a b) (and (eq? a 'one) (memv b '(one 0)) #t))
+           (and w1 w2 (or (equal? w1 w2) (column? w1 w2) (column? w2 w1))))]
+        [_ #f])))
 
 ;;;; ---------------- reductions ----------------
 
@@ -150,7 +181,8 @@
 ;; the same way; the scan also *reads* the running value -- (vector-set! s
 ;; i acc) -- and so needs the sum of the iterations before it, which a
 ;; reduction's per-thread partial is not.  Annotating one as the other is
-;; silent and wrong: a prefix sum came out as one thread's share.
+;; silent and wrong: a prefix sum came out as one thread's share.  So is
+;; (+ x x), which reads the running value as its increment.
 ;;[ja] スカラー x が、自分自身を更新する set! 以外の場所で読まれて
 ;;[ja] いるかを返す。読まれていればスキャンであって縮約ではないので、
 ;;[ja] reduction 節として扱ってはいけない。
@@ -158,8 +190,8 @@
   (cond
     [(and (pair? e) (eq? (car e) 'set!) (pair? (cdr e)) (eq? (cadr e) x))
      (match (caddr e)
-       [`(,_ ,a ,b) (or (and (not (eq? a x)) (used-outside-updates? x a))
-                        (and (not (eq? b x)) (used-outside-updates? x b)))]
+       [(or (list _ (== x) increment) (list _ increment (== x)))
+        (used-outside-updates? x increment)]
        [other (used-outside-updates? x other)])]
     [(eq? e x) #t]
     [(pair? e) (or (used-outside-updates? x (car e))
@@ -290,20 +322,27 @@
      (and (eq? v v2) (eq? v v3) b)]
     [_ #f]))
 
-;; Can the loop over VAR with body E, in the function FN (its name as
-;; written), run its iterations in any order?  Returns #f, or the
-;; reductions the loop needs, (X . OP) with OP + or *, possibly none.
-;; LIMIT is the loop's loop-bound: it tells (+ (* j LIMIT) VAR) apart for
-;; every j, and VAR from (+ VAR LIMIT).
-;;[ja] 関数 fn(書かれたとおりの名前)の中の、ループ変数 var・本体 e のループの
-;;[ja] 各反復を任意の順で実行できるか。入出力や不明な書き込みがなく、書く要素が
-;;[ja] 反復ごとに単射で、書いた配列を別の添字で読まず、反復をまたぐスカラーが縮約に
+;; Can the loop (do BINDINGS PRED . BODY) of one variable, in the
+;; function FN (its name as written), run its iterations in any order?
+;; Returns #f, or the reductions the loop needs, (X . OP) with OP + or *,
+;; possibly none.
+;;[ja] 関数 fn(書かれたとおりの名前)の中の、変数が 1 つのループの各反復を任意の順で
+;;[ja] 実行できるか。入出力や不明な書き込みがなく、ループが自分の終わりを動かさず、書く
+;;[ja] 要素が反復ごとに単射で、書いた配列を別の添字で読まず、反復をまたぐスカラーが縮約に
 ;;[ja] 限られるとき、必要な縮約 (X . 演算子) のリスト(空もある)を返す。だめなら #f。
-(define (loop-independent? fn var e [limit #f])
+(define (loop-independent? fn bindings pred body)
+  (define var (caar bindings))
+  (define test (car pred))
+  (define e `(begin ,@body))
   (define varying (varying-names e))
   (define (varies? t) (sexp-has? t varying))
-  (define bound (and limit (not (sexp-has? limit (cons var varying))) limit))
-  (define bounds (inner-loop-bounds e))
+  ;; one value for the whole loop: strides and extents must be
+  (define (steady? t) (not (sexp-has? t (cons var varying))))
+  ;; the loop's own bound tells (+ (* j BOUND) VAR) apart for every j,
+  ;; and VAR from (+ VAR BOUND); an inner loop's, (+ (* VAR BOUND) j)
+  (define bound (let ([b (loop-bound bindings pred)]) (and b (steady? b) b)))
+  (define names (inner-names e))
+  (define bounds (filter-map (lambda (n) (match n [`(,_ below ,b) (and (steady? b) b)] [_ #f])) names))
   (define writes (loop-writes e))
   (define vec-writes (filter (lambda (w) (eq? (car w) 'vec)) writes))
   (define reductions
@@ -312,21 +351,52 @@
   (define (root-name v) (alias-name (vref-root v)))
   (define (class-of w) (vector-class fn (cadr w)))
   (define (every-write ok?) (andmap ok? vec-writes))
+  (define written (remove-duplicates (append-map class-of vec-writes)))
 
+  ;; The iterations are counted before the first one runs, so the loop
+  ;; must not move its own end: the test reads nothing the body writes.
+  (define (end-stays?)
+    (and (steady? (remq* (list var) (flatten-symbols test)))
+         (not (hidden-access? test written))
+         (andmap (lambda (r) (not (memq (root-name (car r)) written))) (loop-reads test))))
+
+  ;; Where (+ (* VAR STRIDE) T) lies: `one' for one value of T for the
+  ;; whole loop, the same place of every row; 0 for a place in VAR's row; C
+  ;; for a place in it plus C, all rows shifted alike; or #f.  A counter
+  ;; must end at the stride, or at VAR where the stride is VAR's own end (a
+  ;; triangle).  (* 2 j) may leave the row, and an index read from an array
+  ;; or handed back by a function may be anything.
+  (define (window t stride)
+    (define (ends-there? end)
+      (or (equal? end stride)
+          (and (equal? stride bound) (member end (list var `(+ ,var 1))) #t)))
+    (define (every-range x ok?)
+      (let ([ranges (filter (lambda (n) (eq? (car n) x)) names)])
+        (and (pair? ranges) (andmap ok? ranges))))
+    (define (place? t)
+      (match t
+        [(? symbol? x) (every-range x (match-lambda [`(,_ below ,end) (ends-there? end)]
+                                                    [`(,_ is ,v) (or (steady? v) (place? v))]
+                                                    [_ #f]))]
+        [`(modulo ,_ ,b) (equal? b stride)]
+        ;; a remainder is below zero where its operand is
+        [`(remainder ,(? symbol? x) ,b) (and (equal? b stride) (every-range x (lambda (n) (eq? (cadr n) 'below))))]
+        [_ #f]))
+    (cond [(not (varies? t)) 'one]
+          [(place? t) 0]
+          [else (match t
+                  [`(+ ,c ,p) (cond [(and (steady? c) (place? p)) c]
+                                    [(and (steady? p) (place? c)) p]
+                                    [else #f])]
+                  [_ #f])]))
   ;; OFF in (+ OFF VAR) must be one value for the whole loop: with an
   ;; inner loop's counter there, (+ i j) is one element for several i.
   (define (one-offset? w)
     (match (caddr w)
-      ;; REST is taken for a place in the row, but not a multiple of
-      ;; something that varies: (* 2 j) leaves it
       [`(+ (* ,a ,b) ,rest)
        #:when (or (and (eq? a var) (member b bounds))
                   (and (eq? b var) (member a bounds)))
-       (let in-row ([t rest])
-         (match t
-           [`(+ ,x ,y) (and (in-row x) (in-row y))]
-           [`(* ,_ ...) (not (varies? t))]
-           [_ #t]))]
+       (window rest (if (eq? a var) b a))]
       ;; a term that varies must be a multiple of BOUND
       [`(+ ,a ,b)
        (let term ([t (if (eq? b var) a b)])
@@ -342,7 +412,7 @@
       (every-write (lambda (w2)
                      (or (eq? w1 w2)
                          (not (memq (root-name (cadr w2)) c))
-                         (writes-apart? (caddr w1) (caddr w2) var bound))))))
+                         (writes-apart? (caddr w1) (caddr w2) var bound window))))))
   ;; A row bound by a let is its array's row (row-alias-root): a write
   ;; through it, or a write to an array whose rows the loop reads through
   ;; one, is a write this test cannot place.
@@ -370,9 +440,10 @@
       (and (eq? (vref-root v) (vref-root u)) (= (vref-depth v) (vref-depth u)) (equal? (caddr w) idx)))
     (every-write (lambda (w) (or (other-vector? w) (same-element? w)))))
 
-  (and (not (does-io? e))
-       (not (calls-mutating-function? e))
-       (not (hidden-access? e (remove-duplicates (append-map class-of vec-writes))))
+  (and (not (does-io? (cons test e)))
+       (not (calls-mutating-function? (cons test e)))
+       (not (hidden-access? e written))
+       (end-stays?)
        (every-write one-offset?)
        (every-write apart-from-others?)
        (rows-by-name-untouched?)
@@ -437,19 +508,20 @@
         [_ #f]))
     (match (first-do (hash-ref top-function-forms f))
       [`(do ,(and bs `((,i . ,_) . ,_)) ,pred ,body ...)
-       (loop-independent? f i `(begin ,@body) (loop-bound bs pred))]))
-  ;; the loop over i from 0 up to n with this body, in a program with a
-  ;; function that writes its vector, one that does not, and one that
+       (loop-independent? f bs pred body)]))
+  ;; the loop over i from 0 up to END with this body, in a program with
+  ;; a function that writes its vector, one that does not, and one that
   ;; reads a global vector
-  (define (over-i . body)
+  (define (over-i-to end . body)
     (verdict `(begin
                 (define tab (make-vector 9 0.0))
                 (define (put! v k) (vector-set! v k 1.0))
                 (define (get v k) (* 2.0 (vector-ref v k)))
                 (define (look k) (vector-ref tab k))
                 (define (f x y a n m g)
-                  (let ((s 0.0) (p 1.0)) (do ((i 0 (+ i 1))) ((= i n)) ,@body))))
+                  (let ((s 0.0) (p 1.0)) (do ((i 0 (+ i 1))) ((= i ,end)) ,@body))))
              'f))
+  (define (over-i . body) (apply over-i-to 'n body))
   (define x_i '(vector-ref x i))
   ;; its own element of y, from any element of x
   (check-equal? (over-i `(vector-set! y i (+ ,x_i (vector-ref x 0)))) '())
@@ -469,10 +541,61 @@
   (check-false (over-j '(+ i j)))
   (check-equal? (over-j '(+ (* j n) i)) '())
   (check-false (over-j '(+ (* j m) i)))
+  ;; ... which must stay in its row: a counter that ends elsewhere, though
+  ;; another loop runs to the stride, or that is shifted
+  (define (in-row end place)
+    (over-i `(do ((j 0 (+ j 1))) ((= j ,end)) (vector-set! a (+ (* i m) ,place) 0.0))
+            '(do ((k 0 (+ k 1))) ((= k m)) (vector-set! x (+ (* i m) k) 0.0))))
+  (check-equal? (in-row 'm 'j) '())
+  (check-equal? (in-row 'g '(remainder j m)) '())
+  (check-false (in-row 'g 'j))
+  ;; all rows shifted alike, or two writes shifted by different amounts
+  (check-equal? (in-row 'm '(+ j 1)) '())
+  (check-false (over-i '(do ((j 0 (+ j 1))) ((= j m))
+                          (vector-set! a (+ (* i m) (+ j 1)) 0.0) (vector-set! a (+ (* i m) j) 1.0))))
+  (check-false (over-i '(vector-set! a (+ (* i m) 0) 0.0)
+                       '(do ((j 0 (+ j 1))) ((= j m)) (vector-set! a (+ (* i m) (+ j 1)) 1.0))))
+  (check-equal? (over-i '(vector-set! a (+ (* i m) g) 0.0)
+                        '(do ((j 0 (+ j 1))) ((= j m)) (vector-set! a (+ (* i m) j) 1.0))) '())
+  (check-false (in-row 'm '(* 2 j)))
+  (check-false (in-row 'm '(vector-ref y j)))
+  (check-false (in-row 'm '(look j)))
+  (check-equal? (in-row 'g '(modulo (- j n) m)) '())
+  (check-false (in-row 'g '(remainder (- j n) m)))
+  ;; the counter may run down, or by twos, and may have another name
+  (define (beside-row . body)
+    (apply over-i '(do ((k 0 (+ k 1))) ((= k m)) (vector-set! x (+ (* i m) k) 0.0)) body))
+  (define (down from) `(do ((j ,from (- j 1))) ((< j 0)) (vector-set! a (+ (* i m) j) 0.0)))
+  (define (by-twos end) `(do ((j 0 (+ j 2))) ((>= j ,end)) (vector-set! a (+ (* i m) j) 0.0)))
+  (define (named v) `(do ((j 0 (+ j 1))) ((= j m)) (let ((r ,v)) (vector-set! a (+ (* i m) r) 0.0))))
+  (for ([body (list (down '(- m 1)) (by-twos 'm) (named 'j))])
+    (check-equal? (beside-row body) '()))
+  (for ([body (list (down 'm) (by-twos 'g) (named '(* 2 j)) (named '(look j)) (named '(- n i)))])
+    (check-false (beside-row body)))
+  ;; the parameter of a local function, of a loop that is no tail call
+  (check-false (beside-row '(let ((put (lambda (r) (vector-set! a (+ (* i m) r) 0.0))))
+                              (do ((j 0 (+ j 1))) ((= j g)) (put j)))))
+  (check-false (beside-row '(let next ((r 0))
+                              (if (< r g) (begin (vector-set! a (+ (* i m) r) 0.0) (+ 1 (next (+ r 1)))) 0))))
+  (check-false (beside-row '(let ((r 0))
+                              (do ((j 0 (+ j 1))) ((= j g))
+                                (vector-set! a (+ (* i m) r) 0.0) (set! r (+ r 1))))))
+  ;; ... and one stride for every row
+  (check-false (over-i `(let ((k (- n i)))
+                          (do ((j 0 (+ j 1))) ((= j k)) (vector-set! a (+ (* i k) j) 0.0)))))
+  (check-false (over-i `(do ((j 0 (+ j 1))) ((= j (- n i))) (vector-set! a (+ (* i (- n i)) j) 0.0))))
+  ;; an end the loop itself moves: an element it writes, a sum it keeps
+  (check-equal? (over-i-to '(vector-ref x 0) `(vector-set! y i ,x_i)) '())
+  (check-false (over-i-to '(vector-ref y 0) `(vector-set! y i ,x_i)))
+  (check-false (over-i-to '(get y 0) `(vector-set! y i ,x_i)))
+  (check-false (over-i-to 'm '(set! m (+ m -1))))
+  (check-equal? (over-i-to '(vector-length y) `(vector-set! y i ,x_i)) '())
   ;; reductions, and a scan, which reads the running value
   (check-equal? (over-i `(set! s (+ s ,x_i)) `(set! p (* p ,x_i))) '((s . +) (p . *)))
   (check-false (over-i `(set! s (+ s ,x_i)) '(vector-set! y i s)))
   (check-false (over-i `(set! s ,x_i)))
+  (check-false (over-i '(set! s (+ s s))))
+  (check-false (over-i `(set! p (* (+ p ,x_i) p))))
   (check-equal? (over-i `(let ((t ,x_i)) (set! t (* t t)) (vector-set! y i t))) '())
   (check-equal? (scalars-written '(begin (set! s 1) (let ((t 0)) (set! t 2) (set! s t)))) '(s))
   ;; output, and calls: of a function that writes, of one that reads, of
