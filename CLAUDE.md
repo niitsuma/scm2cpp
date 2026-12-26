@@ -412,7 +412,8 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    the symbol, never by `(function . name)`, and make new names with
    `gensym` or `scope-respell`.
 2b. **Pre-pass** (`rewrite-named-let` in `rewrite-forms.scm`, with
-   `operator-values`, `lift-letrecs`, `assign-convert` and
+   `operator-values`, `lift-letrecs`, `index-repointed-rows`,
+   `assign-convert` and
    `one-function-per-vector-shape`, which copies a function called with
    vectors of several element types, one copy per type; the copies are
    written as one C++ template at the very end, on the finished text,
@@ -563,10 +564,13 @@ call (`gram-ridge-solve`); the
    deriver does not return on deeply nested bodies). Output is indented
    by `astyle` if present.
 
-Cross-cutting analyses inside `scm2cpp-match.scm`:
+Cross-cutting analyses.  What the text of the program answers without
+types is in `write-analysis.scm` and `shared-rows.scm` (each with a
+`module+ test`); what needs the types is inside `scm2cpp-match.scm`:
 
 - **Mutation summaries** (`compute-mutation-summaries!`,
-  `mutation-summary`, `stmt-writes?`): per function, which parameter
+  `mutation-summary`, `stmt-writes?`, in `write-analysis.scm`): per
+  function, which parameter
   indices it writes, as a fixpoint over calls. This drives everything
   const: container parameters a function never writes are emitted
   `const T&`; functor captures the body never writes are `const T&`
@@ -578,17 +582,25 @@ Cross-cutting analyses inside `scm2cpp-match.scm`:
   and binding-declared types pass by `&` so callee writes reach the
   caller. Streams and integral images are deliberately not in this set
   (temporaries must still bind).
-- **Rows bound by a let are the array's rows** (`row-alias-root`,
-  `clet-binding`): `(let ((row (vector-ref m i))) ..)` is `const T &` or
+- **Rows bound by a let are the array's rows** (`row-alias-root` in
+  `write-analysis.scm`, `clet-binding`): `(let ((row (vector-ref m i))) ..)` is `const T &` or
   `T &` to `m[i]`, and a write through the row counts as a write of `m`
   (mutation summaries, `stmt-writes?`, the parallel-loop test). A row
   re-pointed by `set!`, captured by a lambda, or whose array is
   re-pointed, handed whole to a call or has the row replaced in scope
   stays a copy, with a warning -- except that a row re-pointed only to
   rows of the same place, or captured, is first rewritten to its index
-  (`index-repointed-rows`, before `assign-convert`). Writing into rows
-  that `(make-vector n row)` shares in Scheme, without replacing any,
-  draws a warning (C++ has a copy per slot).
+  (`index-repointed-rows` in `rewrite-forms.scm`, before
+  `assign-convert`).
+- **One row in two places** (`shared-kind`, `clet-binding`; the
+  questions that need no types are `shared-rows.scm`'s): rows that
+  Scheme shares -- `(make-vector n row)`, a named vector put into a slot
+  and used again, a row moved to a second slot -- and that are written
+  are declared as `scm2cpp::shared` handles when the array stays in its
+  function (`rows-local?`: indexed, measured, handed to functions of
+  the program, captured, handed back) and the arrays do not go to a
+  device (`shared-here?`); otherwise a warning says that C++ has a copy
+  per slot.
 - **Integral images** (`integ-*`): `-I` recognises box-sum-from-origin
   nests of any rank (the rank is discovered by peeling loops, not
   declared) and rewrites them to summed-area-table build+query.

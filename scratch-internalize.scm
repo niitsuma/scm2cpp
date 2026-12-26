@@ -22,7 +22,7 @@
 ;;;; guesses.
 
 (provide internalize-scratch)
-(require (file "scm2cpp-match.scm"))
+(require (file "write-analysis.scm"))
 
 (define (walk-collect f e)
   (let loop ([e e] [acc '()])

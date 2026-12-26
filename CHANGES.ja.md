@@ -5975,3 +5975,41 @@ g++ でホスト実行にした `-P gpu`(`-fopenmp`)と `-P acc`(`-fopenacc`)は
 検査:作り直したパッケージを別の環境に入れて `check-wheel.py`(出力は 0.24.0 と同じ)、`check-sklearn.py`
 (estimators=55 failing=0)、`check-derived.py`、`check-classifiers.py`、`check-gpu.py`。`run-tests.sh` は
 PASS=375。
+
+### 215. 解析と「行の共有」の読み手を出力器から別のモジュールに分ける(リファクタリング)
+
+`scm2cpp-match.scm` は §203〜§213 で 5106 行から 5731 行に増えていた。型を使わずにプログラムの文面だけで
+答えられる部分を 2 つのモジュールに移した。翻訳結果は変わらない。`scm2cpp-match.scm` は 4714 行になった。
+
+- `write-analysis.scm`(新規)。プログラムが何を書き換えるかの解析、約 680 行: 変更の要約(`mutation-summary`、
+  `stmt-writes?`、`expr-mutated-params`)、`let` で束縛した行の別名(`row-alias-root`)、並列ループの依存判定が
+  ループの外から必要とする事実(`same-vector`、`fn-globals-read`・`fn-globals-written`)、仮引数の生存
+  (`compute-param-liveness!`)。出力器は名前の付け替えの逆を `set-alias-name-fn!` で渡す(これまでは変数への
+  `set!`)。`test-liveness.rkt` と `scratch-internalize.scm` は出力器ではなくこのモジュールを読む。出力器は
+  これらの関数を provide しなくなった。
+- `index-repointed-rows`(§187、付け替える行・捕まえる行を添字に)を `rewrite-forms.scm` に移した。§202 では
+  書き込み解析の表を引くために出力器に残していた。`rewrite-forms.scm` の先頭の一覧どおりの置き場所になった。
+- `shared-rows.scm`(新規)。§206〜§212 の「1 本の行が 2 か所にある形」のうち型の要らない問い、約 250 行:
+  `row-stores`・`used-after-store?`(名前の付いたベクタを枠に入れてまた使う)、`moves-row?`・`moved-by-call?`
+  (行を別の枠に移す)、`row-writes`、`rows-local?`(配列が関数の中に閉じている)、`tail-bound-var`・
+  `return-held-ok?`(作った配列を返す)と、書き直し(`emit-settled`)のあいだ保つ表(`shared-param-ok?`、
+  `shared-return-types`)。型が要る判断(`shared-kind`、`nested-rows?`、`elements-written?`)と宣言の出力
+  (`shared-declaration`、`clet-binding`)は出力器に残る。
+  - 関数が返す配列の候補(`return-candidate`)と、問い合わせ中の印(`rows-local-asking`)は、`set!` する変数から
+    パラメータにした。`cdeffun` は本体を `parameterize` の中で出す。途中でエラーになっても値が残らない。
+  - `let`・`let*` の束縛が見える範囲を求める同じ式が 3 か所にあったのを `scope-after` 1 つにした。
+- `-P` の方式の判定。`(getenv "SCM2CPP_PARALLEL")` との比較が出力器の 7 か所に散っていたのを `parallel-mode?`
+  1 つにした(`(parallel-mode? "thrust" "gpu")` など)。
+
+翻訳結果が変わらないことの確認:
+
+- 出力器から消えた 1,069 行は、書き換えた約 50 行を除いて、新しい置き場所に同じ文面で入っている。
+- 移したコードの中の名前が、移す前と同じ定義を指す。モジュールごとに `identifier-binding` を比べた
+  (`srfi/1` と `racket` で意味の違う名前の取り違えや、出力器の局所定義を指していた名前がないこと)。
+- `examples/`・`probe/`・`bench/` の 194 本を 6 方式(通常、`-P omp`、`--cuda`、`-P gpu`、`-P acc`、
+  `-P thrust`)、小さなプログラム 761 本を 2 方式(通常、`-P omp`)、カーネル 59 本を `-M` と `--derive` で
+  翻訳し、変更の前後で生成物(`.hpp`・`.cpp`・`_capi.cpp`・`.py`)と警告・エラーの行を比べた。すべて同じ
+  (gensym の番号を除く)。
+
+試験: 2 つのモジュールに `module+ test`(59 件)。`match-unit` と一緒に走る(94 件から 153 件)。`run-tests.sh` は
+PASS=375(件数は変わらない)。
