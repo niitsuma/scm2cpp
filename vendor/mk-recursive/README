@@ -38,3 +38,7 @@ because prefix-S reads deltas off its tails. Lookup is the operation that
 dominates, and it is constant time now. On the covariance lasso kernel this
 is the difference between not finishing in half an hour and finishing in
 seventy seconds.
+
+And a last one: symbolo and numbero keep no constraint for a term that is a
+symbol, or a number, already.  Such a constraint can only hold, and every
+later unification checked all of them again.

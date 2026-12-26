@@ -352,6 +352,19 @@ f64vector	;inexact real
 	)
       ))))
 
+;; The entries of the environment NEW that OLD does not have, in order.
+;; An environment holds every variable met so far and this is asked at
+;; every definition and binding, so OLD is looked up in a hash: pair by
+;; pair (remove*) it was 90% of the time of a program of 3000 lines.
+;;[ja] 環境 NEW のうち OLD に無い項目を順に返す。環境はそれまでの全変数を
+;;[ja] 持ち、定義と束縛のたびに問われるので、OLD はハッシュで引く。
+(define (entries-added old new)
+  (if (eq? old new)
+      '()
+      (let ([had (make-hash)])
+	(for ([e (in-list old)]) (hash-set! had e #t))
+	(for/list ([e (in-list new)] #:unless (hash-ref had e #f)) e))))
+
 (define (alphac expr env freev env-apend-after)
   ;; (define env-apend-after null) ;;not in current scove var env
   (define (addedenv add-env) (append add-env env))
@@ -372,12 +385,11 @@ f64vector	;inexact real
       (set! env oev) (set! freev ofv) (set! env-apend-after oav)  oex)) 
   (define (ac e) (ace e env)) ;ac=alpha-conv simple
   (define (acea ex ev) (let-values ([(oex oev ofv oav) (alphac ex ev freev env-apend-after)]) ;;add sub tree env to after current scope env
-    (let* ([ev-deff (remove* ev oev)] ;;ev = previous env before call alphac
-	   [av-deff (remove* env-apend-after oav)]
+    (let* ([ev-deff (entries-added ev oev)] ;;ev = previous env before call alphac
+	   [av-deff (entries-added env-apend-after oav)]
 	   [av-new (append av-deff ev-deff env-apend-after)]
 	   )
       ;(display (list 'acea  oex oev ofv oav ev-deff av-deff))(newline)		 
-      ;; (set! env-apend-after  (append (remove* ev oev) oav )) 
       (set! env-apend-after av-new) ;;ev = previous env before call alphac
       (set! freev ofv)
       ;(display (list 'acea2  env freev env-apend-after ev))(newline)
