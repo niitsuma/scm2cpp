@@ -29,7 +29,10 @@ per processor by default, at most six).  Every check writes under
 at once need two such directories and two result files.  The script runs
 `raco make` first; by hand in a fresh copy of the tree do the same
 (`raco make scm2cpp-file.scm`), or every translation compiles the
-translator in memory, 16 seconds instead of under 2.
+translator in memory, 16 seconds instead of under 2.  A copy made with
+`cp -r` brings `compiled/` and `tools/compiled/` along; delete them
+there first.  They name the files of the tree they came from, so `raco
+make` looks at those and finds nothing to do.
 
 Translate and run one program (what the suite does with each file of
 `CASES=` in `run-tests.sh`, and then compares the output with Racket's by

@@ -2026,11 +2026,6 @@
                         "*" (string-join (map cexp-num (cons b cs)) "*") ")"))]
       [_ (cexp e)]))
 
-  ;;[ja] 式の翻訳。match の巨大 cond。リテラル・変数・算術・vector-ref・
-  ;;[ja] if(値位置)・let(束縛→ 先行文として積む)・関数適用など。
-  ;;[ja] 「式の中に文が要る」場面は add-pre-cexp で外へ逃がす。
-  ;; the declaration or a vector-set! of an int64-elements array: its
-  ;; integer elements, at every depth, are std::int64_t
   ;; an integer literal, or a variable whose type is an integer's
   (define (exact-int-operand? e)
     (cond [(exact-integer? e) #t]
@@ -2143,6 +2138,11 @@
   ;; does the vector type T hold doubles, in its rows if it has rows?
   (define (holds-doubles? t)
     (match t [`(make-vector ,_ ,e) (holds-doubles? e)] [#f #f] [_ (equal? (cpptype-elem t) "double")]))
+  ;; The C++ of an expression.  What needs statements before it is moved
+  ;; out by add-pre-cexp.  In the declaration of an int64-elements array,
+  ;; and in a vector-set! of one, the integer elements are std::int64_t
+  ;; at every depth.
+  ;;[ja] 式の翻訳。「式の中に文が要る」場面は add-pre-cexp で外へ逃がす。
   (define (cexp expr [t-ref NoType])
     (if (and (not (int64-now))
              (match expr
@@ -2152,31 +2152,30 @@
                [_ #f]))
         (parameterize ([int64-now #t]) (cuda-then expr (cexp-main expr t-ref)))
         (cuda-then expr (cexp-main expr t-ref))))
+  ;; The groups below are asked in this order, and the first that knows
+  ;; the form writes it (#f: not one of its forms).  An operation declared
+  ;; by a binding goes before the operators, so it may have the name of
+  ;; one; what no group knows is a let, a lambda or a call.
+  ;;[ja] 式の種類ごとの関数に順に尋ね、その形を扱うものが C++ を書く(扱わなければ #f)。
   (define (cexp-main expr [t-ref NoType])
-    (match
-     expr
+    (or (cexp-declared-op expr) (cexp-datum expr)
+	(cexp-arithmetic expr) (cexp-truth expr) (cexp-statement expr)
+	(cexp-container expr) (cexp-table expr) (cexp-definition expr)
+	(cexp-runtime-call expr)
+	(cexp-with-local-analysis expr t-ref)))
+
+  (define (cexp-declared-op expr)
+    (match expr
      ;; An operation a user binding declared: emit its C++ template over the
-     ;; translated operands. At the head of the match for the same reason as
-     ;; the stream clauses below -- later clauses match calls first.
+     ;; translated operands.
      [`(,(? binding-op? BOP) ,BARGS ...)
       (for ([h (binding-op-headers BOP)]) (c-includes-add h))
       (apply format (binding-op-cpp BOP) (map (lambda (a) (cexp a)) BARGS))]
-     ;; (cons a (delay b)) is a stream; wrap b in a C++11 lambda so it stays
-     ;; delayed. Alpha conversion wraps an anonymous lambda as
-     ;; (let ((L (lambda () ...))) L), so accept that shape too. This must sit
-     ;; at the head of the match: a local-analysis variant and the function
-     ;; name table both match cons first.
-     [`(cons ,A (let ((,L (lambda () ,B ...))) ,L2))
-      #:when (eq? L L2)
-      (c-includes-adds (list "<functional>" "\"scm2cpp.hpp\""))
-      (format "scm2cpp::make_stream(~a,[=]() { return ~a; })"
-	      (cexp A)
-	      (cexp (if (= 1 (length B)) (car B) (cons 'begin B))))]
-     [`(cons ,A (lambda () ,B ...))
-      (c-includes-adds (list "<functional>" "\"scm2cpp.hpp\""))
-      (format "scm2cpp::make_stream(~a,[=]() { return ~a; })"
-	      (cexp A)
-	      (cexp (if (= 1 (length B)) (car B) (cons 'begin B))))]
+     [_ #f]))
+
+  ;; Constants and names.
+  (define (cexp-datum expr)
+    (match expr
      [(? boolean? X) (if (equal? X #t) "true" "false" ) ]
      ;; Scheme prints infinities as +inf.0/-inf.0, which C++ cannot
      ;; read back; NaN likewise. Every other number keeps its printed
@@ -2191,14 +2190,13 @@
             [else (number->string X)]) ]
      [(? string? X) (string-append "\"" (c-escape X) "\"")]
      [(? char? X)   (string-append "'" (c-escape (string X)) "'")]
-
      [(? symbol? X)  (cname X)]
-      ;; (if (eq? t-ref NoType)  (cname X)
-      ;; 	  (let ([tx (vtype X)])	
-      ;; 	    (if (equal? t-ref tx) (cname X)
-      ;; 		(str-a (cpptyp t-ref) "(" (cname X) ")"))))]
+     [`(quote ,(? symbol? X) ) (format  "scm2cpp::symbol(\"~a\")" X) ]
+     [_ #f]))
 
-
+  ;; Operators whose value is a number.
+  (define (cexp-arithmetic expr)
+    (match expr
      ;; Parenthesised, unlike the arithmetic default below: an operand
      ;; embedded in a further expression (e.g. (* 1.0 (remainder x n))) needs
      ;; its own precedence protected, since % and * bind at the same level
@@ -2226,7 +2224,6 @@
 		     ")") ]
      [`(bitwise-not ,X) (format "(~~(~a))" (cexp-int X)) ]
      [`(arithmetic-shift ,X ,K) (format "scm2cpp::shift(~a, ~a)" (cexp-int X) (cexp-int K)) ]
-     [`(integer? ,X) (format "scm2cpp::is_integer(~a)" (cexp-num X)) ]
      ;; (expt x y) is the C library's pow, as numerical code written in C
      ;; calls it (scikit-learn's invscaling step, eta0 / pow(t, power_t))
      ;; Two integers: the exact power, as Scheme's (scm2cpp::expt).
@@ -2239,48 +2236,12 @@
      ;; (exact->inexact n) is the conversion to double; unlike (* 1.0 n)
      ;; it leaves the type of n alone (a float-op in type-infer-hm.scm)
      [`(exact->inexact ,X) (format "double(~a)" (cexp-num X)) ]
-     ;; C++ containers copy by value; the copy IS the expression.
-     [`(vector-copy ,X) (format "(~a)" (cexp X)) ]
      [`(max ,X ,Y) (format "scm2cpp::max2( ~a , ~a )" (cexp-num X) (cexp-num Y)) ]
      [`(min ,X ,Y) (format "scm2cpp::min2( ~a , ~a )" (cexp-num X) (cexp-num Y)) ]
      ;; three or more: folded from the left
      [`(max ,X ,Y ,Z ,R ...) (cexp `(max (max ,X ,Y) ,Z ,@R))]
      [`(min ,X ,Y ,Z ,R ...) (cexp `(min (min ,X ,Y) ,Z ,@R))]
      [ (list (? op-float->float? Op) X) (c-includes-add "<math.h>") (format "~a(~a)" Op (cexp X ))  ]
-     [`(not ,X) (format "!(~a)" (cexp X)) ]
-     ;; and and or become the C++ short-circuit operators, so the operands are
-     ;; evaluated in the same order and only as far as needed.  With no operand
-     ;; Scheme gives #t and #f respectively.
-     [`(and) "true"]
-     [`(or)  "false"]
-     [`(and ,E ...) (warn-numeric-truth 'and E) (format "(~a)" (string-join (map cexp E) " && "))]
-     [`(or  ,E ...) (warn-numeric-truth 'or E) (format "(~a)" (string-join (map cexp E) " || "))]
-     [`(,(and op (or 'char=? 'char<? 'char>? 'char<=? 'char>=?)) ,X ,Y)
-      (format "(~a ~a ~a)" (cexp X)
-	      (case op [(char=?) "=="] [(char<?) "<"] [(char>?) ">"] [(char<=?) "<="] [else ">="])
-	      (cexp Y))]
-     [`(zero? ,X) (format "(~a == 0 )" (cexp-num  X)) ]
-     [`(positive? ,X) (format "(~a > 0 )" (cexp-num  X)) ]
-     [`(negative? ,X) (format "(~a < 0 )" (cexp-num  X)) ]
-     [`(even? ,X) (format "(~a % 2 == 0 )" (cexp-int  X)) ]
-     [`(odd? ,X) (format "(~a % 2 != 0 )" (cexp-int  X)) ]
-     ;; (< a b c): every neighbouring pair.  The middle operands are
-     ;; written twice, so only names and constants; anything else is left
-     ;; to fail as before rather than be evaluated twice.
-     [`( ,(? op-num-num-bool? Op) ,X ,Y ,Z ,R ...)
-      #:when (andmap (lambda (e) (not (pair? e))) (cons Y (cons Z R)))
-      (let ([xs (cons X (cons Y (cons Z R)))])
-	(cexp `(and ,@(map (lambda (a b) (list Op a b)) (drop-right xs 1) (cdr xs)))))]
-     ;; begin where a value is wanted: the forms in order, the last
-     ;; form's value, by value (a closure called on the spot)
-     [`(begin ,E) (cexp E)]
-     ;; ending in output it has no value to return (a stream has no copy)
-     [`(begin ,E1 ,Es ... ,(and L (list* (or 'display 'newline) _)))
-      (format "([&]{ ~a; }())" (string-join (map cexp (append (list E1) Es (list L))) "; "))]
-     [`(begin ,E1 ,E2 ,R ...)
-      (let ([es (cons E1 (cons E2 R))])
-	(format "([&]{ ~a; return ~a; }())"
-		(string-join (map cexp (drop-right es 1)) "; ") (cexp (last es))))]
      ;; One argument is a separate case.  The variadic clause below joins the
      ;; operands with the operator, and string-join emits no separator when the
      ;; list holds a single element, so (- x) came out as (x): the negation was
@@ -2308,17 +2269,127 @@
 				    (let ([s (cexp-num v)])
 				      (if (and (eq? Op '-) (> i 0) (regexp-match? #rx"^-" s)) (format "(~a)" s) s)))
 				  (symbol->string Op)) ")")]
+     [_ #f]))
+
+  ;; Operators whose value is a truth value.
+  (define (cexp-truth expr)
+    (match expr
+     [`(not ,X) (format "!(~a)" (cexp X)) ]
+     ;; and and or become the C++ short-circuit operators, so the operands are
+     ;; evaluated in the same order and only as far as needed.  With no operand
+     ;; Scheme gives #t and #f respectively.
+     [`(and) "true"]
+     [`(or)  "false"]
+     [`(and ,E ...) (warn-numeric-truth 'and E) (format "(~a)" (string-join (map cexp E) " && "))]
+     [`(or  ,E ...) (warn-numeric-truth 'or E) (format "(~a)" (string-join (map cexp E) " || "))]
+     [`(,(and op (or 'char=? 'char<? 'char>? 'char<=? 'char>=?)) ,X ,Y)
+      (format "(~a ~a ~a)" (cexp X)
+	      (case op [(char=?) "=="] [(char<?) "<"] [(char>?) ">"] [(char<=?) "<="] [else ">="])
+	      (cexp Y))]
+     [`(zero? ,X) (format "(~a == 0 )" (cexp-num  X)) ]
+     [`(positive? ,X) (format "(~a > 0 )" (cexp-num  X)) ]
+     [`(negative? ,X) (format "(~a < 0 )" (cexp-num  X)) ]
+     [`(even? ,X) (format "(~a % 2 == 0 )" (cexp-int  X)) ]
+     [`(integer? ,X) (format "scm2cpp::is_integer(~a)" (cexp-num X)) ]
+     [`(odd? ,X) (format "(~a % 2 != 0 )" (cexp-int  X)) ]
+     ;; (< a b c): every neighbouring pair.  The middle operands are
+     ;; written twice, so only names and constants; anything else is left
+     ;; to fail as before rather than be evaluated twice.
+     [`( ,(? op-num-num-bool? Op) ,X ,Y ,Z ,R ...)
+      #:when (andmap (lambda (e) (not (pair? e))) (cons Y (cons Z R)))
+      (let ([xs (cons X (cons Y (cons Z R)))])
+	(cexp `(and ,@(map (lambda (a b) (list Op a b)) (drop-right xs 1) (cdr xs)))))]
      [`( ,(? op-num-num-bool? Op) ,X ,Y) 
       (when (equal? Op '=) (set! Op '==))
       (format "~a ~a ~a" (cexp X) Op (cexp Y))]
-     ;; [`(lambda ,params ,E ... ) 
-     ;;  (clambda expr (gensym 'lambda) #false #false) ]
+     [_ #f]))
+
+  ;; What is done in order or by choice, a set!, and output.
+  (define (cexp-statement expr)
+    (match expr
+     ;; begin where a value is wanted: the forms in order, the last
+     ;; form's value, by value (a closure called on the spot)
+     [`(begin ,E) (cexp E)]
+     ;; ending in output it has no value to return (a stream has no copy)
+     [`(begin ,E1 ,Es ... ,(and L (list* (or 'display 'newline) _)))
+      (format "([&]{ ~a; }())" (string-join (map cexp (append (list E1) Es (list L))) "; "))]
+     [`(begin ,E1 ,E2 ,R ...)
+      (let ([es (cons E1 (cons E2 R))])
+	(format "([&]{ ~a; return ~a; }())"
+		(string-join (map cexp (drop-right es 1)) "; ") (cexp (last es))))]
+     [`(if ,E1 ,E2 ,E3)	(format "( ( ~a ) ? (~a) : (~a) )" (cexp E1) (cexp E2) (cexp E3)) ]
+     [`(cond (,X ,E) ...)
+     	(format 
+     	 "( ~a )"
+     	 (str-j 
+     	  (append
+     	   (map
+     	    (lambda (x y)(format "( ~a ) ? ( ~a )" (cexp x)(cexp y))) 
+     	    (drop-right X 1) (drop-right E 1) )
+     	   (list (apply str-a
+     	    (cons (format "( ~a )" (cexp (last E)))
+     		  (make-list (- (length E) 1) ")")))))
+     	  " : ( "))]
      [`(set! ,X ,Y) (format "~a = ~a" (cexp X) (cexp Y) )]
      ;; << binds tighter than a comparison
      [`(display ,(and X (list (? op-num-num-bool? _) _ _)))
       (c-includes-add "<iostream>") (format "std::cout << (~a)" (cexp X))]
      [`(display ,X)  (c-includes-add "<iostream>") (format "std::cout << ~a" (cexp X))]
      ['(newline)  (c-includes-add "<iostream>") (format "std::cout << std::endl") ]
+     [_ #f]))
+
+  ;; Vectors, lists and streams: made, read and written.
+  (define (cexp-container expr)
+    (match expr
+     ;; (cons a (delay b)) is a stream; wrap b in a C++11 lambda so it stays
+     ;; delayed. Alpha conversion wraps an anonymous lambda as
+     ;; (let ((L (lambda () ...))) L), so accept that shape too.  Any other
+     ;; cons is a call of the runtime's (the function name table).
+     [`(cons ,A (let ((,L (lambda () ,B ...))) ,L2))
+      #:when (eq? L L2)
+      (c-includes-adds (list "<functional>" "\"scm2cpp.hpp\""))
+      (format "scm2cpp::make_stream(~a,[=]() { return ~a; })"
+	      (cexp A)
+	      (cexp (if (= 1 (length B)) (car B) (cons 'begin B))))]
+     [`(cons ,A (lambda () ,B ...))
+      (c-includes-adds (list "<functional>" "\"scm2cpp.hpp\""))
+      (format "scm2cpp::make_stream(~a,[=]() { return ~a; })"
+	      (cexp A)
+	      (cexp (if (= 1 (length B)) (car B) (cons 'begin B))))]
+     [(or `(make-vector ,(? number? N) ,V)
+	  `(make-list ,(? number? N) ,V))
+      (c-includes-adds (list "<array>" "\"scm2cpp.hpp\""))
+      (format "scm2cpp::filled_array<~a,~a>(~a)"  (fill-cpptype-elem V) N (cexp V) )]
+     [(or
+       `(make-vector ,N ,V)
+       `(make-list ,N ,V))
+      (c-includes-add "<vector>")
+      ;; The extent is an expression -- (* n n) reaches here from a
+      ;; make-vector in return position -- so it must go through cexp;
+      ;; written raw it comes out as prefix Scheme inside the C++.
+      (format "~a(~a,~a)" (vector-of (fill-cpptype-elem V)) (cexp N) (cexp V))]
+     ;; A (vector e ...) literal. Inference already types it as a
+     ;; fixed-extent array of the first element's type; the runtime's
+     ;; make_array builds that boost::array in one expression, casting
+     ;; the later elements to the first one's type. Before this clause
+     ;; the literal fell through to the call path and came out as the
+     ;; undefined function vector(...).
+     [`(vector ,_ ,_ ...) (cliteral expr (literal-double? expr))]
+     ;; Build a (list e ...) value. std::list rather than std::vector, because
+     ;; uniform_sequence_to_boost_ptr_sequence_view maps a vector to
+     ;; ptr_vector, which has no push_front, so cons would not compile.
+     [`(list ,params ...)
+      (let ([ts (map (lambda (p) (sexp->cpptype p)) params)])
+	(cond
+	 [(null? params)
+	  (c-includes-add "<list>")
+	  "std::list<int>()"]
+	 [(list-all-equal? ts)
+	  (c-includes-add "<list>")
+	  (format "std::list<~a>{~a}" (car ts) (str-j (map cexp params) ","))]
+	 [else
+	  (c-includes-add "<boost/fusion/include/list.hpp>")
+	  (format "boost::fusion::make_list(~a)" (str-j (map cexp params) ","))]))]
      [`(vector-ref ,X ,N) (format "~a[~a]"  (cexp X) (cexp-index N))] 
      [`(vector-set! ,X ,N ,V)(format "~a[ ~a ] = ~a " (cexp X)(cexp-index N)
 				     (cexp-typed V (elem-type-of X)))]
@@ -2337,21 +2408,39 @@
 		[else (format "std::int64_t((~a).size())" (cexp X))])]
 	 [`(vector ,E ...) (format "~a" (length E))]
 	 [ _ (format "std::int64_t((~a).size())" (cexp X))  ]))]	    
-     ;; [`(make-vector ,N1 ,V1)]
-     ;; [`(make-vector ,N ,V)  `(make-vector ,N ,(inf V)  )]
-     [`(if ,E1 ,E2 ,E3)	(format "( ( ~a ) ? (~a) : (~a) )" (cexp E1) (cexp E2) (cexp E3)) ]
-     [`(cond (,X ,E) ...)
-     	(format 
-     	 "( ~a )"
-     	 (str-j 
-     	  (append
-     	   (map
-     	    (lambda (x y)(format "( ~a ) ? ( ~a )" (cexp x)(cexp y))) 
-     	    (drop-right X 1) (drop-right E 1) )
-     	   (list (apply str-a
-     	    (cons (format "( ~a )" (cexp (last E)))
-     		  (make-list (- (length E) 1) ")")))))
-     	  " : ( "))]
+     ;; C++ containers copy by value; the copy IS the expression.
+     [`(vector-copy ,X) (format "(~a)" (cexp X)) ]
+     [_ #f]))
+
+  ;; Hash tables and memoised calls.
+  (define (cexp-table expr)
+    (match expr
+     ;; Hash tables. hash-ref with no default is .at(), which throws
+     ;; where Racket raises; with a default it is a count() test, one
+     ;; lookup more than a find() would cost but readable.
+     [`(hash-ref ,H ,K) (format "~a.at(~a)" (cexp H) (cexp K))]
+     [`(hash-ref ,H ,K ,D)
+      (format "( ~a.count(~a) ? ~a.at(~a) : (~a) )" (cexp H) (cexp K) (cexp H) (cexp K) (cexp D))]
+     [`(hash-set! ,H ,K ,V) (format "~a[ ~a ] = ~a " (cexp H) (cexp K) (cexp V))]
+     [`(hash-has-key? ,H ,K) (format "( ~a.count(~a) > 0 )" (cexp H) (cexp K))]
+     [`(hash-count ,H) (format "(std::int64_t)~a.size()" (cexp H))]
+     ;; A memoised call (scm2cpp.hpp's memo_get): E runs only when the
+     ;; key -- scalars, and (memo-range V N) for V's first N elements --
+     ;; is not in the table yet.
+     [`(memo-call ,M ,E ,ks ...)
+      (format "scm2cpp::memo_get(~a, scm2cpp::memo_key()~a.str(), [&]() { return ~a; })"
+              (cexp M)
+              (apply string-append
+                     (for/list ([k ks])
+                       (match k
+                         [`(memo-range ,V ,N) (format ".add_range(~a, ~a)" (cexp V) (cexp N))]
+                         [_ (format ".add(~a)" (cexp k))])))
+              (cexp E))]
+     [_ #f]))
+
+  ;; A variable, declared with its type and initialiser.
+  (define (cexp-definition expr)
+    (match expr
      [(or `(define ,(? symbol? X) (make-vector ,(? number? N) ,V))
 	  `(define ,(? symbol? X) (make-list ,(? number? N) ,V)))
       ;; The vector representation follows the back end. Thrust needs the data
@@ -2398,65 +2487,10 @@
       ;; it reached the output as a raw s-expression before.
       (format "~a ~a(~a,~a)" (vector-of (vector-elem-cpptype X V)) (cexp X) (cexp N)
 	      (cexp-typed V (elem-type-of X)))]
-     [(or `(make-vector ,(? number? N) ,V)
-	  `(make-list ,(? number? N) ,V))
-      (c-includes-adds (list "<array>" "\"scm2cpp.hpp\""))
-      (format "scm2cpp::filled_array<~a,~a>(~a)"  (fill-cpptype-elem V) N (cexp V) )]
-     [(or
-       `(make-vector ,N ,V)
-       `(make-list ,N ,V))
-      (c-includes-add "<vector>")
-      ;; The extent is an expression -- (* n n) reaches here from a
-      ;; make-vector in return position -- so it must go through cexp;
-      ;; written raw it comes out as prefix Scheme inside the C++.
-      (format "~a(~a,~a)" (vector-of (fill-cpptype-elem V)) (cexp N) (cexp V))]
-     ;; A (vector e ...) literal. Inference already types it as a
-     ;; fixed-extent array of the first element's type; the runtime's
-     ;; make_array builds that boost::array in one expression, casting
-     ;; the later elements to the first one's type. Before this clause
-     ;; the literal fell through to the call path and came out as the
-     ;; undefined function vector(...).
-     [`(vector ,_ ,_ ...) (cliteral expr (literal-double? expr))]
-     ;; Build a (list e ...) value. std::list rather than std::vector, because
-     ;; uniform_sequence_to_boost_ptr_sequence_view maps a vector to
-     ;; ptr_vector, which has no push_front, so cons would not compile.
-     [`(list ,params ...)
-      (let ([ts (map (lambda (p) (sexp->cpptype p)) params)])
-	(cond
-	 [(null? params)
-	  (c-includes-add "<list>")
-	  "std::list<int>()"]
-	 [(list-all-equal? ts)
-	  (c-includes-add "<list>")
-	  (format "std::list<~a>{~a}" (car ts) (str-j (map cexp params) ","))]
-	 [else
-	  (c-includes-add "<boost/fusion/include/list.hpp>")
-	  (format "boost::fusion::make_list(~a)" (str-j (map cexp params) ","))]))]
-     ;; Hash tables. A table is declared empty from its inferred type;
-     ;; (make-hash) has no type of its own, so it only appears as an
-     ;; initialiser. hash-ref with no default is .at(), which throws
-     ;; where Racket raises; with a default it is a count() test, one
-     ;; lookup more than a find() would cost but readable.
+     ;; A hash table is declared empty from its inferred type; (make-hash)
+     ;; has no type of its own, so it only appears as an initialiser.
      [`(define ,(? symbol? X) (make-hash))
       (format "~a ~a" (sexp->cpptype X) (cexp X))]
-     [`(hash-ref ,H ,K) (format "~a.at(~a)" (cexp H) (cexp K))]
-     [`(hash-ref ,H ,K ,D)
-      (format "( ~a.count(~a) ? ~a.at(~a) : (~a) )" (cexp H) (cexp K) (cexp H) (cexp K) (cexp D))]
-     [`(hash-set! ,H ,K ,V) (format "~a[ ~a ] = ~a " (cexp H) (cexp K) (cexp V))]
-     [`(hash-has-key? ,H ,K) (format "( ~a.count(~a) > 0 )" (cexp H) (cexp K))]
-     [`(hash-count ,H) (format "(std::int64_t)~a.size()" (cexp H))]
-     ;; A memoised call (scm2cpp.hpp's memo_get): E runs only when the
-     ;; key -- scalars, and (memo-range V N) for V's first N elements --
-     ;; is not in the table yet.
-     [`(memo-call ,M ,E ,ks ...)
-      (format "scm2cpp::memo_get(~a, scm2cpp::memo_key()~a.str(), [&]() { return ~a; })"
-              (cexp M)
-              (apply string-append
-                     (for/list ([k ks])
-                       (match k
-                         [`(memo-range ,V ,N) (format ".add_range(~a, ~a)" (cexp V) (cexp N))]
-                         [_ (format ".add(~a)" (cexp k))])))
-              (cexp E))]
      ;; A vector of integer literals whose elements a later write makes
      ;; real is an array of double: the literal says so too (it was
      ;; make_array<int>, which does not convert).
@@ -2487,17 +2521,19 @@
 					   (string-trim t))
 			    (not (member (string-trim t) in-scope)))))])
 	(format "~a ~a = ~a" (if unresolved? "auto" t) (cexp X) (cexp E))) ]
-     [`(quote ,(? symbol? X) ) (format  "scm2cpp::symbol(\"~a\")" X) ]
+     [_ #f]))
 
+  ;; What the runtime has under a name of its own.
+  (define (cexp-runtime-call expr)
+    (match expr
      [`( ,(? cpp-function-name-correspond-alist? f) ,E ... )
       (format "~a (~a)" 
 	      (cpp-function-name-in-correspond-alist f)
 	      (string-join (map cexp E) " , "))
      	      ;(map cexp E)
       ]
+     [_ #f]))
 
-     [_ (cexp-with-local-analysis expr t-ref)]
-     ))
   ;; Does the body ever make V name a different object than its initialiser?
   ;; (set! V INIT) is the redundant self-assignment the FFT benchmark writes
   ;; and leaves V an alias; (set! V SOMETHING-ELSE) would not.
