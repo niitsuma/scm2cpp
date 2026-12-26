@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=389 FAIL=0 (324 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=395 FAIL=0 (330 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -420,8 +420,12 @@ C++ would write into a copy: if `v` or `w` is written afterwards, the
 translation stops and names the two. Write `(set! v (vector-copy w))` if a
 copy is meant, bind the name with `let` if it is to be the same vector, or
 assign through the elements. Where only one of several names loses its
-vector -- a lambda assigns the variable while `d` still stands for the old
-vector -- `d` is a copy, and a warning says so if either is written.
+vector -- a lambda or a function called assigns the variable, or puts
+another row in its place, while `d` or a parameter still stands for the old
+one -- that name is a copy, and a warning says so if either is written. If
+it cannot be told whether the row replaced is the one named, and the row is
+written, the name stays with its place, and the warning says that a
+function called may put another vector there.
 
 ### The array and fold layer
 
@@ -499,7 +503,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=389 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=395 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

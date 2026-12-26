@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=389 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 324)
+$ ./run-tests.sh                         # PASS=395 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 330)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -384,9 +384,12 @@ C++ の名前は参照か、ループの次の歩で別のベクタを指せる�
 コピーへ書くことになります。そのあとで `v` か `w` に書き込みがあれば、翻訳器は
 2 つの名前を示して翻訳を止めます。コピーのつもりなら `(set! v (vector-copy w))`
 と書き、同じベクタを指すつもりなら `let` で束縛するか、要素を通じて代入して
-ください。いくつかの名前のうち 1 つだけがベクタを失う場合(`d` が前のベクタを
-指しているあいだに、lambda が変数へ別のベクタを代入するなど)は、`d` がコピーに
-なり、どちらかに書き込みがあれば警告が出ます。
+ください。いくつかの名前のうち 1 つだけがベクタを失う場合(`d` や仮引数が前の
+ベクタを指しているあいだに、lambda や呼び出した関数が変数へ別のベクタを代入する、
+または別の行を入れるなど)は、その名前がコピーになり、どちらかに書き込みがあれば
+警告が出ます。差し替わる行が名前の指す行かどうか分からず、しかも書き込みがある
+ときは、名前は元の場所を指したままになり、呼び出した関数が別のベクタを入れるかも
+しれないという警告が出ます。
 
 ### 配列と fold の層
 
@@ -456,7 +459,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=389 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=395 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ

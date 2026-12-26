@@ -27,8 +27,9 @@
 ;;;;
 ;;;; A seed gives the same program every time.  One line per seed says ok,
 ;;;; or what failed; the files stay in the directory given by --dir.  A
-;;;; program about which the translator warned that a row is a copy may
-;;;; differ from Racket and is not counted as a failure.
+;;;; program about which the translator warned that a vector is a copy, or
+;;;; may be replaced while a name still stands for it, may differ from
+;;;; Racket, or stop, and is not counted as a failure.
 ;;[ja] 乱数で作った小さなプログラムを翻訳して動かし、Racket の答えと比べる道具。種類は 3 つ:
 ;;[ja] expressions は式だけの関数、arrays は配列を共有する関数、toplevel はトップレベルの文と定義。
 ;;[ja] 手書きの試験が思い付かない組み合わせを作るためのもので、翻訳器を変えたら各種類を何本か走らせる。
@@ -501,6 +502,7 @@
   (match-define (list-rest flags compiler options) (hash-ref modes mode))
   (define (file extension) (string-append base extension))
   (define (says what file [rx #rx"."]) (values what (first-line file rx)))
+  (define (warned? rx) (not (string=? "" (first-line (file ".log.err") rx))))
   (cond
     [(not (apply run (file ".log") 300 racket "scm2cpp-file.scm" `(,@flags "-t" "scm2c.typ" ,(file ".scm"))))
      (says "not translated" (file ".log.err"))]
@@ -510,12 +512,11 @@
     [(not (run (file ".want") 120 racket "test-oracle.rkt" "run" (file ".scm")))
      (says "stops under Racket" (file ".want.err"))]
     [(not (run (file ".out") 60 (file ".exe")))
-     (says "stops" (file ".out.err"))]
+     (says (if (warned? #rx"^warning.*may put another vector") "differs as warned" "stops") (file ".out.err"))]
     [(run (file ".diff") 60 racket "test-oracle.rkt" "diff" (file ".want") (file ".out"))
      (values "ok" "")]
-    [(string=? "" (first-line (file ".log.err") #rx"^warning.*cop(y|ies)"))
-     (says "differs" (file ".diff"))]
-    [else (says "differs as warned" (file ".diff"))]))
+    [else
+     (says (if (warned? #rx"^warning.*(cop(y|ies)|may put another vector)") "differs as warned" "differs") (file ".diff"))]))
 
 ;; Every kind with every seed, JOBS at a time; true if all is well.
 (define (check kinds seeds mode count depth jobs dir)

@@ -1891,14 +1891,10 @@
 	      (cons 'lambda (cons (map car V) E))
 	      lambda-name lambda-obj-name #true)
 	     )
-	    (str-a 
-	     (cname lambda-obj-name)	     
-		   ;; "(" (str-j (map cname 
-		   ;; 		   ;(lset-difference equal?  freevars1 (list lambda-obj-name)) 
-                   ;;                ;(remove lambda-obj-name freevars1)
-                   ;;                 freevars1
-                   ;;                ) ",")")"
-		   "(" (str-j (map cexp (map cadr V)) ",")")"))
+	    (define params (match (vtype v) [`(lambda ,ps ,_) #:when (= (length ps) (length V)) ps] [_ (map (lambda (_) #f) V)]))
+	    (str-a (cname lambda-obj-name)
+		   "(" (str-j (for/list ([b V] [p params]) (cexp-arg (cadr b) p (writes? `(begin ,@E) (car b)))) ",")
+		   ")"))
 	  ]
 	 [`(,E0 ,Es ...) 
 
@@ -1996,6 +1992,7 @@
     (match e
       [`(scm2cpp-unbox ,_) #f]		; the array itself
       [`(,(or 'let 'do) ,_ ...) (container-type? (expr->type e))]	; a closure called on the spot
+      [`(,(or 'if 'cond 'begin) ,_ ...) (andmap (lambda (a) (or (fresh-container? a) (returned-container? a))) (vector-arms e))]
       [(list* (? symbol? f) _) (match (vtype f) [`(lambda ,_ ,r) (container-type? r)] [_ #f])]
       [_ #f]))
   (define (cexp-arg e [t #f] [written? #f]) ; T: the parameter's type
@@ -2457,7 +2454,7 @@
 	 [`(vector ,E ...) (format "~a" (length E))]
 	 [ _ (format "std::int64_t((~a).size())" (cexp X))  ]))]	    
      ;; C++ containers copy by value; the copy IS the expression.
-     [`(vector-copy ,X) (format "(~a)" (cowned X)) ]
+     [`(vector-copy ,X) (cowned X #t) ]
      [_ #f]))
 
   ;; Hash tables and memoised calls.
@@ -3011,8 +3008,9 @@
 	(format "(~a = ~a)" holder text)))
 
   ;; E where the vector itself is wanted -- returned, copied, put into a
-  ;; slot, given to a variable that keeps it: a view gives a copy.
-  (define (cowned e)
+  ;; slot, given to a variable that keeps it: a view gives a copy.  NEW?:
+  ;; a vector of its own in any case, also where a reference would take it.
+  (define (cowned e [new? #f])
     (define (shows-view? e) (ormap (lambda (a) (and (symbol? a) (view-name? a))) (vector-arms e)))
     (define (own e)
       (match (as-ifs e)
@@ -3021,7 +3019,9 @@
 	[`(begin ,x) (own x)]
 	[`(begin ,ss ... ,x) (format "([&]{ ~a; return ~a; }())" (cexp-statements ss) (own x))]
 	[_ (cexp e)]))
-    (if (shows-view? e) (own e) (cexp e)))
+    (cond [(shows-view? e) (own e)]
+	  [new? (c-includes-add "\"scm2cpp.hpp\"") (format "scm2cpp::copied(~a)" (cexp e))]
+	  [else (cexp e)]))
 
   ;; E, a choice between vectors that are there and ones made on the spot,
   ;; or between views and others: no operands of C++'s ?: as they stand.
@@ -3914,7 +3914,7 @@
     (define minimal-names
       '("make_array" "filled_array" "integral_image" "monoid_table"
         "mt_add" "mt_mul" "mt_min" "mt_max" "span" "cspan" "bool_vector" "min" "max"  ; min2 max2, read without the digit
-        "modulo" "div" "expt" "shift" "is_integer" "lv" "elem_t" "wider_t" "held_t" "len_of" "shared" "same_rows" "own_rows"  ; arithmetic helpers beside min2 max2
+        "modulo" "div" "expt" "shift" "is_integer" "lv" "elem_t" "wider_t" "held_t" "len_of" "shared" "same_rows" "own_rows" "ref" "copied"  ; arithmetic helpers beside min2 max2
         "omp_team"))  ; the team size on every omp directive; defined above the gate
     ;;[ja] 生成テキスト txt が最小ランタイムだけで足りるかを返す。
     ;;[ja] boost、list や map、std::function、make_promise が出ず、
@@ -4301,6 +4301,17 @@
                         "(define (put! v) (vector-set! v 0 1.0) (vector-ref v 1)) (define (get v) (vector-ref v 0))"
                         "(define (main) (display (put! (mk 1.5))) (display (get (mk 2.5))) 0)")))
   (check-regexp-match #px"put\\(scm2cpp::lv\\(mk\\(1\\.5\\)\\)\\)" ret-out)
+  ;; (vector-copy v) is a copy where a reference would take v, too; what a
+  ;; loop written as a function object is given goes as any argument does
+  (define copy-out
+    (cxx (string-append "(define (put! v) (vector-set! v 0 9.0) (vector-ref v 0)) (define (mk n) (make-vector n 1.5))"
+                        "(define (f a n) (put! (vector-copy a)))"
+                        "(define (h n) (let loop ((i 0) (v (if (> n 3) (mk n) (make-vector n 2.0))))"
+                        "  (if (< i n) (begin (vector-set! v i 0.5) (loop (+ i 1) v)) (vector-ref v 0))))"
+                        "(define (main) (let* ((n 4) (a (make-vector n 2.0))) (display (f a n)) (display (h n)) 0))")))
+  (check-regexp-match #px"put\\(scm2cpp::lv\\(scm2cpp::copied\\(a\\)\\)\\)" copy-out)
+  (check-regexp-match #px"loop\\(0,scm2cpp::lv\\(" copy-out)
+  (check-regexp-match #rx"define SCM2CPP_MINIMAL" copy-out "copied is in the part of the header a numeric kernel keeps")
   (check-regexp-match #px"get\\(mk\\(2\\.5\\)\\)" ret-out)
   ;; One vector under two names.  A let's name is a reference, or a view
   ;; where the vector is one; const where it is only read; a vector the

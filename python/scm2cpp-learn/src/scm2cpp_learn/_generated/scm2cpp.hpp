@@ -1248,7 +1248,11 @@ namespace scm2cpp {
     auto end() const -> decltype(p->end()) { return p->end(); }
   };
   // The vector such a view shows, copied, where the program wants a value
-  // of its own: what a function returns, a slot of another vector.
+  // of its own: what a function returns, a slot of another vector.  And
+  // (vector-copy v) of any other: a new one, where v alone would be taken
+  // by reference.
+  template<typename C> C copied(const C& c) { return c; }
+  template<typename R> R copied(const shared<R>& r) { return *r.p; }
   template<typename T> std::vector<T> copied(span<T> s) { return std::vector<T>(s.begin(), s.end()); }
   template<typename T> std::vector<T> copied(cspan<T> s) { return std::vector<T>(s.begin(), s.end()); }
   inline bool_vector copied(span<bool> s) { return bool_vector(s.begin(), s.end()); }

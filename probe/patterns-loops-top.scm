@@ -128,3 +128,12 @@
 (define pk-turns-unread-g (make-vector 6 1.0))
 (do ((j 0 (+ j 1)) (v pk-turns-unread-g w) (w (make-vector 6 0.5) v)) ((= j 3)) (pk-turns-unread-twice! pk-turns-unread-g pk-turns-unread-n) (let ((s 1.0)) (define x (let ((t 2.0)) (pk-turns-unread-twice! pk-turns-unread-g pk-turns-unread-n) v)) (vector-set! pk-turns-unread-g 1 s)))
 (display (pk-turns-unread-total pk-turns-unread-a pk-turns-unread-n)) (display " ") (display (pk-turns-unread-total pk-turns-unread-g pk-turns-unread-n)) (newline)
+
+;; pk-replaced-by-call: the statements of the top level
+(display "pk-replaced-by-call") (newline)
+(define pk-replaced-by-call-g (make-vector 4 1.0))
+(define (pk-replaced-by-call-new! x) (set! pk-replaced-by-call-g (make-vector 4 x)))
+(define (pk-replaced-by-call-f v) (pk-replaced-by-call-new! 5.0) (vector-ref v 1))
+(display (pk-replaced-by-call-f pk-replaced-by-call-g)) (display " ")
+(let ((v pk-replaced-by-call-g)) (pk-replaced-by-call-new! 6.0) (display (vector-ref v 1)) (display " ") (display (vector-ref pk-replaced-by-call-g 1)))
+(newline)
