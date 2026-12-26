@@ -59,7 +59,7 @@ __all__ = ["GramLasso", "GramElasticNet", "GramRidge", "GramRidgeCV", "CovLasso"
            "GramMultiTaskElasticNet", "DesignLasso",
            "LagRidge", "lag_moments", "Pelt", "Binseg",
            "cuda_available", "derived_backend", "kernel"]
-__version__ = "0.24.0"
+__version__ = "0.25.0"
 
 _BATCH = load_batch_lib()
 _DP = ctypes.POINTER(ctypes.c_double)

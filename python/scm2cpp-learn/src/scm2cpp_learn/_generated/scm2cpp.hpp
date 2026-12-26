@@ -24,6 +24,7 @@
 
 #include <type_traits>
 #include <cstdint>
+#include <memory>
 #include <functional>
 
 // The team of a `-P omp` loop.  Every directive the translator writes
@@ -103,6 +104,84 @@ SCM2CPP_FN inline typename std::common_type<A, B>::type min2(A a, B b)
 template <class A, class B>
 SCM2CPP_FN inline typename std::common_type<A, B>::type max2(A a, B b)
 { typedef typename std::common_type<A, B>::type T; return T(a) < T(b) ? T(b) : T(a); }
+// Scheme's modulo: the result has the sign of the divisor (% gives the
+// sign of the dividend).  The same value as % when the signs agree.
+template <class A, class B>
+SCM2CPP_FN inline typename std::common_type<A, B>::type modulo(A a, B b)
+{ typedef typename std::common_type<A, B>::type T;
+  T r = T(a) % T(b);
+  return (r != 0 && ((r < 0) != (T(b) < 0))) ? r + T(b) : r; }
+// The types a function template over its vector arguments is written
+// with (shape-templates.scm): the element type of a container or view
+// V, and the wider of two number types (the usual arithmetic conversion).
+template <class V>
+using elem_t = typename std::decay<decltype(std::declval<V &>()[0])>::type;
+template <class A, class B>
+using wider_t = typename std::common_type<A, B>::type;
+// the type of a variable that holds one element: an integer element
+// (int in an array) is held as a std::int64_t, anything else as it is
+template <class E>
+using held_t = typename std::conditional<std::is_same<E, int>::value, std::int64_t, E>::type;
+// the length of a fixed-size vector type, as the int a length is written as
+template <class V>
+constexpr int len_of() { return int(std::tuple_size<V>::value); }
+// A vector that is one object in several places, as every Scheme vector
+// is: a copy of the handle is the same vector, and a write through one
+// place is read through the others.  The translator uses it for the
+// rows of an array only where the program has one row in two places and
+// writes it; everywhere else a row is a value of its own.
+template <class R>
+struct shared {
+  std::shared_ptr<R> p;
+  shared() : p(std::make_shared<R>()) {}
+  shared(const R & r) : p(std::make_shared<R>(r)) {}
+  operator R & () const { return *p; }
+  template <class I>
+  auto operator[](I i) const -> decltype((*p)[i]) { return (*p)[i]; }
+  std::size_t size() const { return p->size(); }
+  auto data() const -> decltype(p->data()) { return p->data(); }
+  auto begin() const -> decltype(p->begin()) { return p->begin(); }
+  auto end() const -> decltype(p->end()) { return p->end(); }
+};
+// (make-vector n row): every place holds the one row
+template <class S, std::size_t N, class I>
+inline void same_rows_into(std::array<S, N> & o, const I & init) { if (N) o.fill(S(init[0])); }
+template <class S, class I>
+inline void same_rows_into(std::vector<S> & o, const I & init) { if (init.size()) o.assign(init.size(), S(init[0])); }
+template <class O, class I>
+inline O same_rows(const I & init) { O o; same_rows_into(o, init); return o; }
+// every slot the handle given (a row that has a name of its own)
+template <class O>
+inline O filled_rows(const typename O::value_type & row) { O o; o.fill(row); return o; }
+// rows that start as vectors of their own
+template <class S, std::size_t N, class I>
+inline void own_rows_into(std::array<S, N> & o, const I & init) { for (std::size_t i = 0; i < N; i++) o[i] = S(init[i]); }
+template <class S, class I>
+inline void own_rows_into(std::vector<S> & o, const I & init) { for (std::size_t i = 0; i < init.size(); i++) o.push_back(S(init[i])); }
+template <class O, class I>
+inline O own_rows(const I & init) { O o; own_rows_into(o, init); return o; }
+// A temporary as an lvalue, for a parameter taken by reference; the
+// temporary lives to the end of the full expression it is made in.
+template <class T>
+SCM2CPP_FN inline T & lv(T && t) { return t; }
+// (/ a b): of two integers the quotient as a double (Scheme's exact
+// fraction, as near as a double holds it); otherwise C++'s own /.
+template <class A, class B>
+SCM2CPP_FN inline typename std::enable_if<std::is_integral<A>::value && std::is_integral<B>::value, double>::type
+div(A a, B b) { return static_cast<double>(a) / static_cast<double>(b); }
+template <class A, class B>
+SCM2CPP_FN inline typename std::enable_if<!(std::is_integral<A>::value && std::is_integral<B>::value), decltype(std::declval<A>() / std::declval<B>())>::type
+div(A a, B b) { return a / b; }
+// (expt a b) of two integers, b >= 0: the exact power, by squaring.
+SCM2CPP_FN inline std::int64_t expt(std::int64_t a, std::int64_t b)
+{ std::int64_t r = 1; while (b > 0) { if (b & 1) r *= a; a *= a; b >>= 1; } return r; }
+// (arithmetic-shift a k): left for k >= 0, else right, rounding down.
+SCM2CPP_FN inline std::int64_t shift(std::int64_t a, std::int64_t k)
+{ return k >= 0 ? static_cast<std::int64_t>(static_cast<std::uint64_t>(a) << k) : a >> (k < -63 ? 63 : -k); }
+// (integer? x): an integer type always is; a double when it has no fraction.
+SCM2CPP_FN inline bool is_integer(std::int64_t) { return true; }
+SCM2CPP_FN inline bool is_integer(int) { return true; }
+SCM2CPP_FN inline bool is_integer(double x) { return x == static_cast<double>(static_cast<long long>(x)); }
 }
 
 // Under SCM2CPP_MINIMAL (a numeric kernel's header) none of this is
@@ -1653,6 +1732,28 @@ namespace scm2cpp {
   inline std::array<T, N> filled_array(T v)
   { std::array<T, N> a; a.fill(v); return a; }
 
+  // A run-time length vector of booleans, one byte an element.
+  // std::vector<bool> packs its elements into words: threads writing
+  // different elements would write the same word, and there is no bool*
+  // for a view to hold.
+  struct bool_vector {
+    struct cell { bool v; };
+    typedef bool value_type;
+    std::vector<cell> c;
+    bool_vector() {}
+    explicit bool_vector(std::size_t n, bool v = false) : c(n, cell{v}) {}
+    bool_vector(const bool* b, const bool* e) { for (; b != e; ++b) c.push_back(cell{*b}); }
+    bool& operator[](std::size_t i) { return c[i].v; }
+    const bool& operator[](std::size_t i) const { return c[i].v; }
+    std::size_t size() const { return c.size(); }
+    bool* data() { return reinterpret_cast<bool*>(c.data()); }
+    const bool* data() const { return reinterpret_cast<const bool*>(c.data()); }
+    bool* begin() { return data(); }
+    bool* end() { return data() + size(); }
+    const bool* begin() const { return data(); }
+    const bool* end() const { return data() + size(); }
+  };
+
   // Dynamic-extent array parameters as views.  A span is one pointer:
   // host code converts to it implicitly from std::vector or std::array,
   // device code from a raw device pointer, and the callee indexes it
@@ -1669,10 +1770,14 @@ namespace scm2cpp {
     SCM2CPP_FN span(T* p) : p(p), n(0) {}
     SCM2CPP_FN span(T* p, std::size_t n) : p(p), n(n) {}
     span(std::vector<T>& v) : p(v.data()), n(v.size()) {}
+    span(bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> span(std::array<T, N>& a) : p(a.data()), n(N) {}
+    template<class R> span(const shared<R>& s) : p(s.data()), n(s.size()) {}  // a shared row, the row itself
     SCM2CPP_FN T& operator[](std::size_t i) const { return p[i]; }
     T* data() const { return p; }
     std::size_t size() const { return n; }
+    T* begin() const { return p; }
+    T* end() const { return p + n; }
   };
   template<typename T> struct cspan {
     const T* p;
@@ -1681,10 +1786,14 @@ namespace scm2cpp {
     SCM2CPP_FN cspan(const T* p, std::size_t n) : p(p), n(n) {}
     cspan(span<T> s) : p(s.p), n(s.n) {}
     cspan(const std::vector<T>& v) : p(v.data()), n(v.size()) {}
+    cspan(const bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> cspan(const std::array<T, N>& a) : p(a.data()), n(N) {}
+    template<class R> cspan(const shared<R>& s) : p(s.data()), n(s.size()) {}
     SCM2CPP_FN const T& operator[](std::size_t i) const { return p[i]; }
     const T* data() const { return p; }
     std::size_t size() const { return n; }
+    const T* begin() const { return p; }
+    const T* end() const { return p + n; }
   };
 
   // A memo for a pure call: (memo-call M E KEY ...) is

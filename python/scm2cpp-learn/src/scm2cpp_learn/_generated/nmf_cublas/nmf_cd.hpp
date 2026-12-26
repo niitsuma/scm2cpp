@@ -15,28 +15,32 @@ nmf( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> xt,  scm2cpp::span<double
 
 inline double
 nmf_half( scm2cpp::cspan<double> x,  scm2cpp::span<double> w,  scm2cpp::cspan<double> ht,  std::int64_t  n,  std::int64_t  p,  std::int64_t  k )
-{   scm2cpp::device_matrix d3106 = scm2cpp::dmat_upload(ht, (p*k), 1);
+{   scm2cpp::device_matrix d8461 = scm2cpp::dmat_upload(ht, (p*k), 1);
     if( k < p ) {
         double violation = 0.0;
-        std::vector<double> b03094(k,0.0);
-        std::vector<double> g3093((k*k),0.0);
-        std::vector<double> c3092((n*k),0.0);
-        scm2cpp::device_matrix d3104 = scm2cpp::dmat_upload(ht, (p*k), 1);
-        scm2cpp::device_matrix d3105 = scm2cpp::dmat_upload(x, (n*p), 1);
-        scm2cpp::blas_syrk(g3093, d3104, 1.0, 0.0, 1, k, p)  ;
-        scm2cpp::blas_gemm(c3092, d3105, d3104, 1.0, 0.0, 0, 0, n, k, p)  ;
-        scm2cpp::blas_gemm(c3092, scm2cpp::dmat_upload(w, (n*k), 1), scm2cpp::dmat_upload(g3093, (k*k), 1), -1.0, 1.0, 0, 0, n, k, k)  ;
+        std::vector<double> b08449(k,0.0);
+        std::vector<double> g8448((k*k),0.0);
+        std::vector<double> c8447((n*k),0.0);
+        scm2cpp::device_matrix d8459 = scm2cpp::dmat_upload(ht, (p*k), 1);
+        scm2cpp::device_matrix d8460 = scm2cpp::dmat_upload(x, (n*p), 1);
+        scm2cpp::blas_syrk(g8448, d8459, 1.0, 0.0, 1, k, p)  ;
+        scm2cpp::blas_gemm(c8447, d8460, d8459, 1.0, 0.0, 0, 0, n, k, p)  ;
+        scm2cpp::device_matrix arg8462 = scm2cpp::dmat_upload(w, (n*k), 1);
+        scm2cpp::device_matrix arg8463 = scm2cpp::dmat_upload(g8448, (k*k), 1);
+        scm2cpp::blas_gemm(c8447, arg8462, arg8463, -1.0, 1.0, 0, 0, n, k, k)  ;
+        ;
+        ;
         for( std::int64_t t = 0 ; !(t == k) ; t = (t+1) ) {
             double hess = ([&]() -> double { std::int64_t i2064 = 0; double r2065 = 0.0; while (!(i2064 == p)) {
-            std::int64_t i2064_next3110 = (i2064+1);
-                double r2065_next3111 = (r2065+(ht[(((long long)i2064*k)+t)]*ht[(((long long)i2064*k)+t)]));
-                i2064 = i2064_next3110;
-                r2065 = r2065_next3111;
+            std::int64_t i2064_next8469 = (i2064+1);
+                double r2065_next8470 = (r2065+(ht[(((long long)i2064*k)+t)]*ht[(((long long)i2064*k)+t)]));
+                i2064 = i2064_next8469;
+                r2065 = r2065_next8470;
             } return r2065; })();
             for( std::int64_t i = 0 ; !(i == n) ; i = (i+1) ) {
                 double grad = 0.0;
                 double old = w[(((long long)i*k)+t)];
-                grad = (grad-c3092[(((long long)i*k)+t)])  ;
+                grad = (grad-c8447[(((long long)i*k)+t)])  ;
                 double pg = ( ( old == 0.0 ) ? (( ( grad < 0.0 ) ? (grad) : (0.0) )) : (grad) );
                 violation = (violation+( ( pg < 0.0 ) ? ((0.0-pg)) : (pg) ))  ;
                 ;
@@ -45,8 +49,8 @@ nmf_half( scm2cpp::cspan<double> x,  scm2cpp::span<double> w,  scm2cpp::cspan<do
                     double wc = ( ( wnew < 0.0 ) ? (0.0) : (wnew) );
                     w[ (((long long)i*k)+t) ] = wc   ;
                     if( !(wc == old) ) {
-                        for( std::int64_t k3096 = 0 ; !(k3096 == k) ; k3096 = (k3096+1) ) {
-                            c3092[ (((long long)i*k)+k3096) ] = (c3092[(((long long)i*k)+k3096)]-(g3093[(((long long)t*k)+k3096)]*(wc-old)))   ;
+                        for( std::int64_t k8451 = 0 ; !(k8451 == k) ; k8451 = (k8451+1) ) {
+                            c8447[ (((long long)i*k)+k8451) ] = (c8447[(((long long)i*k)+k8451)]-(g8448[(((long long)t*k)+k8451)]*(wc-old)))   ;
                         }  ;
                     } else {
                         false  ;
@@ -70,7 +74,7 @@ nmf_half( scm2cpp::cspan<double> x,  scm2cpp::span<double> w,  scm2cpp::cspan<do
         for( std::int64_t i2063 = 0 ; !(i2063 == (n*p)) ; i2063 = (i2063+1) ) {
             r[ i2063 ] = x[i2063]   ;
         }  ;
-        scm2cpp::blas_gemm(r, scm2cpp::dmat_upload(w, (n*k), 1), d3106, -1.0, 1.0, 0, 1, n, p, k)  ;
+        scm2cpp::blas_gemm(r, scm2cpp::dmat_upload(w, (n*k), 1), d8461, -1.0, 1.0, 0, 1, n, p, k)  ;
         double violation = 0.0;
         for( std::int64_t t = 0 ; !(t == k) ; t = (t+1) ) {
             double hess = 0.0;
@@ -118,7 +122,22 @@ nmf( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> xt,  scm2cpp::span<double
     std::int64_t it = 0;
     for(  ; !((stop == 1 || it >= iters)) ;  ) {
         it = (it+1)  ;
-        double v = (nmf_half(x,w,ht,n,p,k)+nmf_half(xt,ht,w,p,n,k));
+
+        struct let8471 {
+            std::int64_t & k;
+            std::int64_t & n;
+            std::int64_t & p;
+            scm2cpp::cspan<double> w;
+            scm2cpp::span<double> ht;
+            scm2cpp::cspan<double> xt;
+            let8471( std::int64_t & k,  std::int64_t & n,  std::int64_t & p,  scm2cpp::cspan<double> w,  scm2cpp::span<double> ht,  scm2cpp::cspan<double> xt ):k(k),n(n),p(p),w(w),ht(ht),xt(xt)  {}
+            double operator()( double  arg8464  )
+            {
+                double arg8465 = nmf_half(xt,ht,w,p,n,k);
+                return (arg8464+arg8465) ;
+            }
+        }  ;
+        double v = let8471(k,n,p,w,ht,xt)(nmf_half(x,w,ht,n,p,k));
         if( it == 1 ) {
             vinit = v  ;
         } else {

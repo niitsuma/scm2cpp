@@ -13,36 +13,36 @@ lag_gram( scm2cpp::cspan<double> a,  scm2cpp::cspan<double> b,  scm2cpp::span<do
 inline std::int64_t
 lag_gram( scm2cpp::cspan<double> a,  scm2cpp::cspan<double> b,  scm2cpp::span<double> g,  scm2cpp::span<double> sa,  scm2cpp::span<double> sb,  std::int64_t  n,  std::int64_t  wj,  std::int64_t  wk )
 {   if( ((-1*wk)+(4*wk*wk)+(wj*wj)+(n*wj)+(n*wk)+(7*wj*wk)+(3*wj)+(4*n)) < ((wj*wk)+(n*wj*wk)+wk+(n*wk)+wj+(n*wj)) ) {
-        std::vector<double> pre5022((((n+wk)-1)+1),0.0);
-        pre5022[ 0 ] = 0.0   ;
-        for( std::int64_t t5023 = 0 ; !(t5023 == ((n+wk)-1)) ; t5023 = (t5023+1) ) {
-            pre5022[ (t5023+1) ] = (pre5022[t5023]+b[t5023])   ;
+        std::vector<double> pre8449((((n+wk)-1)+1),0.0);
+        pre8449[ 0 ] = 0.0   ;
+        for( std::int64_t t8450 = 0 ; !(t8450 == ((n+wk)-1)) ; t8450 = (t8450+1) ) {
+            pre8449[ (t8450+1) ] = (pre8449[t8450]+b[t8450])   ;
         }  ;
-        std::vector<double> pre5020((((n+wj)-1)+1),0.0);
-        pre5020[ 0 ] = 0.0   ;
-        for( std::int64_t t5021 = 0 ; !(t5021 == ((n+wj)-1)) ; t5021 = (t5021+1) ) {
-            pre5020[ (t5021+1) ] = (pre5020[t5021]+a[t5021])   ;
+        std::vector<double> pre8447((((n+wj)-1)+1),0.0);
+        pre8447[ 0 ] = 0.0   ;
+        for( std::int64_t t8448 = 0 ; !(t8448 == ((n+wj)-1)) ; t8448 = (t8448+1) ) {
+            pre8447[ (t8448+1) ] = (pre8447[t8448]+a[t8448])   ;
         }  ;
         for( std::int64_t j = 0 ; !(j == wj) ; j = (j+1) ) {
-            sa[ j ] = (pre5020[(j+n)]-pre5020[j])   ;
+            sa[ j ] = (pre8447[(j+n)]-pre8447[j])   ;
         }  ;
         for( std::int64_t k = 0 ; !(k == wk) ; k = (k+1) ) {
-            sb[ k ] = (pre5022[(k+n)]-pre5022[k])   ;
+            sb[ k ] = (pre8449[(k+n)]-pre8449[k])   ;
         }  ;
-        std::vector<double> cs5024((((n+wj)-1)+1),0.0);
-        std::vector<double> sf5027((wj*wk),0.0);
-        for( std::int64_t dd5025 = 0 ; !(dd5025 == ((wj+wk)-1)) ; dd5025 = (dd5025+1) ) {
-            cs5024[ 0 ] = 0.0   ;
-            for( std::int64_t t5026 = 0 ; !(t5026 == ((n+wj)-1)) ; t5026 = (t5026+1) ) {
-                cs5024[ (t5026+1) ] = (cs5024[t5026]+( ( (t5026+((dd5025-wj)+1)) < 0 ) ? (0.0) : (( ( (t5026+((dd5025-wj)+1)) < ((n+wk)-1) ) ? ((a[t5026]*b[(t5026+((dd5025-wj)+1))])) : (0.0) )) ))   ;
+        std::vector<double> cs8451((((n+wj)-1)+1),0.0);
+        std::vector<double> sf8454((wj*wk),0.0);
+        for( std::int64_t dd8452 = 0 ; !(dd8452 == ((wj+wk)-1)) ; dd8452 = (dd8452+1) ) {
+            cs8451[ 0 ] = 0.0   ;
+            for( std::int64_t t8453 = 0 ; !(t8453 == ((n+wj)-1)) ; t8453 = (t8453+1) ) {
+                cs8451[ (t8453+1) ] = (cs8451[t8453]+( ( (t8453+((dd8452-wj)+1)) < 0 ) ? (0.0) : (( ( (t8453+((dd8452-wj)+1)) < ((n+wk)-1) ) ? ((a[t8453]*b[(t8453+((dd8452-wj)+1))])) : (0.0) )) ))   ;
             }  ;
             for( std::int64_t k = 0 ; !(k == wk) ; k = (k+1) ) {
-                std::int64_t j = ((((0-dd5025)+k)+wj)-1);
+                std::int64_t j = ((((0-dd8452)+k)+wj)-1);
                 if( j < 0 ) {
                     0  ;
                 } else {
                     if( j < wj ) {
-                        sf5027[ (((long long)j*wk)+k) ] = (cs5024[(j+n)]-cs5024[j])   ;
+                        sf8454[ (((long long)j*wk)+k) ] = (cs8451[(j+n)]-cs8451[j])   ;
                     } else {
                         0  ;
                     }  ;
@@ -52,7 +52,7 @@ lag_gram( scm2cpp::cspan<double> a,  scm2cpp::cspan<double> b,  scm2cpp::span<do
         }  ;
         for( std::int64_t j = 0 ; !(j == wj) ; j = (j+1) ) {
             for( std::int64_t k = 0 ; !(k == wk) ; k = (k+1) ) {
-                g[ (((long long)j*wk)+k) ] = sf5027[(((long long)j*wk)+k)]   ;
+                g[ (((long long)j*wk)+k) ] = sf8454[(((long long)j*wk)+k)]   ;
             }  ;
         }  ;
         0  ;
@@ -62,27 +62,27 @@ lag_gram( scm2cpp::cspan<double> a,  scm2cpp::cspan<double> b,  scm2cpp::span<do
     else {
         for( std::int64_t j = 0 ; !(j == wj) ; j = (j+1) ) {
             sa[ j ] = ([&]() -> double { std::int64_t i2063 = 0; double r2064 = 0.0; while (!(i2063 == ((j+n)-j))) {
-            std::int64_t i2063_next5028 = (i2063+1);
-                double r2064_next5029 = (r2064+a[(j+i2063)]);
-                i2063 = i2063_next5028;
-                r2064 = r2064_next5029;
+            std::int64_t i2063_next8455 = (i2063+1);
+                double r2064_next8456 = (r2064+a[(j+i2063)]);
+                i2063 = i2063_next8455;
+                r2064 = r2064_next8456;
             } return r2064; })()   ;
         }  ;
         for( std::int64_t k = 0 ; !(k == wk) ; k = (k+1) ) {
             sb[ k ] = ([&]() -> double { std::int64_t i2066 = 0; double r2067 = 0.0; while (!(i2066 == ((k+n)-k))) {
-            std::int64_t i2066_next5030 = (i2066+1);
-                double r2067_next5031 = (r2067+b[(k+i2066)]);
-                i2066 = i2066_next5030;
-                r2067 = r2067_next5031;
+            std::int64_t i2066_next8457 = (i2066+1);
+                double r2067_next8458 = (r2067+b[(k+i2066)]);
+                i2066 = i2066_next8457;
+                r2067 = r2067_next8458;
             } return r2067; })()   ;
         }  ;
         for( std::int64_t j = 0 ; !(j == wj) ; j = (j+1) ) {
             for( std::int64_t k = 0 ; !(k == wk) ; k = (k+1) ) {
                 g[ (((long long)j*wk)+k) ] = ([&]() -> double { std::int64_t i2069 = 0; double r2070 = 0.0; while (!(i2069 == ((j+n)-j))) {
-                std::int64_t i2069_next5032 = (i2069+1);
-                    double r2070_next5033 = (r2070+(a[(j+i2069)]*b[(k+i2069)]));
-                    i2069 = i2069_next5032;
-                    r2070 = r2070_next5033;
+                std::int64_t i2069_next8459 = (i2069+1);
+                    double r2070_next8460 = (r2070+(a[(j+i2069)]*b[(k+i2069)]));
+                    i2069 = i2069_next8459;
+                    r2070 = r2070_next8460;
                 } return r2070; })()   ;
             }  ;
         }  ;

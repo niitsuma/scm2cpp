@@ -287,8 +287,8 @@ enet_gap( scm2cpp::cspan<double> w,  scm2cpp::cspan<double> q,  scm2cpp::cspan<d
 SCM2CPP_FN inline std::int64_t
 enet_safe_rule( scm2cpp::span<double> w,  scm2cpp::cspan<double> qm,  scm2cpp::span<double> qw,  scm2cpp::cspan<double> xta,  scm2cpp::span<int> active,  scm2cpp::span<int> excl,  const std::array<double,2> & out,  double  alpha,  std::int64_t  m )
 {
-    struct let3797 {
-        let3797() {}
+    struct let8453 {
+        let8453() {}
         double operator()( double  g  )
         {
             if( g < 0.0 ) {
@@ -299,7 +299,7 @@ enet_safe_rule( scm2cpp::span<double> w,  scm2cpp::cspan<double> qm,  scm2cpp::s
             }
         }
     }  ;
-    double radius = (sqrt((2.0*let3797()(out[0])))/alpha);
+    double radius = (sqrt((2.0*let8453()(out[0])))/alpha);
     double dn = out[1];
     std::int64_t nact = 0;
     for( std::int64_t j = 0 ; !(j == m) ; j = (j+1) ) {
@@ -362,20 +362,20 @@ enet_gram( scm2cpp::span<double> w,  scm2cpp::cspan<double> qm,  scm2cpp::cspan<
         #pragma omp parallel for num_threads(scm2cpp::omp_team())
         for( std::int64_t k2504 = 0 ; k2504 < m ; k2504 += 1 ) {
             qw[ k2504 ] = ([&]() -> double { std::int64_t i2507 = 0; double r2508 = 0.0; while (!(i2507 == m)) {
-            std::int64_t i2507_next3825 = (i2507+1);
-                double r2508_next3826 = (r2508+(qm[(((long long)k2504*m)+i2507)]*w[i2507]));
-                i2507 = i2507_next3825;
-                r2508 = r2508_next3826;
+            std::int64_t i2507_next8481 = (i2507+1);
+                double r2508_next8482 = (r2508+(qm[(((long long)k2504*m)+i2507)]*w[i2507]));
+                i2507 = i2507_next8481;
+                r2508 = r2508_next8482;
             } return r2508;
                                            })()   ;
         }
     } else {
         for( std::int64_t k2504 = 0 ; k2504 < m ; k2504 += 1 ) {
             qw[ k2504 ] = ([&]() -> double { std::int64_t i2507 = 0; double r2508 = 0.0; while (!(i2507 == m)) {
-            std::int64_t i2507_next3825 = (i2507+1);
-                double r2508_next3826 = (r2508+(qm[(((long long)k2504*m)+i2507)]*w[i2507]));
-                i2507 = i2507_next3825;
-                r2508 = r2508_next3826;
+            std::int64_t i2507_next8481 = (i2507+1);
+                double r2508_next8482 = (r2508+(qm[(((long long)k2504*m)+i2507)]*w[i2507]));
+                i2507 = i2507_next8481;
+                r2508 = r2508_next8482;
             } return r2508; })()   ;
         }
     }  ;
@@ -580,20 +580,20 @@ graphical_lasso( scm2cpp::cspan<double> emp,  scm2cpp::span<double> cov,  scm2cp
                 #pragma omp parallel for num_threads(scm2cpp::omp_team())
                 for( std::int64_t k2511 = 0 ; k2511 < m ; k2511 += 1 ) {
                     bnew[ k2511 ] = ([&]() -> double { std::int64_t i2514 = 0; double r2515 = 0.0; while (!(i2514 == m)) {
-                    std::int64_t i2514_next3827 = (i2514+1);
-                        double r2515_next3828 = (r2515+(sub[(((long long)k2511*m)+i2514)]*b[i2514]));
-                        i2514 = i2514_next3827;
-                        r2515 = r2515_next3828;
+                    std::int64_t i2514_next8483 = (i2514+1);
+                        double r2515_next8484 = (r2515+(sub[(((long long)k2511*m)+i2514)]*b[i2514]));
+                        i2514 = i2514_next8483;
+                        r2515 = r2515_next8484;
                     } return r2515;
                                                      })()   ;
                 }
             } else {
                 for( std::int64_t k2511 = 0 ; k2511 < m ; k2511 += 1 ) {
                     bnew[ k2511 ] = ([&]() -> double { std::int64_t i2514 = 0; double r2515 = 0.0; while (!(i2514 == m)) {
-                    std::int64_t i2514_next3827 = (i2514+1);
-                        double r2515_next3828 = (r2515+(sub[(((long long)k2511*m)+i2514)]*b[i2514]));
-                        i2514 = i2514_next3827;
-                        r2515 = r2515_next3828;
+                    std::int64_t i2514_next8483 = (i2514+1);
+                        double r2515_next8484 = (r2515+(sub[(((long long)k2511*m)+i2514)]*b[i2514]));
+                        i2514 = i2514_next8483;
+                        r2515 = r2515_next8484;
                     } return r2515; })()   ;
                 }
             }  ;
@@ -664,10 +664,10 @@ omp_scm( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<dou
     for( std::int64_t k2518 = 0 ; !(k2518 == p) ; k2518 = (k2518+1) ) {
         for( std::int64_t k2519 = k2518 ; !(k2519 == p) ; k2519 = (k2519+1) ) {
             g[ (((long long)k2518*p)+k2519) ] = ([&]() -> double { std::int64_t i2521 = 0; double r2522 = 0.0; while (!(i2521 == n)) {
-            std::int64_t i2521_next3829 = (i2521+1);
-                double r2522_next3830 = (r2522+(x[(((long long)i2521*p)+k2518)]*x[(((long long)i2521*p)+k2519)]));
-                i2521 = i2521_next3829;
-                r2522 = r2522_next3830;
+            std::int64_t i2521_next8485 = (i2521+1);
+                double r2522_next8486 = (r2522+(x[(((long long)i2521*p)+k2518)]*x[(((long long)i2521*p)+k2519)]));
+                i2521 = i2521_next8485;
+                r2522 = r2522_next8486;
             } return r2522; })()   ;
             g[ (((long long)k2519*p)+k2518) ] = g[(((long long)k2518*p)+k2519)]   ;
         }  ;
@@ -864,10 +864,10 @@ logistic_fg( scm2cpp::cspan<double> coef,  scm2cpp::span<double> g,  scm2cpp::cs
         for( std::int64_t k2529 = 0 ; k2529 < n ; k2529 += 1 ) {
             for( std::int64_t k2530 = 0 ; !(k2530 == k) ; k2530 = (k2530+1) ) {
                 z[ (((long long)k2529*k)+k2530) ] = ([&]() -> double { std::int64_t i2532 = 0; double r2533 = 0.0; while (!(i2532 == p)) {
-                std::int64_t i2532_next3831 = (i2532+1);
-                    double r2533_next3832 = (r2533+(x[(((long long)k2529*p)+i2532)]*coef[(((long long)k2530*p)+i2532)]));
-                    i2532 = i2532_next3831;
-                    r2533 = r2533_next3832;
+                std::int64_t i2532_next8487 = (i2532+1);
+                    double r2533_next8488 = (r2533+(x[(((long long)k2529*p)+i2532)]*coef[(((long long)k2530*p)+i2532)]));
+                    i2532 = i2532_next8487;
+                    r2533 = r2533_next8488;
                 } return r2533;
                                                                      })()   ;
             }  ;
@@ -876,10 +876,10 @@ logistic_fg( scm2cpp::cspan<double> coef,  scm2cpp::span<double> g,  scm2cpp::cs
         for( std::int64_t k2529 = 0 ; k2529 < n ; k2529 += 1 ) {
             for( std::int64_t k2530 = 0 ; !(k2530 == k) ; k2530 = (k2530+1) ) {
                 z[ (((long long)k2529*k)+k2530) ] = ([&]() -> double { std::int64_t i2532 = 0; double r2533 = 0.0; while (!(i2532 == p)) {
-                std::int64_t i2532_next3831 = (i2532+1);
-                    double r2533_next3832 = (r2533+(x[(((long long)k2529*p)+i2532)]*coef[(((long long)k2530*p)+i2532)]));
-                    i2532 = i2532_next3831;
-                    r2533 = r2533_next3832;
+                std::int64_t i2532_next8487 = (i2532+1);
+                    double r2533_next8488 = (r2533+(x[(((long long)k2529*p)+i2532)]*coef[(((long long)k2530*p)+i2532)]));
+                    i2532 = i2532_next8487;
+                    r2533 = r2533_next8488;
                 } return r2533; })()   ;
             }  ;
         }
@@ -1076,7 +1076,7 @@ logistic_lbfgs( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::s
     aux[ 0 ] = (1.0/(c*double(n)))   ;
     aux[ 1 ] = ( ( multi == 1 ) ? (1.0) : (0.0) )   ;
     aux[ 2 ] = ( ( fitint == 1 ) ? (1.0) : (0.0) )   ;
-    return lbfgs(0,coef,x,y,aux,work,out,10,maxiter,tol,(64.0*2.220446049250313e-16),50,-1,0.0,(k*(p+1)),n,p,k) ;
+    return lbfgs(0,coef,x,y,aux,work,out,10,maxiter,tol,double((64.0*2.220446049250313e-16)),50,-1,0.0,std::int64_t((k*(p+1))),n,p,k) ;
 }
 
 
@@ -1093,20 +1093,20 @@ huber_fg( scm2cpp::cspan<double> coef,  scm2cpp::span<double> g,  scm2cpp::cspan
         #pragma omp parallel for num_threads(scm2cpp::omp_team())
         for( std::int64_t k2542 = 0 ; k2542 < n ; k2542 += 1 ) {
             z[ k2542 ] = ([&]() -> double { std::int64_t i2545 = 0; double r2546 = 0.0; while (!(i2545 == p)) {
-            std::int64_t i2545_next3833 = (i2545+1);
-                double r2546_next3834 = (r2546+(x[(((long long)k2542*p)+i2545)]*coef[i2545]));
-                i2545 = i2545_next3833;
-                r2546 = r2546_next3834;
+            std::int64_t i2545_next8489 = (i2545+1);
+                double r2546_next8490 = (r2546+(x[(((long long)k2542*p)+i2545)]*coef[i2545]));
+                i2545 = i2545_next8489;
+                r2546 = r2546_next8490;
             } return r2546;
                                           })()   ;
         }
     } else {
         for( std::int64_t k2542 = 0 ; k2542 < n ; k2542 += 1 ) {
             z[ k2542 ] = ([&]() -> double { std::int64_t i2545 = 0; double r2546 = 0.0; while (!(i2545 == p)) {
-            std::int64_t i2545_next3833 = (i2545+1);
-                double r2546_next3834 = (r2546+(x[(((long long)k2542*p)+i2545)]*coef[i2545]));
-                i2545 = i2545_next3833;
-                r2546 = r2546_next3834;
+            std::int64_t i2545_next8489 = (i2545+1);
+                double r2546_next8490 = (r2546+(x[(((long long)k2542*p)+i2545)]*coef[i2545]));
+                i2545 = i2545_next8489;
+                r2546 = r2546_next8490;
             } return r2546; })()   ;
         }
     }  ;
@@ -1197,7 +1197,7 @@ huber( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<doubl
     aux[ 0 ] = epsilon   ;
     aux[ 1 ] = alpha   ;
     aux[ 2 ] = ( ( fitint == 1 ) ? (1.0) : (0.0) )   ;
-    return lbfgs(1,coef,x,y,aux,work,out,10,maxiter,tol,(10000000.0*2.220446049250313e-16),20,(p+1),(10.0*2.220446049250313e-16),(p+2),n,p,1) ;
+    return lbfgs(1,coef,x,y,aux,work,out,10,maxiter,tol,double((10000000.0*2.220446049250313e-16)),20,std::int64_t((p+1)),double((10.0*2.220446049250313e-16)),std::int64_t((p+2)),n,p,1) ;
 }
 
 
@@ -1210,20 +1210,20 @@ glm_fg( scm2cpp::cspan<double> coef,  scm2cpp::span<double> g,  scm2cpp::cspan<d
         #pragma omp parallel for num_threads(scm2cpp::omp_team())
         for( std::int64_t k2554 = 0 ; k2554 < n ; k2554 += 1 ) {
             z[ k2554 ] = ([&]() -> double { std::int64_t i2557 = 0; double r2558 = 0.0; while (!(i2557 == p)) {
-            std::int64_t i2557_next3835 = (i2557+1);
-                double r2558_next3836 = (r2558+(x[(((long long)k2554*p)+i2557)]*coef[i2557]));
-                i2557 = i2557_next3835;
-                r2558 = r2558_next3836;
+            std::int64_t i2557_next8491 = (i2557+1);
+                double r2558_next8492 = (r2558+(x[(((long long)k2554*p)+i2557)]*coef[i2557]));
+                i2557 = i2557_next8491;
+                r2558 = r2558_next8492;
             } return r2558;
                                           })()   ;
         }
     } else {
         for( std::int64_t k2554 = 0 ; k2554 < n ; k2554 += 1 ) {
             z[ k2554 ] = ([&]() -> double { std::int64_t i2557 = 0; double r2558 = 0.0; while (!(i2557 == p)) {
-            std::int64_t i2557_next3835 = (i2557+1);
-                double r2558_next3836 = (r2558+(x[(((long long)k2554*p)+i2557)]*coef[i2557]));
-                i2557 = i2557_next3835;
-                r2558 = r2558_next3836;
+            std::int64_t i2557_next8491 = (i2557+1);
+                double r2558_next8492 = (r2558+(x[(((long long)k2554*p)+i2557)]*coef[i2557]));
+                i2557 = i2557_next8491;
+                r2558 = r2558_next8492;
             } return r2558; })()   ;
         }
     }  ;
@@ -1397,7 +1397,7 @@ glm( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<double>
     }  ;
     ym = (ym/double(n))  ;
     coef[ p ] = ( ( fitint == 1 ) ? (( ( family == 3 ) ? (ym) : (log(ym)) )) : (0.0) )   ;
-    return lbfgs(2,coef,x,y,aux,work,out,10,maxiter,tol,(64.0*2.220446049250313e-16),50,-1,0.0,(p+1),n,p,1) ;
+    return lbfgs(2,coef,x,y,aux,work,out,10,maxiter,tol,double((64.0*2.220446049250313e-16)),50,-1,0.0,std::int64_t((p+1)),n,p,1) ;
 }
 
 
@@ -1892,7 +1892,26 @@ lb_direction( scm2cpp::cspan<double> w,  scm2cpp::cspan<double> g,  scm2cpp::spa
         if( (tl <= 0.0 && gs >= 0.0) ) {
             fixed = 1  ;
         } else {
-            dtm = (lb_dot(g,g,nv)/lb_vbv(g,smem,ymem,rho,bm,sb,theta,col,head,m,nv))  ;
+            struct let8669 {
+                std::int64_t & nv;
+                std::int64_t & m;
+                std::int64_t & head;
+                std::int64_t & col;
+                double & theta;
+                scm2cpp::span<double> sb;
+                scm2cpp::span<double> bm;
+                scm2cpp::cspan<double> rho;
+                scm2cpp::cspan<double> ymem;
+                scm2cpp::cspan<double> smem;
+                scm2cpp::cspan<double> g;
+                let8669( std::int64_t & nv,  std::int64_t & m,  std::int64_t & head,  std::int64_t & col,  double & theta,  scm2cpp::span<double> sb,  scm2cpp::span<double> bm,  scm2cpp::cspan<double> rho,  scm2cpp::cspan<double> ymem,  scm2cpp::cspan<double> smem,  scm2cpp::cspan<double> g ):nv(nv),m(m),head(head),col(col),theta(theta),sb(sb),bm(bm),rho(rho),ymem(ymem),smem(smem),g(g)  {}
+                double operator()( double  arg8447  )
+                {
+                    double arg8448 = lb_vbv(g,smem,ymem,rho,bm,sb,theta,col,head,m,nv);
+                    return (arg8447/arg8448) ;
+                }
+            }  ;
+            dtm = let8669(nv,m,head,col,theta,sb,bm,rho,ymem,smem,g)(lb_dot(g,g,nv))  ;
             if( (gs > 0.0 && dtm >= (tl/gs)) ) {
                 fixed = 1  ;
                 delta = (0.0-tl)  ;
@@ -2188,7 +2207,7 @@ lbfgs_fg( std::int64_t  kind,  scm2cpp::cspan<double> w,  scm2cpp::span<double> 
             return huber_fg(w,g,x,y,work,aux[0],aux[1],( ( aux[2] == 1.0 ) ? (1) : (0) ),n,p) ;
         }
         else {
-            return glm_fg(w,g,x,y,work,std::int64_t(aux[1]),aux[3],aux[0],( ( aux[2] == 1.0 ) ? (1) : (0) ),n,p) ;
+            return glm_fg(w,g,x,y,work,std::int64_t(std::int64_t(aux[1])),aux[3],aux[0],( ( aux[2] == 1.0 ) ? (1) : (0) ),n,p) ;
         }
     }
 }
@@ -2434,10 +2453,10 @@ gmm_estep( scm2cpp::cspan<double> x,  scm2cpp::span<double> resp,  scm2cpp::cspa
             for( std::int64_t k2592 = 0 ; k2592 < n ; k2592 += 1 ) {
                 for( std::int64_t k2593 = 0 ; !(k2593 == p) ; k2593 = (k2593+1) ) {
                     y[ (((long long)k2592*p)+k2593) ] = ([&]() -> double { std::int64_t i2594 = 0; double sum2595 = 0.0; while (!(i2594 == p)) {
-                    std::int64_t i2594_next4139 = (i2594+1);
-                        double sum2595_next4140 = (sum2595+(x[(((long long)k2592*p)+i2594)]*u[(((long long)i2594*p)+k2593)]));
-                        i2594 = i2594_next4139;
-                        sum2595 = sum2595_next4140;
+                    std::int64_t i2594_next8835 = (i2594+1);
+                        double sum2595_next8836 = (sum2595+(x[(((long long)k2592*p)+i2594)]*u[(((long long)i2594*p)+k2593)]));
+                        i2594 = i2594_next8835;
+                        sum2595 = sum2595_next8836;
                     } return sum2595;
                                                                          })()   ;
                 }  ;
@@ -2446,10 +2465,10 @@ gmm_estep( scm2cpp::cspan<double> x,  scm2cpp::span<double> resp,  scm2cpp::cspa
             for( std::int64_t k2592 = 0 ; k2592 < n ; k2592 += 1 ) {
                 for( std::int64_t k2593 = 0 ; !(k2593 == p) ; k2593 = (k2593+1) ) {
                     y[ (((long long)k2592*p)+k2593) ] = ([&]() -> double { std::int64_t i2594 = 0; double sum2595 = 0.0; while (!(i2594 == p)) {
-                    std::int64_t i2594_next4139 = (i2594+1);
-                        double sum2595_next4140 = (sum2595+(x[(((long long)k2592*p)+i2594)]*u[(((long long)i2594*p)+k2593)]));
-                        i2594 = i2594_next4139;
-                        sum2595 = sum2595_next4140;
+                    std::int64_t i2594_next8835 = (i2594+1);
+                        double sum2595_next8836 = (sum2595+(x[(((long long)k2592*p)+i2594)]*u[(((long long)i2594*p)+k2593)]));
+                        i2594 = i2594_next8835;
+                        sum2595 = sum2595_next8836;
                     } return sum2595; })()   ;
                 }  ;
             }
@@ -3157,10 +3176,10 @@ fastica( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> winit,  scm2cpp::span
     for( std::int64_t k2608 = 0 ; !(k2608 == p) ; k2608 = (k2608+1) ) {
         for( std::int64_t k2609 = k2608 ; !(k2609 == p) ; k2609 = (k2609+1) ) {
             g[ (((long long)k2608*p)+k2609) ] = ([&]() -> double { std::int64_t i2611 = 0; double r2612 = 0.0; while (!(i2611 == n)) {
-            std::int64_t i2611_next4153 = (i2611+1);
-                double r2612_next4154 = (r2612+(xc[(((long long)i2611*p)+k2608)]*xc[(((long long)i2611*p)+k2609)]));
-                i2611 = i2611_next4153;
-                r2612 = r2612_next4154;
+            std::int64_t i2611_next8849 = (i2611+1);
+                double r2612_next8850 = (r2612+(xc[(((long long)i2611*p)+k2608)]*xc[(((long long)i2611*p)+k2609)]));
+                i2611 = i2611_next8849;
+                r2612 = r2612_next8850;
             } return r2612; })()   ;
             g[ (((long long)k2609*p)+k2608) ] = g[(((long long)k2608*p)+k2609)]   ;
         }  ;
@@ -3196,10 +3215,10 @@ fastica( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> winit,  scm2cpp::span
         for( std::int64_t k2614 = 0 ; k2614 < nc ; k2614 += 1 ) {
             for( std::int64_t k2615 = 0 ; !(k2615 == n) ; k2615 = (k2615+1) ) {
                 x1[ (((long long)k2614*n)+k2615) ] = ([&]() -> double { std::int64_t i2617 = 0; double r2618 = 0.0; while (!(i2617 == p)) {
-                std::int64_t i2617_next4155 = (i2617+1);
-                    double r2618_next4156 = (r2618+(white[(((long long)k2614*p)+i2617)]*xc[(((long long)k2615*p)+i2617)]));
-                    i2617 = i2617_next4155;
-                    r2618 = r2618_next4156;
+                std::int64_t i2617_next8851 = (i2617+1);
+                    double r2618_next8852 = (r2618+(white[(((long long)k2614*p)+i2617)]*xc[(((long long)k2615*p)+i2617)]));
+                    i2617 = i2617_next8851;
+                    r2618 = r2618_next8852;
                 } return r2618;
                                                                       })()   ;
             }  ;
@@ -3208,10 +3227,10 @@ fastica( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> winit,  scm2cpp::span
         for( std::int64_t k2614 = 0 ; k2614 < nc ; k2614 += 1 ) {
             for( std::int64_t k2615 = 0 ; !(k2615 == n) ; k2615 = (k2615+1) ) {
                 x1[ (((long long)k2614*n)+k2615) ] = ([&]() -> double { std::int64_t i2617 = 0; double r2618 = 0.0; while (!(i2617 == p)) {
-                std::int64_t i2617_next4155 = (i2617+1);
-                    double r2618_next4156 = (r2618+(white[(((long long)k2614*p)+i2617)]*xc[(((long long)k2615*p)+i2617)]));
-                    i2617 = i2617_next4155;
-                    r2618 = r2618_next4156;
+                std::int64_t i2617_next8851 = (i2617+1);
+                    double r2618_next8852 = (r2618+(white[(((long long)k2614*p)+i2617)]*xc[(((long long)k2615*p)+i2617)]));
+                    i2617 = i2617_next8851;
+                    r2618 = r2618_next8852;
                 } return r2618; })()   ;
             }  ;
         }
@@ -3245,10 +3264,10 @@ fastica( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> winit,  scm2cpp::span
             for( std::int64_t k2626 = 0 ; k2626 < nc ; k2626 += 1 ) {
                 for( std::int64_t k2627 = 0 ; !(k2627 == n) ; k2627 = (k2627+1) ) {
                     gw[ (((long long)k2626*n)+k2627) ] = ([&]() -> double { std::int64_t i2628 = 0; double sum2629 = 0.0; while (!(i2628 == nc)) {
-                    std::int64_t i2628_next4157 = (i2628+1);
-                        double sum2629_next4158 = (sum2629+(unmix[(((long long)k2626*nc)+i2628)]*x1[(((long long)i2628*n)+k2627)]));
-                        i2628 = i2628_next4157;
-                        sum2629 = sum2629_next4158;
+                    std::int64_t i2628_next8853 = (i2628+1);
+                        double sum2629_next8854 = (sum2629+(unmix[(((long long)k2626*nc)+i2628)]*x1[(((long long)i2628*n)+k2627)]));
+                        i2628 = i2628_next8853;
+                        sum2629 = sum2629_next8854;
                     } return sum2629;
                                                                           })()   ;
                 }  ;
@@ -3257,10 +3276,10 @@ fastica( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> winit,  scm2cpp::span
             for( std::int64_t k2626 = 0 ; k2626 < nc ; k2626 += 1 ) {
                 for( std::int64_t k2627 = 0 ; !(k2627 == n) ; k2627 = (k2627+1) ) {
                     gw[ (((long long)k2626*n)+k2627) ] = ([&]() -> double { std::int64_t i2628 = 0; double sum2629 = 0.0; while (!(i2628 == nc)) {
-                    std::int64_t i2628_next4157 = (i2628+1);
-                        double sum2629_next4158 = (sum2629+(unmix[(((long long)k2626*nc)+i2628)]*x1[(((long long)i2628*n)+k2627)]));
-                        i2628 = i2628_next4157;
-                        sum2629 = sum2629_next4158;
+                    std::int64_t i2628_next8853 = (i2628+1);
+                        double sum2629_next8854 = (sum2629+(unmix[(((long long)k2626*nc)+i2628)]*x1[(((long long)i2628*n)+k2627)]));
+                        i2628 = i2628_next8853;
+                        sum2629 = sum2629_next8854;
                     } return sum2629; })()   ;
                 }  ;
             }
@@ -3296,10 +3315,10 @@ fastica( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> winit,  scm2cpp::span
             for( std::int64_t k2631 = 0 ; k2631 < nc ; k2631 += 1 ) {
                 for( std::int64_t k2632 = 0 ; !(k2632 == nc) ; k2632 = (k2632+1) ) {
                     w1[ (((long long)k2631*nc)+k2632) ] = ([&]() -> double { std::int64_t i2634 = 0; double r2635 = 0.0; while (!(i2634 == n)) {
-                    std::int64_t i2634_next4163 = (i2634+1);
-                        double r2635_next4164 = (r2635+(gw[(((long long)k2631*n)+i2634)]*x1[(((long long)k2632*n)+i2634)]));
-                        i2634 = i2634_next4163;
-                        r2635 = r2635_next4164;
+                    std::int64_t i2634_next8859 = (i2634+1);
+                        double r2635_next8860 = (r2635+(gw[(((long long)k2631*n)+i2634)]*x1[(((long long)k2632*n)+i2634)]));
+                        i2634 = i2634_next8859;
+                        r2635 = r2635_next8860;
                     } return r2635;
                                                                            })()   ;
                 }  ;
@@ -3308,10 +3327,10 @@ fastica( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> winit,  scm2cpp::span
             for( std::int64_t k2631 = 0 ; k2631 < nc ; k2631 += 1 ) {
                 for( std::int64_t k2632 = 0 ; !(k2632 == nc) ; k2632 = (k2632+1) ) {
                     w1[ (((long long)k2631*nc)+k2632) ] = ([&]() -> double { std::int64_t i2634 = 0; double r2635 = 0.0; while (!(i2634 == n)) {
-                    std::int64_t i2634_next4163 = (i2634+1);
-                        double r2635_next4164 = (r2635+(gw[(((long long)k2631*n)+i2634)]*x1[(((long long)k2632*n)+i2634)]));
-                        i2634 = i2634_next4163;
-                        r2635 = r2635_next4164;
+                    std::int64_t i2634_next8859 = (i2634+1);
+                        double r2635_next8860 = (r2635+(gw[(((long long)k2631*n)+i2634)]*x1[(((long long)k2632*n)+i2634)]));
+                        i2634 = i2634_next8859;
+                        r2635 = r2635_next8860;
                     } return r2635; })()   ;
                 }  ;
             }
@@ -3402,10 +3421,10 @@ fastica( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> winit,  scm2cpp::span
         for( std::int64_t k2620 = 0 ; k2620 < nc ; k2620 += 1 ) {
             for( std::int64_t k2621 = 0 ; !(k2621 == n) ; k2621 = (k2621+1) ) {
                 gw[ (((long long)k2620*n)+k2621) ] = ([&]() -> double { std::int64_t i2623 = 0; double r2624 = 0.0; while (!(i2623 == p)) {
-                std::int64_t i2623_next4165 = (i2623+1);
-                    double r2624_next4166 = (r2624+(comps[(((long long)k2620*p)+i2623)]*xc[(((long long)k2621*p)+i2623)]));
-                    i2623 = i2623_next4165;
-                    r2624 = r2624_next4166;
+                std::int64_t i2623_next8861 = (i2623+1);
+                    double r2624_next8862 = (r2624+(comps[(((long long)k2620*p)+i2623)]*xc[(((long long)k2621*p)+i2623)]));
+                    i2623 = i2623_next8861;
+                    r2624 = r2624_next8862;
                 } return r2624;
                                                                       })()   ;
             }  ;
@@ -3414,10 +3433,10 @@ fastica( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> winit,  scm2cpp::span
         for( std::int64_t k2620 = 0 ; k2620 < nc ; k2620 += 1 ) {
             for( std::int64_t k2621 = 0 ; !(k2621 == n) ; k2621 = (k2621+1) ) {
                 gw[ (((long long)k2620*n)+k2621) ] = ([&]() -> double { std::int64_t i2623 = 0; double r2624 = 0.0; while (!(i2623 == p)) {
-                std::int64_t i2623_next4165 = (i2623+1);
-                    double r2624_next4166 = (r2624+(comps[(((long long)k2620*p)+i2623)]*xc[(((long long)k2621*p)+i2623)]));
-                    i2623 = i2623_next4165;
-                    r2624 = r2624_next4166;
+                std::int64_t i2623_next8861 = (i2623+1);
+                    double r2624_next8862 = (r2624+(comps[(((long long)k2620*p)+i2623)]*xc[(((long long)k2621*p)+i2623)]));
+                    i2623 = i2623_next8861;
+                    r2624 = r2624_next8862;
                 } return r2624; })()   ;
             }  ;
         }
@@ -3534,10 +3553,10 @@ pca( scm2cpp::cspan<double> x,  scm2cpp::span<double> comps,  scm2cpp::span<doub
     for( std::int64_t k2638 = 0 ; !(k2638 == p) ; k2638 = (k2638+1) ) {
         for( std::int64_t k2639 = k2638 ; !(k2639 == p) ; k2639 = (k2639+1) ) {
             c[ (((long long)k2638*p)+k2639) ] = ([&]() -> double { std::int64_t i2641 = 0; double r2642 = 0.0; while (!(i2641 == n)) {
-            std::int64_t i2641_next4167 = (i2641+1);
-                double r2642_next4168 = (r2642+(x[(((long long)i2641*p)+k2638)]*x[(((long long)i2641*p)+k2639)]));
-                i2641 = i2641_next4167;
-                r2642 = r2642_next4168;
+            std::int64_t i2641_next8863 = (i2641+1);
+                double r2642_next8864 = (r2642+(x[(((long long)i2641*p)+k2638)]*x[(((long long)i2641*p)+k2639)]));
+                i2641 = i2641_next8863;
+                r2642 = r2642_next8864;
             } return r2642; })()   ;
             c[ (((long long)k2639*p)+k2638) ] = c[(((long long)k2638*p)+k2639)]   ;
         }  ;
@@ -3734,10 +3753,10 @@ ard( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<double>
         for( std::int64_t k2651 = 0 ; !(k2651 == p) ; k2651 = (k2651+1) ) {
             for( std::int64_t k2652 = k2651 ; !(k2652 == p) ; k2652 = (k2652+1) ) {
                 g[ (((long long)k2651*p)+k2652) ] = ([&]() -> double { std::int64_t i2654 = 0; double r2655 = 0.0; while (!(i2654 == n)) {
-                std::int64_t i2654_next4169 = (i2654+1);
-                    double r2655_next4170 = (r2655+(x[(((long long)i2654*p)+k2651)]*x[(((long long)i2654*p)+k2652)]));
-                    i2654 = i2654_next4169;
-                    r2655 = r2655_next4170;
+                std::int64_t i2654_next8865 = (i2654+1);
+                    double r2655_next8866 = (r2655+(x[(((long long)i2654*p)+k2651)]*x[(((long long)i2654*p)+k2652)]));
+                    i2654 = i2654_next8865;
+                    r2655 = r2655_next8866;
                 } return r2655; })()   ;
                 g[ (((long long)k2652*p)+k2651) ] = g[(((long long)k2651*p)+k2652)]   ;
             }  ;
@@ -3847,10 +3866,10 @@ ard( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<double>
             for( std::int64_t k2657 = 0 ; !(k2657 == k) ; k2657 = (k2657+1) ) {
                 for( std::int64_t k2658 = k2657 ; !(k2658 == k) ; k2658 = (k2658+1) ) {
                     gk[ (((long long)k2657*k)+k2658) ] = ([&]() -> double { std::int64_t i2660 = 0; double r2661 = 0.0; while (!(i2660 == n)) {
-                    std::int64_t i2660_next4171 = (i2660+1);
-                        double r2661_next4172 = (r2661+(xk[(((long long)i2660*k)+k2657)]*xk[(((long long)i2660*k)+k2658)]));
-                        i2660 = i2660_next4171;
-                        r2661 = r2661_next4172;
+                    std::int64_t i2660_next8867 = (i2660+1);
+                        double r2661_next8868 = (r2661+(xk[(((long long)i2660*k)+k2657)]*xk[(((long long)i2660*k)+k2658)]));
+                        i2660 = i2660_next8867;
+                        r2661 = r2661_next8868;
                     } return r2661; })()   ;
                     gk[ (((long long)k2658*k)+k2657) ] = gk[(((long long)k2657*k)+k2658)]   ;
                 }  ;
@@ -3861,20 +3880,20 @@ ard( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<double>
             #pragma omp parallel for num_threads(scm2cpp::omp_team())
             for( std::int64_t k2663 = 0 ; k2663 < n ; k2663 += 1 ) {
                 r[ k2663 ] = ([&]() -> double { std::int64_t i2666 = 0; double r2667 = 0.0; while (!(i2666 == p)) {
-                std::int64_t i2666_next4173 = (i2666+1);
-                    double r2667_next4174 = (r2667+(x[(((long long)k2663*p)+i2666)]*coef[i2666]));
-                    i2666 = i2666_next4173;
-                    r2667 = r2667_next4174;
+                std::int64_t i2666_next8869 = (i2666+1);
+                    double r2667_next8870 = (r2667+(x[(((long long)k2663*p)+i2666)]*coef[i2666]));
+                    i2666 = i2666_next8869;
+                    r2667 = r2667_next8870;
                 } return r2667;
                                               })()   ;
             }
         } else {
             for( std::int64_t k2663 = 0 ; k2663 < n ; k2663 += 1 ) {
                 r[ k2663 ] = ([&]() -> double { std::int64_t i2666 = 0; double r2667 = 0.0; while (!(i2666 == p)) {
-                std::int64_t i2666_next4173 = (i2666+1);
-                    double r2667_next4174 = (r2667+(x[(((long long)k2663*p)+i2666)]*coef[i2666]));
-                    i2666 = i2666_next4173;
-                    r2667 = r2667_next4174;
+                std::int64_t i2666_next8869 = (i2666+1);
+                    double r2667_next8870 = (r2667+(x[(((long long)k2663*p)+i2666)]*coef[i2666]));
+                    i2666 = i2666_next8869;
+                    r2667 = r2667_next8870;
                 } return r2667; })()   ;
             }
         }  ;
@@ -3999,10 +4018,10 @@ ard( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<double>
             for( std::int64_t k2669 = 0 ; !(k2669 == k) ; k2669 = (k2669+1) ) {
                 for( std::int64_t k2670 = k2669 ; !(k2670 == k) ; k2670 = (k2670+1) ) {
                     gk[ (((long long)k2669*k)+k2670) ] = ([&]() -> double { std::int64_t i2672 = 0; double r2673 = 0.0; while (!(i2672 == n)) {
-                    std::int64_t i2672_next4175 = (i2672+1);
-                        double r2673_next4176 = (r2673+(xk[(((long long)i2672*k)+k2669)]*xk[(((long long)i2672*k)+k2670)]));
-                        i2672 = i2672_next4175;
-                        r2673 = r2673_next4176;
+                    std::int64_t i2672_next8871 = (i2672+1);
+                        double r2673_next8872 = (r2673+(xk[(((long long)i2672*k)+k2669)]*xk[(((long long)i2672*k)+k2670)]));
+                        i2672 = i2672_next8871;
+                        r2673 = r2673_next8872;
                     } return r2673; })()   ;
                     gk[ (((long long)k2670*k)+k2669) ] = gk[(((long long)k2669*k)+k2670)]   ;
                 }  ;
@@ -4887,10 +4906,10 @@ rfe( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span<double>
     for( std::int64_t k2695 = 0 ; !(k2695 == p) ; k2695 = (k2695+1) ) {
         for( std::int64_t k2696 = k2695 ; !(k2696 == p) ; k2696 = (k2696+1) ) {
             g[ (((long long)k2695*p)+k2696) ] = ([&]() -> double { std::int64_t i2698 = 0; double r2699 = 0.0; while (!(i2698 == n)) {
-            std::int64_t i2698_next4181 = (i2698+1);
-                double r2699_next4182 = (r2699+(xc[(((long long)i2698*p)+k2695)]*xc[(((long long)i2698*p)+k2696)]));
-                i2698 = i2698_next4181;
-                r2699 = r2699_next4182;
+            std::int64_t i2698_next8877 = (i2698+1);
+                double r2699_next8878 = (r2699+(xc[(((long long)i2698*p)+k2695)]*xc[(((long long)i2698*p)+k2696)]));
+                i2698 = i2698_next8877;
+                r2699 = r2699_next8878;
             } return r2699; })()   ;
             g[ (((long long)k2696*p)+k2695) ] = g[(((long long)k2695*p)+k2696)]   ;
         }  ;
@@ -5021,10 +5040,10 @@ gram_xx( scm2cpp::cspan<double> x,  scm2cpp::span<double> g,  std::int64_t  n,  
 {   for( std::int64_t k2706 = 0 ; !(k2706 == p) ; k2706 = (k2706+1) ) {
         for( std::int64_t k2707 = k2706 ; !(k2707 == p) ; k2707 = (k2707+1) ) {
             g[ (((long long)k2706*p)+k2707) ] = ([&]() -> double { std::int64_t i2709 = 0; double r2710 = 0.0; while (!(i2709 == n)) {
-            std::int64_t i2709_next4183 = (i2709+1);
-                double r2710_next4184 = (r2710+(x[(((long long)i2709*p)+k2706)]*x[(((long long)i2709*p)+k2707)]));
-                i2709 = i2709_next4183;
-                r2710 = r2710_next4184;
+            std::int64_t i2709_next8879 = (i2709+1);
+                double r2710_next8880 = (r2710+(x[(((long long)i2709*p)+k2706)]*x[(((long long)i2709*p)+k2707)]));
+                i2709 = i2709_next8879;
+                r2710 = r2710_next8880;
             } return r2710; })()   ;
             g[ (((long long)k2707*p)+k2706) ] = g[(((long long)k2706*p)+k2707)]   ;
         }  ;
@@ -5251,10 +5270,10 @@ ridge_gcv_primal( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> xm,  scm2cpp
         for( std::int64_t k2723 = 0 ; k2723 < n ; k2723 += 1 ) {
             for( std::int64_t k2724 = 0 ; !(k2724 == p) ; k2724 = (k2724+1) ) {
                 z[ (((long long)k2723*p)+k2724) ] = ([&]() -> double { std::int64_t i2725 = 0; double sum2731 = 0.0; while (!(i2725 == p)) {
-                std::int64_t i2725_next4193 = (i2725+1);
-                    double sum2731_next4194 = (sum2731+(x[(((long long)k2723*p)+i2725)]*v[(((long long)i2725*p)+k2724)]));
-                    i2725 = i2725_next4193;
-                    sum2731 = sum2731_next4194;
+                std::int64_t i2725_next8889 = (i2725+1);
+                    double sum2731_next8890 = (sum2731+(x[(((long long)k2723*p)+i2725)]*v[(((long long)i2725*p)+k2724)]));
+                    i2725 = i2725_next8889;
+                    sum2731 = sum2731_next8890;
                 } return sum2731;
                                                                      })()   ;
             }  ;
@@ -5263,10 +5282,10 @@ ridge_gcv_primal( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> xm,  scm2cpp
         for( std::int64_t k2723 = 0 ; k2723 < n ; k2723 += 1 ) {
             for( std::int64_t k2724 = 0 ; !(k2724 == p) ; k2724 = (k2724+1) ) {
                 z[ (((long long)k2723*p)+k2724) ] = ([&]() -> double { std::int64_t i2725 = 0; double sum2731 = 0.0; while (!(i2725 == p)) {
-                std::int64_t i2725_next4193 = (i2725+1);
-                    double sum2731_next4194 = (sum2731+(x[(((long long)k2723*p)+i2725)]*v[(((long long)i2725*p)+k2724)]));
-                    i2725 = i2725_next4193;
-                    sum2731 = sum2731_next4194;
+                std::int64_t i2725_next8889 = (i2725+1);
+                    double sum2731_next8890 = (sum2731+(x[(((long long)k2723*p)+i2725)]*v[(((long long)i2725*p)+k2724)]));
+                    i2725 = i2725_next8889;
+                    sum2731 = sum2731_next8890;
                 } return sum2731; })()   ;
             }  ;
         }
@@ -5458,10 +5477,10 @@ ridge_gcv_scan_dual( scm2cpp::cspan<double> q,  scm2cpp::cspan<double> mu,  scm2
         for( std::int64_t k2740 = 0 ; k2740 < n ; k2740 += 1 ) {
             for( std::int64_t k2741 = 0 ; !(k2741 == na) ; k2741 = (k2741+1) ) {
                 gd[ (((long long)k2740*na)+k2741) ] = ([&]() -> double { std::int64_t i2742 = 0; double sum2743 = 0.0; while (!(i2742 == n)) {
-                std::int64_t i2742_next4195 = (i2742+1);
-                    double sum2743_next4196 = (sum2743+(q2[(((long long)k2740*n)+i2742)]*w[(((long long)i2742*na)+k2741)]));
-                    i2742 = i2742_next4195;
-                    sum2743 = sum2743_next4196;
+                std::int64_t i2742_next8891 = (i2742+1);
+                    double sum2743_next8892 = (sum2743+(q2[(((long long)k2740*n)+i2742)]*w[(((long long)i2742*na)+k2741)]));
+                    i2742 = i2742_next8891;
+                    sum2743 = sum2743_next8892;
                 } return sum2743;
                                                                        })()   ;
             }  ;
@@ -5470,10 +5489,10 @@ ridge_gcv_scan_dual( scm2cpp::cspan<double> q,  scm2cpp::cspan<double> mu,  scm2
         for( std::int64_t k2740 = 0 ; k2740 < n ; k2740 += 1 ) {
             for( std::int64_t k2741 = 0 ; !(k2741 == na) ; k2741 = (k2741+1) ) {
                 gd[ (((long long)k2740*na)+k2741) ] = ([&]() -> double { std::int64_t i2742 = 0; double sum2743 = 0.0; while (!(i2742 == n)) {
-                std::int64_t i2742_next4195 = (i2742+1);
-                    double sum2743_next4196 = (sum2743+(q2[(((long long)k2740*n)+i2742)]*w[(((long long)i2742*na)+k2741)]));
-                    i2742 = i2742_next4195;
-                    sum2743 = sum2743_next4196;
+                std::int64_t i2742_next8891 = (i2742+1);
+                    double sum2743_next8892 = (sum2743+(q2[(((long long)k2740*n)+i2742)]*w[(((long long)i2742*na)+k2741)]));
+                    i2742 = i2742_next8891;
+                    sum2743 = sum2743_next8892;
                 } return sum2743; })()   ;
             }  ;
         }
@@ -5498,10 +5517,10 @@ ridge_gcv_scan_dual( scm2cpp::cspan<double> q,  scm2cpp::cspan<double> mu,  scm2
             for( std::int64_t k2745 = 0 ; k2745 < n ; k2745 += 1 ) {
                 for( std::int64_t k2746 = 0 ; !(k2746 == na) ; k2746 = (k2746+1) ) {
                     c[ (((long long)k2745*na)+k2746) ] = ([&]() -> double { std::int64_t i2747 = 0; double sum2748 = 0.0; while (!(i2747 == n)) {
-                    std::int64_t i2747_next4197 = (i2747+1);
-                        double sum2748_next4198 = (sum2748+(q[(((long long)k2745*n)+i2747)]*rw[(((long long)i2747*na)+k2746)]));
-                        i2747 = i2747_next4197;
-                        sum2748 = sum2748_next4198;
+                    std::int64_t i2747_next8893 = (i2747+1);
+                        double sum2748_next8894 = (sum2748+(q[(((long long)k2745*n)+i2747)]*rw[(((long long)i2747*na)+k2746)]));
+                        i2747 = i2747_next8893;
+                        sum2748 = sum2748_next8894;
                     } return sum2748;
                                                                           })()   ;
                 }  ;
@@ -5510,10 +5529,10 @@ ridge_gcv_scan_dual( scm2cpp::cspan<double> q,  scm2cpp::cspan<double> mu,  scm2
             for( std::int64_t k2745 = 0 ; k2745 < n ; k2745 += 1 ) {
                 for( std::int64_t k2746 = 0 ; !(k2746 == na) ; k2746 = (k2746+1) ) {
                     c[ (((long long)k2745*na)+k2746) ] = ([&]() -> double { std::int64_t i2747 = 0; double sum2748 = 0.0; while (!(i2747 == n)) {
-                    std::int64_t i2747_next4197 = (i2747+1);
-                        double sum2748_next4198 = (sum2748+(q[(((long long)k2745*n)+i2747)]*rw[(((long long)i2747*na)+k2746)]));
-                        i2747 = i2747_next4197;
-                        sum2748 = sum2748_next4198;
+                    std::int64_t i2747_next8893 = (i2747+1);
+                        double sum2748_next8894 = (sum2748+(q[(((long long)k2745*n)+i2747)]*rw[(((long long)i2747*na)+k2746)]));
+                        i2747 = i2747_next8893;
+                        sum2748 = sum2748_next8894;
                     } return sum2748; })()   ;
                 }  ;
             }
@@ -5574,10 +5593,10 @@ ridge_gcv_scan( scm2cpp::cspan<double> z,  scm2cpp::cspan<double> lam,  scm2cpp:
         for( std::int64_t k2751 = 0 ; k2751 < n ; k2751 += 1 ) {
             for( std::int64_t k2752 = 0 ; !(k2752 == na) ; k2752 = (k2752+1) ) {
                 hd[ (((long long)k2751*na)+k2752) ] = ([&]() -> double { std::int64_t i2753 = 0; double sum2754 = 0.0; while (!(i2753 == m)) {
-                std::int64_t i2753_next4199 = (i2753+1);
-                    double sum2754_next4200 = (sum2754+(z2[(((long long)k2751*m)+i2753)]*w[(((long long)i2753*na)+k2752)]));
-                    i2753 = i2753_next4199;
-                    sum2754 = sum2754_next4200;
+                std::int64_t i2753_next8895 = (i2753+1);
+                    double sum2754_next8896 = (sum2754+(z2[(((long long)k2751*m)+i2753)]*w[(((long long)i2753*na)+k2752)]));
+                    i2753 = i2753_next8895;
+                    sum2754 = sum2754_next8896;
                 } return sum2754;
                                                                        })()   ;
             }  ;
@@ -5586,10 +5605,10 @@ ridge_gcv_scan( scm2cpp::cspan<double> z,  scm2cpp::cspan<double> lam,  scm2cpp:
         for( std::int64_t k2751 = 0 ; k2751 < n ; k2751 += 1 ) {
             for( std::int64_t k2752 = 0 ; !(k2752 == na) ; k2752 = (k2752+1) ) {
                 hd[ (((long long)k2751*na)+k2752) ] = ([&]() -> double { std::int64_t i2753 = 0; double sum2754 = 0.0; while (!(i2753 == m)) {
-                std::int64_t i2753_next4199 = (i2753+1);
-                    double sum2754_next4200 = (sum2754+(z2[(((long long)k2751*m)+i2753)]*w[(((long long)i2753*na)+k2752)]));
-                    i2753 = i2753_next4199;
-                    sum2754 = sum2754_next4200;
+                std::int64_t i2753_next8895 = (i2753+1);
+                    double sum2754_next8896 = (sum2754+(z2[(((long long)k2751*m)+i2753)]*w[(((long long)i2753*na)+k2752)]));
+                    i2753 = i2753_next8895;
+                    sum2754 = sum2754_next8896;
                 } return sum2754; })()   ;
             }  ;
         }
@@ -5614,10 +5633,10 @@ ridge_gcv_scan( scm2cpp::cspan<double> z,  scm2cpp::cspan<double> lam,  scm2cpp:
             for( std::int64_t k2756 = 0 ; k2756 < n ; k2756 += 1 ) {
                 for( std::int64_t k2757 = 0 ; !(k2757 == na) ; k2757 = (k2757+1) ) {
                     yh[ (((long long)k2756*na)+k2757) ] = ([&]() -> double { std::int64_t i2758 = 0; double sum2759 = 0.0; while (!(i2758 == m)) {
-                    std::int64_t i2758_next4201 = (i2758+1);
-                        double sum2759_next4202 = (sum2759+(z[(((long long)k2756*m)+i2758)]*rw[(((long long)i2758*na)+k2757)]));
-                        i2758 = i2758_next4201;
-                        sum2759 = sum2759_next4202;
+                    std::int64_t i2758_next8897 = (i2758+1);
+                        double sum2759_next8898 = (sum2759+(z[(((long long)k2756*m)+i2758)]*rw[(((long long)i2758*na)+k2757)]));
+                        i2758 = i2758_next8897;
+                        sum2759 = sum2759_next8898;
                     } return sum2759;
                                                                            })()   ;
                 }  ;
@@ -5626,10 +5645,10 @@ ridge_gcv_scan( scm2cpp::cspan<double> z,  scm2cpp::cspan<double> lam,  scm2cpp:
             for( std::int64_t k2756 = 0 ; k2756 < n ; k2756 += 1 ) {
                 for( std::int64_t k2757 = 0 ; !(k2757 == na) ; k2757 = (k2757+1) ) {
                     yh[ (((long long)k2756*na)+k2757) ] = ([&]() -> double { std::int64_t i2758 = 0; double sum2759 = 0.0; while (!(i2758 == m)) {
-                    std::int64_t i2758_next4201 = (i2758+1);
-                        double sum2759_next4202 = (sum2759+(z[(((long long)k2756*m)+i2758)]*rw[(((long long)i2758*na)+k2757)]));
-                        i2758 = i2758_next4201;
-                        sum2759 = sum2759_next4202;
+                    std::int64_t i2758_next8897 = (i2758+1);
+                        double sum2759_next8898 = (sum2759+(z[(((long long)k2756*m)+i2758)]*rw[(((long long)i2758*na)+k2757)]));
+                        i2758 = i2758_next8897;
+                        sum2759 = sum2759_next8898;
                     } return sum2759; })()   ;
                 }  ;
             }
@@ -5687,18 +5706,18 @@ kpca_apply( scm2cpp::span<double> g,  scm2cpp::cspan<double> sa,  scm2cpp::cspan
         for( std::int64_t i = 0 ; i < na ; i += 1 ) {
             for( std::int64_t j = 0 ; !(j == nb) ; j = (j+1) ) {
                 double q = g[(((long long)i*nb)+j)];
-                struct let4203 {
+                struct let8899 {
                     double & gamma;
-                    let4203( double & gamma ):gamma(gamma)  {}
+                    let8899( double & gamma ):gamma(gamma)  {}
                     double operator()( double  d  )
                     {
                         return exp(((0.0-gamma)*( ( d < 0.0 ) ? (0.0) : (d) ))) ;
                     }
                 }  ;
 
-                struct let4235 {
+                struct let8931 {
                     double & q;
-                    let4235( double & q ):q(q)  {}
+                    let8931( double & q ):q(q)  {}
                     double operator()( double  r  )
                     {
                         if( r > 0.0 ) {
@@ -5709,7 +5728,7 @@ kpca_apply( scm2cpp::span<double> g,  scm2cpp::cspan<double> sa,  scm2cpp::cspan
                         }
                     }
                 }  ;
-                g[ (((long long)i*nb)+j) ] = ( ( kind == 1 ) ? (let4203(gamma)(((sa[i]+sb[j])-(2.0*q)))) : (( ( kind == 2 ) ? (std::pow(((gamma*q)+coef0), (1.0*degree))) : (( ( kind == 3 ) ? ((1.0-(2.0/(exp((2.0*((gamma*q)+coef0)))+1.0)))) : (( ( kind == 4 ) ? (let4235(q)((sqrt(sa[i])*sqrt(sb[j])))) : (q) )) )) )) )   ;
+                g[ (((long long)i*nb)+j) ] = ( ( kind == 1 ) ? (let8899(gamma)(((sa[i]+sb[j])-(2.0*q)))) : (( ( kind == 2 ) ? (std::pow(((gamma*q)+coef0), (1.0*degree))) : (( ( kind == 3 ) ? ((1.0-(2.0/(exp((2.0*((gamma*q)+coef0)))+1.0)))) : (( ( kind == 4 ) ? (let8931(q)((sqrt(sa[i])*sqrt(sb[j])))) : (q) )) )) )) )   ;
                 ;
             }  ;
         }
@@ -5717,18 +5736,18 @@ kpca_apply( scm2cpp::span<double> g,  scm2cpp::cspan<double> sa,  scm2cpp::cspan
         for( std::int64_t i = 0 ; i < na ; i += 1 ) {
             for( std::int64_t j = 0 ; !(j == nb) ; j = (j+1) ) {
                 double q = g[(((long long)i*nb)+j)];
-                struct let4203 {
+                struct let8899 {
                     double & gamma;
-                    let4203( double & gamma ):gamma(gamma)  {}
+                    let8899( double & gamma ):gamma(gamma)  {}
                     double operator()( double  d  )
                     {
                         return exp(((0.0-gamma)*( ( d < 0.0 ) ? (0.0) : (d) ))) ;
                     }
                 }  ;
 
-                struct let4235 {
+                struct let8931 {
                     double & q;
-                    let4235( double & q ):q(q)  {}
+                    let8931( double & q ):q(q)  {}
                     double operator()( double  r  )
                     {
                         if( r > 0.0 ) {
@@ -5739,7 +5758,7 @@ kpca_apply( scm2cpp::span<double> g,  scm2cpp::cspan<double> sa,  scm2cpp::cspan
                         }
                     }
                 }  ;
-                g[ (((long long)i*nb)+j) ] = ( ( kind == 1 ) ? (let4203(gamma)(((sa[i]+sb[j])-(2.0*q)))) : (( ( kind == 2 ) ? (std::pow(((gamma*q)+coef0), (1.0*degree))) : (( ( kind == 3 ) ? ((1.0-(2.0/(exp((2.0*((gamma*q)+coef0)))+1.0)))) : (( ( kind == 4 ) ? (let4235(q)((sqrt(sa[i])*sqrt(sb[j])))) : (q) )) )) )) )   ;
+                g[ (((long long)i*nb)+j) ] = ( ( kind == 1 ) ? (let8899(gamma)(((sa[i]+sb[j])-(2.0*q)))) : (( ( kind == 2 ) ? (std::pow(((gamma*q)+coef0), (1.0*degree))) : (( ( kind == 3 ) ? ((1.0-(2.0/(exp((2.0*((gamma*q)+coef0)))+1.0)))) : (( ( kind == 4 ) ? (let8931(q)((sqrt(sa[i])*sqrt(sb[j])))) : (q) )) )) )) )   ;
                 ;
             }  ;
         }
@@ -5757,10 +5776,10 @@ kpca_kernel( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span
         for( std::int64_t k2764 = 0 ; k2764 < na ; k2764 += 1 ) {
             for( std::int64_t k2765 = 0 ; !(k2765 == nb) ; k2765 = (k2765+1) ) {
                 k[ (((long long)k2764*nb)+k2765) ] = ([&]() -> double { std::int64_t i2767 = 0; double r2768 = 0.0; while (!(i2767 == p)) {
-                std::int64_t i2767_next4263 = (i2767+1);
-                    double r2768_next4264 = (r2768+(x[(((long long)k2764*p)+i2767)]*y[(((long long)k2765*p)+i2767)]));
-                    i2767 = i2767_next4263;
-                    r2768 = r2768_next4264;
+                std::int64_t i2767_next8959 = (i2767+1);
+                    double r2768_next8960 = (r2768+(x[(((long long)k2764*p)+i2767)]*y[(((long long)k2765*p)+i2767)]));
+                    i2767 = i2767_next8959;
+                    r2768 = r2768_next8960;
                 } return r2768;
                                                                       })()   ;
             }  ;
@@ -5769,10 +5788,10 @@ kpca_kernel( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> y,  scm2cpp::span
         for( std::int64_t k2764 = 0 ; k2764 < na ; k2764 += 1 ) {
             for( std::int64_t k2765 = 0 ; !(k2765 == nb) ; k2765 = (k2765+1) ) {
                 k[ (((long long)k2764*nb)+k2765) ] = ([&]() -> double { std::int64_t i2767 = 0; double r2768 = 0.0; while (!(i2767 == p)) {
-                std::int64_t i2767_next4263 = (i2767+1);
-                    double r2768_next4264 = (r2768+(x[(((long long)k2764*p)+i2767)]*y[(((long long)k2765*p)+i2767)]));
-                    i2767 = i2767_next4263;
-                    r2768 = r2768_next4264;
+                std::int64_t i2767_next8959 = (i2767+1);
+                    double r2768_next8960 = (r2768+(x[(((long long)k2764*p)+i2767)]*y[(((long long)k2765*p)+i2767)]));
+                    i2767 = i2767_next8959;
+                    r2768 = r2768_next8960;
                 } return r2768; })()   ;
             }  ;
         }
@@ -5790,10 +5809,10 @@ kpca_kernel_self( scm2cpp::cspan<double> x,  scm2cpp::span<double> k,  std::int6
     for( std::int64_t k2771 = 0 ; !(k2771 == n) ; k2771 = (k2771+1) ) {
         for( std::int64_t k2772 = k2771 ; !(k2772 == n) ; k2772 = (k2772+1) ) {
             k[ (((long long)k2771*n)+k2772) ] = ([&]() -> double { std::int64_t i2774 = 0; double r2775 = 0.0; while (!(i2774 == p)) {
-            std::int64_t i2774_next4265 = (i2774+1);
-                double r2775_next4266 = (r2775+(x[(((long long)k2771*p)+i2774)]*x[(((long long)k2772*p)+i2774)]));
-                i2774 = i2774_next4265;
-                r2775 = r2775_next4266;
+            std::int64_t i2774_next8961 = (i2774+1);
+                double r2775_next8962 = (r2775+(x[(((long long)k2771*p)+i2774)]*x[(((long long)k2772*p)+i2774)]));
+                i2774 = i2774_next8961;
+                r2775 = r2775_next8962;
             } return r2775; })()   ;
             k[ (((long long)k2772*n)+k2771) ] = k[(((long long)k2771*n)+k2772)]   ;
         }  ;
@@ -5925,10 +5944,10 @@ kpca_orth( scm2cpp::span<double> y,  scm2cpp::span<double> g,  std::int64_t  n, 
     for( std::int64_t k2782 = 0 ; !(k2782 == b) ; k2782 = (k2782+1) ) {
         for( std::int64_t k2783 = k2782 ; !(k2783 == b) ; k2783 = (k2783+1) ) {
             g[ (((long long)k2782*b)+k2783) ] = ([&]() -> double { std::int64_t i2785 = 0; double r2786 = 0.0; while (!(i2785 == n)) {
-            std::int64_t i2785_next4267 = (i2785+1);
-                double r2786_next4268 = (r2786+(y[(((long long)i2785*b)+k2782)]*y[(((long long)i2785*b)+k2783)]));
-                i2785 = i2785_next4267;
-                r2786 = r2786_next4268;
+            std::int64_t i2785_next8963 = (i2785+1);
+                double r2786_next8964 = (r2786+(y[(((long long)i2785*b)+k2782)]*y[(((long long)i2785*b)+k2783)]));
+                i2785 = i2785_next8963;
+                r2786 = r2786_next8964;
             } return r2786; })()   ;
             g[ (((long long)k2783*b)+k2782) ] = g[(((long long)k2782*b)+k2783)]   ;
         }  ;
@@ -5983,7 +6002,19 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
     std::vector<int> ord(b,0);
     std::int64_t status = 0;
     std::int64_t steps = 0;
-    if( (kpca_orth(q,g,n,b)+kpca_orth(q,g,n,b)) == 2 ) {
+    struct let8965 {
+        std::int64_t & b;
+        std::int64_t & n;
+        scm2cpp::span<double> g;
+        scm2cpp::span<double> q;
+        let8965( std::int64_t & b,  std::int64_t & n,  scm2cpp::span<double> g,  scm2cpp::span<double> q ):b(b),n(n),g(g),q(q)  {}
+        std::int64_t operator()( std::int64_t  arg8449  )
+        {
+            std::int64_t arg8450 = kpca_orth(q,g,n,b);
+            return (arg8449+arg8450) ;
+        }
+    }  ;
+    if( let8965(b,n,g,q)(kpca_orth(q,g,n,b)) == 2 ) {
         0  ;
     } else {
         status = -1  ;
@@ -5994,10 +6025,10 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
             for( std::int64_t k2789 = 0 ; k2789 < n ; k2789 += 1 ) {
                 for( std::int64_t k2790 = 0 ; !(k2790 == b) ; k2790 = (k2790+1) ) {
                     y[ (((long long)k2789*b)+k2790) ] = ([&]() -> double { std::int64_t i2791 = 0; double sum2797 = 0.0; while (!(i2791 == n)) {
-                    std::int64_t i2791_next4269 = (i2791+1);
-                        double sum2797_next4270 = (sum2797+(k[(((long long)k2789*n)+i2791)]*q[(((long long)i2791*b)+k2790)]));
-                        i2791 = i2791_next4269;
-                        sum2797 = sum2797_next4270;
+                    std::int64_t i2791_next8991 = (i2791+1);
+                        double sum2797_next8992 = (sum2797+(k[(((long long)k2789*n)+i2791)]*q[(((long long)i2791*b)+k2790)]));
+                        i2791 = i2791_next8991;
+                        sum2797 = sum2797_next8992;
                     } return sum2797;
                                                                          })()   ;
                 }  ;
@@ -6006,10 +6037,10 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
             for( std::int64_t k2789 = 0 ; k2789 < n ; k2789 += 1 ) {
                 for( std::int64_t k2790 = 0 ; !(k2790 == b) ; k2790 = (k2790+1) ) {
                     y[ (((long long)k2789*b)+k2790) ] = ([&]() -> double { std::int64_t i2791 = 0; double sum2797 = 0.0; while (!(i2791 == n)) {
-                    std::int64_t i2791_next4269 = (i2791+1);
-                        double sum2797_next4270 = (sum2797+(k[(((long long)k2789*n)+i2791)]*q[(((long long)i2791*b)+k2790)]));
-                        i2791 = i2791_next4269;
-                        sum2797 = sum2797_next4270;
+                    std::int64_t i2791_next8991 = (i2791+1);
+                        double sum2797_next8992 = (sum2797+(k[(((long long)k2789*n)+i2791)]*q[(((long long)i2791*b)+k2790)]));
+                        i2791 = i2791_next8991;
+                        sum2797 = sum2797_next8992;
                     } return sum2797; })()   ;
                 }  ;
             }
@@ -6073,10 +6104,10 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
             for( std::int64_t k2799 = 0 ; k2799 < n ; k2799 += 1 ) {
                 for( std::int64_t k2800 = 0 ; !(k2800 == b) ; k2800 = (k2800+1) ) {
                     u[ (((long long)k2799*b)+k2800) ] = ([&]() -> double { std::int64_t i2801 = 0; double sum2805 = 0.0; while (!(i2801 == b)) {
-                    std::int64_t i2801_next4271 = (i2801+1);
-                        double sum2805_next4272 = (sum2805+(q[(((long long)k2799*b)+i2801)]*ws[(((long long)i2801*b)+k2800)]));
-                        i2801 = i2801_next4271;
-                        sum2805 = sum2805_next4272;
+                    std::int64_t i2801_next8993 = (i2801+1);
+                        double sum2805_next8994 = (sum2805+(q[(((long long)k2799*b)+i2801)]*ws[(((long long)i2801*b)+k2800)]));
+                        i2801 = i2801_next8993;
+                        sum2805 = sum2805_next8994;
                     } return sum2805;
                                                                          })()   ;
                 }  ;
@@ -6085,10 +6116,10 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
             for( std::int64_t k2799 = 0 ; k2799 < n ; k2799 += 1 ) {
                 for( std::int64_t k2800 = 0 ; !(k2800 == b) ; k2800 = (k2800+1) ) {
                     u[ (((long long)k2799*b)+k2800) ] = ([&]() -> double { std::int64_t i2801 = 0; double sum2805 = 0.0; while (!(i2801 == b)) {
-                    std::int64_t i2801_next4271 = (i2801+1);
-                        double sum2805_next4272 = (sum2805+(q[(((long long)k2799*b)+i2801)]*ws[(((long long)i2801*b)+k2800)]));
-                        i2801 = i2801_next4271;
-                        sum2805 = sum2805_next4272;
+                    std::int64_t i2801_next8993 = (i2801+1);
+                        double sum2805_next8994 = (sum2805+(q[(((long long)k2799*b)+i2801)]*ws[(((long long)i2801*b)+k2800)]));
+                        i2801 = i2801_next8993;
+                        sum2805 = sum2805_next8994;
                     } return sum2805; })()   ;
                 }  ;
             }
@@ -6098,10 +6129,10 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
             for( std::int64_t k2802 = 0 ; k2802 < n ; k2802 += 1 ) {
                 for( std::int64_t k2803 = 0 ; !(k2803 == b) ; k2803 = (k2803+1) ) {
                     ku[ (((long long)k2802*b)+k2803) ] = ([&]() -> double { std::int64_t i2804 = 0; double sum2807 = 0.0; while (!(i2804 == b)) {
-                    std::int64_t i2804_next4273 = (i2804+1);
-                        double sum2807_next4274 = (sum2807+(y[(((long long)k2802*b)+i2804)]*ws[(((long long)i2804*b)+k2803)]));
-                        i2804 = i2804_next4273;
-                        sum2807 = sum2807_next4274;
+                    std::int64_t i2804_next8995 = (i2804+1);
+                        double sum2807_next8996 = (sum2807+(y[(((long long)k2802*b)+i2804)]*ws[(((long long)i2804*b)+k2803)]));
+                        i2804 = i2804_next8995;
+                        sum2807 = sum2807_next8996;
                     } return sum2807;
                                                                           })()   ;
                 }  ;
@@ -6110,10 +6141,10 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
             for( std::int64_t k2802 = 0 ; k2802 < n ; k2802 += 1 ) {
                 for( std::int64_t k2803 = 0 ; !(k2803 == b) ; k2803 = (k2803+1) ) {
                     ku[ (((long long)k2802*b)+k2803) ] = ([&]() -> double { std::int64_t i2804 = 0; double sum2807 = 0.0; while (!(i2804 == b)) {
-                    std::int64_t i2804_next4273 = (i2804+1);
-                        double sum2807_next4274 = (sum2807+(y[(((long long)k2802*b)+i2804)]*ws[(((long long)i2804*b)+k2803)]));
-                        i2804 = i2804_next4273;
-                        sum2807 = sum2807_next4274;
+                    std::int64_t i2804_next8995 = (i2804+1);
+                        double sum2807_next8996 = (sum2807+(y[(((long long)k2802*b)+i2804)]*ws[(((long long)i2804*b)+k2803)]));
+                        i2804 = i2804_next8995;
+                        sum2807 = sum2807_next8996;
                     } return sum2807; })()   ;
                 }  ;
             }
@@ -6178,7 +6209,20 @@ kpca_top_subspace( scm2cpp::cspan<double> k,  scm2cpp::span<double> q,  scm2cpp:
                         q[ s ] = ku[s]   ;
                     }
                 }  ;
-                if( (kpca_orth(q,g,n,b)+kpca_orth(q,g,n,b)) == 2 ) {
+
+                struct let8997 {
+                    std::int64_t & b;
+                    std::int64_t & n;
+                    scm2cpp::span<double> g;
+                    scm2cpp::span<double> q;
+                    let8997( std::int64_t & b,  std::int64_t & n,  scm2cpp::span<double> g,  scm2cpp::span<double> q ):b(b),n(n),g(g),q(q)  {}
+                    std::int64_t operator()( std::int64_t  arg8451  )
+                    {
+                        std::int64_t arg8452 = kpca_orth(q,g,n,b);
+                        return (arg8451+arg8452) ;
+                    }
+                }  ;
+                if( let8997(b,n,g,q)(kpca_orth(q,g,n,b)) == 2 ) {
                     0  ;
                 } else {
                     status = -1  ;
@@ -6207,10 +6251,10 @@ kpca_linear( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> xm,  scm2cpp::spa
         for( std::int64_t k2810 = 0 ; k2810 < n ; k2810 += 1 ) {
             for( std::int64_t k2811 = 0 ; !(k2811 == c) ; k2811 = (k2811+1) ) {
                 vecs[ (((long long)k2810*c)+k2811) ] = ([&]() -> double { std::int64_t i2812 = 0; double sum2813 = 0.0; while (!(i2812 == p)) {
-                std::int64_t i2812_next4275 = (i2812+1);
-                    double sum2813_next4276 = (sum2813+(x[(((long long)k2810*p)+i2812)]*v[(((long long)i2812*c)+k2811)]));
-                    i2812 = i2812_next4275;
-                    sum2813 = sum2813_next4276;
+                std::int64_t i2812_next9023 = (i2812+1);
+                    double sum2813_next9024 = (sum2813+(x[(((long long)k2810*p)+i2812)]*v[(((long long)i2812*c)+k2811)]));
+                    i2812 = i2812_next9023;
+                    sum2813 = sum2813_next9024;
                 } return sum2813;
                                                                         })()   ;
             }  ;
@@ -6219,10 +6263,10 @@ kpca_linear( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> xm,  scm2cpp::spa
         for( std::int64_t k2810 = 0 ; k2810 < n ; k2810 += 1 ) {
             for( std::int64_t k2811 = 0 ; !(k2811 == c) ; k2811 = (k2811+1) ) {
                 vecs[ (((long long)k2810*c)+k2811) ] = ([&]() -> double { std::int64_t i2812 = 0; double sum2813 = 0.0; while (!(i2812 == p)) {
-                std::int64_t i2812_next4275 = (i2812+1);
-                    double sum2813_next4276 = (sum2813+(x[(((long long)k2810*p)+i2812)]*v[(((long long)i2812*c)+k2811)]));
-                    i2812 = i2812_next4275;
-                    sum2813 = sum2813_next4276;
+                std::int64_t i2812_next9023 = (i2812+1);
+                    double sum2813_next9024 = (sum2813+(x[(((long long)k2810*p)+i2812)]*v[(((long long)i2812*c)+k2811)]));
+                    i2812 = i2812_next9023;
+                    sum2813 = sum2813_next9024;
                 } return sum2813; })()   ;
             }  ;
         }
@@ -6332,10 +6376,10 @@ lda_moments( scm2cpp::cspan<double> x,  scm2cpp::cspan<int> lab,  scm2cpp::span<
     for( std::int64_t k2816 = 0 ; !(k2816 == p) ; k2816 = (k2816+1) ) {
         for( std::int64_t k2817 = k2816 ; !(k2817 == p) ; k2817 = (k2817+1) ) {
             g[ (((long long)k2816*p)+k2817) ] = ([&]() -> double { std::int64_t i2819 = 0; double r2820 = 0.0; while (!(i2819 == n)) {
-            std::int64_t i2819_next4277 = (i2819+1);
-                double r2820_next4278 = (r2820+(x[(((long long)i2819*p)+k2816)]*x[(((long long)i2819*p)+k2817)]));
-                i2819 = i2819_next4277;
-                r2820 = r2820_next4278;
+            std::int64_t i2819_next9025 = (i2819+1);
+                double r2820_next9026 = (r2820+(x[(((long long)i2819*p)+k2816)]*x[(((long long)i2819*p)+k2817)]));
+                i2819 = i2819_next9025;
+                r2820 = r2820_next9026;
             } return r2820; })()   ;
             g[ (((long long)k2817*p)+k2816) ] = g[(((long long)k2816*p)+k2817)]   ;
         }  ;
@@ -6507,10 +6551,10 @@ tsvd_tall( scm2cpp::cspan<double> x,  scm2cpp::span<double> v,  scm2cpp::span<do
     for( std::int64_t k2827 = 0 ; !(k2827 == p) ; k2827 = (k2827+1) ) {
         for( std::int64_t k2828 = k2827 ; !(k2828 == p) ; k2828 = (k2828+1) ) {
             g[ (((long long)k2827*p)+k2828) ] = ([&]() -> double { std::int64_t i2830 = 0; double r2831 = 0.0; while (!(i2830 == n)) {
-            std::int64_t i2830_next4279 = (i2830+1);
-                double r2831_next4280 = (r2831+(x[(((long long)i2830*p)+k2827)]*x[(((long long)i2830*p)+k2828)]));
-                i2830 = i2830_next4279;
-                r2831 = r2831_next4280;
+            std::int64_t i2830_next9027 = (i2830+1);
+                double r2831_next9028 = (r2831+(x[(((long long)i2830*p)+k2827)]*x[(((long long)i2830*p)+k2828)]));
+                i2830 = i2830_next9027;
+                r2831 = r2831_next9028;
             } return r2831; })()   ;
             g[ (((long long)k2828*p)+k2827) ] = g[(((long long)k2827*p)+k2828)]   ;
         }  ;
@@ -6531,10 +6575,10 @@ tsvd_tall( scm2cpp::cspan<double> x,  scm2cpp::span<double> v,  scm2cpp::span<do
         for( std::int64_t k2833 = 0 ; k2833 < n ; k2833 += 1 ) {
             for( std::int64_t k2834 = 0 ; !(k2834 == k) ; k2834 = (k2834+1) ) {
                 z[ (((long long)k2833*k)+k2834) ] = ([&]() -> double { std::int64_t i2835 = 0; double sum2836 = 0.0; while (!(i2835 == p)) {
-                std::int64_t i2835_next4281 = (i2835+1);
-                    double sum2836_next4282 = (sum2836+(x[(((long long)k2833*p)+i2835)]*v[(((long long)i2835*k)+k2834)]));
-                    i2835 = i2835_next4281;
-                    sum2836 = sum2836_next4282;
+                std::int64_t i2835_next9029 = (i2835+1);
+                    double sum2836_next9030 = (sum2836+(x[(((long long)k2833*p)+i2835)]*v[(((long long)i2835*k)+k2834)]));
+                    i2835 = i2835_next9029;
+                    sum2836 = sum2836_next9030;
                 } return sum2836;
                                                                      })()   ;
             }  ;
@@ -6543,10 +6587,10 @@ tsvd_tall( scm2cpp::cspan<double> x,  scm2cpp::span<double> v,  scm2cpp::span<do
         for( std::int64_t k2833 = 0 ; k2833 < n ; k2833 += 1 ) {
             for( std::int64_t k2834 = 0 ; !(k2834 == k) ; k2834 = (k2834+1) ) {
                 z[ (((long long)k2833*k)+k2834) ] = ([&]() -> double { std::int64_t i2835 = 0; double sum2836 = 0.0; while (!(i2835 == p)) {
-                std::int64_t i2835_next4281 = (i2835+1);
-                    double sum2836_next4282 = (sum2836+(x[(((long long)k2833*p)+i2835)]*v[(((long long)i2835*k)+k2834)]));
-                    i2835 = i2835_next4281;
-                    sum2836 = sum2836_next4282;
+                std::int64_t i2835_next9029 = (i2835+1);
+                    double sum2836_next9030 = (sum2836+(x[(((long long)k2833*p)+i2835)]*v[(((long long)i2835*k)+k2834)]));
+                    i2835 = i2835_next9029;
+                    sum2836 = sum2836_next9030;
                 } return sum2836; })()   ;
             }  ;
         }
@@ -6564,10 +6608,10 @@ tsvd_wide( scm2cpp::cspan<double> x,  scm2cpp::span<double> v,  scm2cpp::span<do
     for( std::int64_t k2839 = 0 ; !(k2839 == n) ; k2839 = (k2839+1) ) {
         for( std::int64_t k2840 = k2839 ; !(k2840 == n) ; k2840 = (k2840+1) ) {
             g[ (((long long)k2839*n)+k2840) ] = ([&]() -> double { std::int64_t i2842 = 0; double r2843 = 0.0; while (!(i2842 == p)) {
-            std::int64_t i2842_next4283 = (i2842+1);
-                double r2843_next4284 = (r2843+(x[(((long long)k2839*p)+i2842)]*x[(((long long)k2840*p)+i2842)]));
-                i2842 = i2842_next4283;
-                r2843 = r2843_next4284;
+            std::int64_t i2842_next9031 = (i2842+1);
+                double r2843_next9032 = (r2843+(x[(((long long)k2839*p)+i2842)]*x[(((long long)k2840*p)+i2842)]));
+                i2842 = i2842_next9031;
+                r2843 = r2843_next9032;
             } return r2843; })()   ;
             g[ (((long long)k2840*n)+k2839) ] = g[(((long long)k2839*n)+k2840)]   ;
         }  ;
@@ -6942,10 +6986,10 @@ pls_pinv( scm2cpp::cspan<double> a,  scm2cpp::span<double> pv,  std::int64_t  m 
         for( std::int64_t k2855 = 0 ; k2855 < m ; k2855 += 1 ) {
             for( std::int64_t k2856 = 0 ; !(k2856 == m) ; k2856 = (k2856+1) ) {
                 pv[ (((long long)k2855*m)+k2856) ] = ([&]() -> double { std::int64_t i2858 = 0; double r2859 = 0.0; while (!(i2858 == m)) {
-                std::int64_t i2858_next4285 = (i2858+1);
-                    double r2859_next4286 = (r2859+(vs[(((long long)k2855*m)+i2858)]*v[(((long long)k2856*m)+i2858)]));
-                    i2858 = i2858_next4285;
-                    r2859 = r2859_next4286;
+                std::int64_t i2858_next9033 = (i2858+1);
+                    double r2859_next9034 = (r2859+(vs[(((long long)k2855*m)+i2858)]*v[(((long long)k2856*m)+i2858)]));
+                    i2858 = i2858_next9033;
+                    r2859 = r2859_next9034;
                 } return r2859;
                                                                       })()   ;
             }  ;
@@ -6954,10 +6998,10 @@ pls_pinv( scm2cpp::cspan<double> a,  scm2cpp::span<double> pv,  std::int64_t  m 
         for( std::int64_t k2855 = 0 ; k2855 < m ; k2855 += 1 ) {
             for( std::int64_t k2856 = 0 ; !(k2856 == m) ; k2856 = (k2856+1) ) {
                 pv[ (((long long)k2855*m)+k2856) ] = ([&]() -> double { std::int64_t i2858 = 0; double r2859 = 0.0; while (!(i2858 == m)) {
-                std::int64_t i2858_next4285 = (i2858+1);
-                    double r2859_next4286 = (r2859+(vs[(((long long)k2855*m)+i2858)]*v[(((long long)k2856*m)+i2858)]));
-                    i2858 = i2858_next4285;
-                    r2859 = r2859_next4286;
+                std::int64_t i2858_next9033 = (i2858+1);
+                    double r2859_next9034 = (r2859+(vs[(((long long)k2855*m)+i2858)]*v[(((long long)k2856*m)+i2858)]));
+                    i2858 = i2858_next9033;
+                    r2859 = r2859_next9034;
                 } return r2859; })()   ;
             }  ;
         }
@@ -7845,10 +7889,10 @@ quantile_fn( scm2cpp::cspan<double> a,  scm2cpp::cspan<double> c,  scm2cpp::span
     for( std::int64_t k2876 = 0 ; !(k2876 == m) ; k2876 = (k2876+1) ) {
         for( std::int64_t k2877 = k2876 ; !(k2877 == m) ; k2877 = (k2877+1) ) {
             g[ (((long long)k2876*m)+k2877) ] = ([&]() -> double { std::int64_t i2879 = 0; double r2880 = 0.0; while (!(i2879 == n)) {
-            std::int64_t i2879_next4303 = (i2879+1);
-                double r2880_next4304 = (r2880+(a[(((long long)i2879*m)+k2876)]*a[(((long long)i2879*m)+k2877)]));
-                i2879 = i2879_next4303;
-                r2880 = r2880_next4304;
+            std::int64_t i2879_next9051 = (i2879+1);
+                double r2880_next9052 = (r2880+(a[(((long long)i2879*m)+k2876)]*a[(((long long)i2879*m)+k2877)]));
+                i2879 = i2879_next9051;
+                r2880 = r2880_next9052;
             } return r2880; })()   ;
             g[ (((long long)k2877*m)+k2876) ] = g[(((long long)k2876*m)+k2877)]   ;
         }  ;
@@ -7880,20 +7924,20 @@ quantile_fn( scm2cpp::cspan<double> a,  scm2cpp::cspan<double> c,  scm2cpp::span
             #pragma omp parallel for num_threads(scm2cpp::omp_team())
             for( std::int64_t k2886 = 0 ; k2886 < n ; k2886 += 1 ) {
                 t[ k2886 ] = ([&]() -> double { std::int64_t i2889 = 0; double r2890 = 0.0; while (!(i2889 == m)) {
-                std::int64_t i2889_next4305 = (i2889+1);
-                    double r2890_next4306 = (r2890+(a[(((long long)k2886*m)+i2889)]*y[i2889]));
-                    i2889 = i2889_next4305;
-                    r2890 = r2890_next4306;
+                std::int64_t i2889_next9053 = (i2889+1);
+                    double r2890_next9054 = (r2890+(a[(((long long)k2886*m)+i2889)]*y[i2889]));
+                    i2889 = i2889_next9053;
+                    r2890 = r2890_next9054;
                 } return r2890;
                                               })()   ;
             }
         } else {
             for( std::int64_t k2886 = 0 ; k2886 < n ; k2886 += 1 ) {
                 t[ k2886 ] = ([&]() -> double { std::int64_t i2889 = 0; double r2890 = 0.0; while (!(i2889 == m)) {
-                std::int64_t i2889_next4305 = (i2889+1);
-                    double r2890_next4306 = (r2890+(a[(((long long)k2886*m)+i2889)]*y[i2889]));
-                    i2889 = i2889_next4305;
-                    r2890 = r2890_next4306;
+                std::int64_t i2889_next9053 = (i2889+1);
+                    double r2890_next9054 = (r2890+(a[(((long long)k2886*m)+i2889)]*y[i2889]));
+                    i2889 = i2889_next9053;
+                    r2890 = r2890_next9054;
                 } return r2890; })()   ;
             }
         }  ;
@@ -7964,10 +8008,10 @@ quantile_fn( scm2cpp::cspan<double> a,  scm2cpp::cspan<double> c,  scm2cpp::span
         for( std::int64_t k2892 = 0 ; !(k2892 == m) ; k2892 = (k2892+1) ) {
             for( std::int64_t k2893 = k2892 ; !(k2893 == m) ; k2893 = (k2893+1) ) {
                 g[ (((long long)k2892*m)+k2893) ] = ([&]() -> double { std::int64_t i2895 = 0; double r2896 = 0.0; while (!(i2895 == n)) {
-                std::int64_t i2895_next4307 = (i2895+1);
-                    double r2896_next4308 = (r2896+(aq[(((long long)i2895*m)+k2892)]*aq[(((long long)i2895*m)+k2893)]));
-                    i2895 = i2895_next4307;
-                    r2896 = r2896_next4308;
+                std::int64_t i2895_next9055 = (i2895+1);
+                    double r2896_next9056 = (r2896+(aq[(((long long)i2895*m)+k2892)]*aq[(((long long)i2895*m)+k2893)]));
+                    i2895 = i2895_next9055;
+                    r2896 = r2896_next9056;
                 } return r2896; })()   ;
                 g[ (((long long)k2893*m)+k2892) ] = g[(((long long)k2892*m)+k2893)]   ;
             }  ;
@@ -8021,20 +8065,20 @@ quantile_fn( scm2cpp::cspan<double> a,  scm2cpp::cspan<double> c,  scm2cpp::span
                 #pragma omp parallel for num_threads(scm2cpp::omp_team())
                 for( std::int64_t k2902 = 0 ; k2902 < n ; k2902 += 1 ) {
                     t[ k2902 ] = ([&]() -> double { std::int64_t i2905 = 0; double r2906 = 0.0; while (!(i2905 == m)) {
-                    std::int64_t i2905_next4309 = (i2905+1);
-                        double r2906_next4310 = (r2906+(a[(((long long)k2902*m)+i2905)]*dy[i2905]));
-                        i2905 = i2905_next4309;
-                        r2906 = r2906_next4310;
+                    std::int64_t i2905_next9057 = (i2905+1);
+                        double r2906_next9058 = (r2906+(a[(((long long)k2902*m)+i2905)]*dy[i2905]));
+                        i2905 = i2905_next9057;
+                        r2906 = r2906_next9058;
                     } return r2906;
                                                   })()   ;
                 }
             } else {
                 for( std::int64_t k2902 = 0 ; k2902 < n ; k2902 += 1 ) {
                     t[ k2902 ] = ([&]() -> double { std::int64_t i2905 = 0; double r2906 = 0.0; while (!(i2905 == m)) {
-                    std::int64_t i2905_next4309 = (i2905+1);
-                        double r2906_next4310 = (r2906+(a[(((long long)k2902*m)+i2905)]*dy[i2905]));
-                        i2905 = i2905_next4309;
-                        r2906 = r2906_next4310;
+                    std::int64_t i2905_next9057 = (i2905+1);
+                        double r2906_next9058 = (r2906+(a[(((long long)k2902*m)+i2905)]*dy[i2905]));
+                        i2905 = i2905_next9057;
+                        r2906 = r2906_next9058;
                     } return r2906; })()   ;
                 }
             }  ;
@@ -8143,20 +8187,20 @@ quantile_fn( scm2cpp::cspan<double> a,  scm2cpp::cspan<double> c,  scm2cpp::span
                         #pragma omp parallel for num_threads(scm2cpp::omp_team())
                         for( std::int64_t k2912 = 0 ; k2912 < n ; k2912 += 1 ) {
                             t[ k2912 ] = ([&]() -> double { std::int64_t i2915 = 0; double r2916 = 0.0; while (!(i2915 == m)) {
-                            std::int64_t i2915_next4311 = (i2915+1);
-                                double r2916_next4312 = (r2916+(a[(((long long)k2912*m)+i2915)]*dy[i2915]));
-                                i2915 = i2915_next4311;
-                                r2916 = r2916_next4312;
+                            std::int64_t i2915_next9059 = (i2915+1);
+                                double r2916_next9060 = (r2916+(a[(((long long)k2912*m)+i2915)]*dy[i2915]));
+                                i2915 = i2915_next9059;
+                                r2916 = r2916_next9060;
                             } return r2916;
                                                           })()   ;
                         }
                     } else {
                         for( std::int64_t k2912 = 0 ; k2912 < n ; k2912 += 1 ) {
                             t[ k2912 ] = ([&]() -> double { std::int64_t i2915 = 0; double r2916 = 0.0; while (!(i2915 == m)) {
-                            std::int64_t i2915_next4311 = (i2915+1);
-                                double r2916_next4312 = (r2916+(a[(((long long)k2912*m)+i2915)]*dy[i2915]));
-                                i2915 = i2915_next4311;
-                                r2916 = r2916_next4312;
+                            std::int64_t i2915_next9059 = (i2915+1);
+                                double r2916_next9060 = (r2916+(a[(((long long)k2912*m)+i2915)]*dy[i2915]));
+                                i2915 = i2915_next9059;
+                                r2916 = r2916_next9060;
                             } return r2916; })()   ;
                         }
                     }  ;
