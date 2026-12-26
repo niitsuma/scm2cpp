@@ -125,8 +125,8 @@ scm2cpp-file.scm                          the command line
 
 ## 3. Tests
 
-`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=372 FAIL=0`;
-308 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
+`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=375 FAIL=0`;
+310 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
 `--part 2` are its two halves).  Its order:
 
 1. Analysis unit checks, no compiler: `test-liveness.rkt`,

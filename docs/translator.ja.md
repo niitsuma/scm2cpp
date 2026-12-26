@@ -71,9 +71,9 @@ $ ./sample
 |---|---|
 | `-t FILE` | 型注釈ファイル (`scm2c.typ` 参照)。`-t` が無いときはカレントディレクトリの `scm2c.typ`、それも無ければ `scm2cpp-file.scm` の隣のもの |
 | `-P omp` | 反復が独立と示せた最も外側のループに `#pragma omp parallel for` を出す (「ディレクティブが付く位置」参照) |
-| `-P gpu` | OpenMP のターゲットオフロード指示を出す。配列は素の配列になる |
+| `-P gpu` | OpenMP のターゲットオフロード指示を出す。関数の中に閉じた固定長の配列は素の配列になる |
 | `-P acc` | OpenACC 指示を出す |
-| `-P thrust` | 認識できたループを Thrust アルゴリズムに書き換える。配列は `thrust::device_vector` になる |
+| `-P thrust` | 認識できたループ(総和、累積和)を Thrust アルゴリズムに書き換える。関数の中に閉じた固定長の配列は `thrust::device_vector` になる |
 | `-I NAMES` | 指定した配列に対する「原点からの箱和」ループ入れ子を、面積和テーブル (summed-area table) への問い合わせに書き換える。NAMES は空白かコンマで区切り(`-I "v w"`、`-I v,w`)、各要素は `NAME` か `NAME:RANK`、あるいは `auto`。階数 (走査和なら 1、画像なら 2、以下同様) は入れ子自身から発見されるので、`:RANK` は「そうであるはず」という主張であり、食い違えば書き換えを拒否します |
 | `--cost OBJ` | 導出 driver が何を最適化するか: `speed`(既定)か `memory`。`memory` では確保セル数が先に判定し、時間コストは同点の決着にだけ使われます。表 1 本とループを交換する候補は時計には得でも損と判定され、見送られます |
 | `--blas` | 縮約(`contract`、numpy の einsum: 導出が外へ出す Gram・メモ・復元と、手書きカーネルが `matmul` で書く積)を CBLAS 呼び出し — それぞれ `dgemm`・`dgemv`・`dsyrk` 1 回、転置フラグは和を取る添字が各オペランドのどこにあるかから読む、スラブのバッチは `dgemm` のループ(`--cublas` では `cublasDgemmStridedBatched` 1 回)— として、binding `bindings/cblas-binding.scm` 経由で出す。利用者自身の C++ と同じ custom-binding 機構なので、3 つの演算は他と同じく宣言・モデル化・検査される。生成ヘッダは `scm2cpp-blas.hpp` を include し、`-lopenblas`(または手元の CBLAS)でリンクする。指定しなければ積は従来どおりループ入れ子で、頼まない限りプログラムは BLAS に依存しない。式のオペランドは先に実体化され、和を取る添字がオペランドの途中にある縮約は展開のまま |

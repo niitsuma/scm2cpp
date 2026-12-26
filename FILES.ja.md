@@ -124,8 +124,8 @@ scm2cpp-file.scm                          コマンドライン
 
 ## 3. テスト
 
-`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=372 FAIL=0`;
-CUDA デバイスも `cblas.h` も numpy もない CI では 308。`--part 1` と `--part 2` はその半分ずつ)。順序:
+`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=375 FAIL=0`;
+CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` と `--part 2` はその半分ずつ)。順序:
 
 1. 解析の単体検査、コンパイラ不要: `test-liveness.rkt`,
    `test-incremental.rkt`, `test-internalize.rkt`,
