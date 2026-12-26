@@ -72,4 +72,4 @@ __all__ = [
     "KernelSVM", "KernelSVR", "L1LinearSVM", "LinearSVM", "LinearSVR",
     "Binseg", "LagRidge", "Pelt", "lag_moments",
 ]
-__version__ = "0.25.0"
+__version__ = "0.26.0"

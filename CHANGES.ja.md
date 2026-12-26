@@ -6542,3 +6542,16 @@ promise を 2 つ目の変数に入れる、クロージャが持つ、ベクタ
   `-P omp` でも、もう 1 つの型推論でも同じ。
 - Python パッケージのカーネルの C++ は 1 文字も変わらない(変わるのは、同梱する `scm2cpp.hpp` の promise と箱だけ)。
 - 件数は 407、CI は 342。
+
+### 234. scm2cpp-learn 0.26.0
+
+- 版番号だけの変更。0.25.0 のあとにパッケージで変わったもの、§223(GPU 用カーネル `gpu_cuda/` が配列をホストへ
+  戻す・記録する場所)と §225(推定器を系統ごとのモジュールに。`LBFGSPoissonRegressor` の説明が `help()` に
+  出る)を出す。使い方と答えは変わらない。
+- CPU 用のカーネルの C++ は 0.25.0 と同じ。今の翻訳器で作り直しても、違うのは内部の番号と、意味の同じ書き方
+  (`let5()(x)` が `let5{}(x)` になるなど)だけなので、作り直していない。同梱の `scm2cpp.hpp` は今のもの。
+- 0.25.0 以前で保存した pickle は読める。0.26.0 で保存した pickle は、0.25.0 以前では読めない(§225)。
+- `python/scm2cpp-learn/pyproject.toml` と `__version__` を 0.26.0 に、中継パッケージ `scm2cpp-lasso` も
+  0.26.0(`scm2cpp-learn>=0.26.0`)。
+- 検査:パッケージを入れ直して `check-wheel.py`(`SCM2CPP_EXPECT_BLAS=1`)、`check-sklearn.py`、
+  `check-derived.py`、`check-classifiers.py`、`check-gpu.py`。`run-tests.sh` は PASS=407。
