@@ -79,6 +79,7 @@
 (require "rewrite-cxx.scm")
 (require "rewrite-forms.scm")
 (require "write-analysis.scm")
+(require "loop-dependence.scm")
 (require "shared-rows.scm")
 (require "integral-image.scm")
 (require "custom-binding.scm")
@@ -308,402 +309,18 @@
   ;;;;
   ;;;; Because a named let and a do loop are emitted as an ordinary for loop
   ;;;; rather than as a closure, a directive placed in front of it is enough to
-  ;;;; hand the loop to OpenMP, to an offload target or to OpenACC.
-  ;;;;
-  ;;;; Which loop gets it is decided by the test below rather than by taking
-  ;;;; the outermost one, which is a guess and not an analysis: on a
-  ;;;; coordinate descent the outermost loop is the sweep, whose iterations
-  ;;;; read what the one before wrote, and annotating it produces a data race
-  ;;;; -- wrong answers that differ from run to run, with no diagnostic. The
-  ;;;; test is conservative in one direction only. A loop is annotated only
-  ;;;; when every write it makes provably lands somewhere no other iteration
-  ;;;; of that loop touches; anything the analysis does not understand counts
-  ;;;; as a dependence. So a loop that could have been parallel may be left
-  ;;;; alone, but an unsafe one is not annotated.
+  ;;;; hand the loop to OpenMP, to an offload target or to OpenACC.  Which
+  ;;;; loop may have one is loop-dependence.scm's answer (loop-independent?);
+  ;;;; whether it pays is decided here.
   ;;;; in-parallel-loop records whether generation is already inside an
   ;;;; annotated loop, since nesting a second directive inside the first
   ;;;; oversubscribes rather than helps.
   ;;[ja] 既に並列指示を付けたループの内側を生成中なら #t(入れ子は付けない)。
   (define in-parallel-loop #f)
 
-  ;;[ja] 記号 s が式 e のどこかに現れるかを返す。
-  ;;[ja] ループ変数への言及を調べるための小さな走査。
-  (define (sym-in? s e)
-    (cond [(eq? s e) #t]
-          [(pair? e) (or (sym-in? s (car e)) (sym-in? s (cdr e)))]
-          [else #f]))
-
-  ;; The bound of every counted loop inside E, as written: (do ((k 0 ...))
-  ;; ((= k p)) ...) contributes p. Used to recognise a row-major index.
-  ;;[ja] 式 e の中にある計数 do ループの上限式をすべて集めて返す。
-  ;;[ja] 行優先の添字 i*S+j の S が内側ループの上限と一致するかの判定に使う。
-  (define (inner-loop-bounds e)
-    (cond
-      [(not (pair? e)) '()]
-      [(and (eq? (car e) 'do) (pair? (cdr e)) (pair? (cddr e)))
-       (append (match (car (caddr e))
-                 [`(= ,_ ,b) (list b)]
-                 [_ '()])
-               (inner-loop-bounds (cdr e)))]
-      [else (append (inner-loop-bounds (car e)) (inner-loop-bounds (cdr e)))]))
-
-  ;; Does IDX name a different element for every value of VAR? Two shapes are
-  ;; recognised: the index is the variable itself, and the row-major
-  ;; (+ (* VAR S) REST) where REST does not mention VAR and S is the extent
-  ;; an inner loop runs to -- which is what makes the rows disjoint.
-  ;;[ja] 添字式 idx がループ変数 var の値ごとに別々の要素を指すかを返す。
-  ;;[ja] 認めるのは var そのものと、行優先の (+ (* var S) rest) で S が
-  ;;[ja] 内側ループの上限 bounds に含まれ rest に var が出ない形だけ。
-  (define (index-injective? idx var bounds)
-    (match idx
-      [(? symbol? s) (eq? s var)]
-      [`(+ (* ,a ,b) ,rest)
-       #:when (and (not (sym-in? var rest))
-                   (or (and (eq? a var) (member b bounds))
-                       (and (eq? b var) (member a bounds))))
-       #t]
-      ;; an offset that does not mention VAR, plus VAR: (+ (* c n) i)
-      [`(+ ,off ,(? symbol? s)) #:when (and (eq? s var) (not (sym-in? var off))) #t]
-      [`(+ ,(? symbol? s) ,off) #:when (and (eq? s var) (not (sym-in? var off))) #t]
-      [_ #f]))
-
-  ;; Every (vector-set! V IDX _) and (set! X _) in E, with the scalars that
-  ;; are bound inside E left out: those are private to one iteration.
-  ;;[ja] 式 e 内の vector-set! と set! による書き込みを列挙して返す。
-  ;;[ja] 各要素は (vec V IDX) か (scalar X 文) の形。e の内側で束縛された
-  ;;[ja] スカラーは反復ごとに私有なので local に積んで除外する。
-  (define (loop-writes e local)
-    (match e
-      [`(vector-set! ,v ,idx ,val)
-       (append (list (list 'vec v idx)) (loop-writes val local))]
-      [`(set! ,(? symbol? x) ,val)
-       (append (if (memq x local) '() (list (list 'scalar x e)))
-               (loop-writes val local))]
-      [`(let ,(? list? bs) ,body ...)
-       (let ([local* (append (filter-map (lambda (b) (and (pair? b) (car b))) bs) local)])
-         (append (append-map (lambda (b) (if (pair? b) (loop-writes (cadr b) local) '())) bs)
-                 (append-map (lambda (x) (loop-writes x local*)) body)))]
-      [`(do ,(? list? bs) ,pred ,body ...)
-       (let ([local* (append (filter-map (lambda (b) (and (pair? b) (car b))) bs) local)])
-         (append-map (lambda (x) (loop-writes x local*)) body))]
-      [(? list?) (append-map (lambda (x) (loop-writes x local)) e)]
-      [_ '()]))
-
-  ;; Every (vector-ref V IDX) in E.
-  ;;[ja] 式 e 内の vector-ref をすべて (V IDX) の組として列挙して返す。
-  ;; An element of a row, (vector-ref (vector-ref m j) i), is one read:
-  ;; its row is not listed on its own, only the row's index is searched.
-  (define (loop-reads e)
-    (define (row-reads v)
-      (match v [`(vector-ref ,w ,idx) (append (row-reads w) (loop-reads idx))] [_ '()]))
-    (match e
-      [`(vector-ref ,v ,idx) (cons (list v idx) (append (row-reads v) (loop-reads idx)))]
-      [`(vector-set! ,v ,idx ,x) (append (row-reads v) (loop-reads idx) (loop-reads x))]
-      [(? list?) (append-map loop-reads e)]
-      [_ '()]))
-
-  ;; Is X used anywhere other than as the accumulator of its own updates?
-  ;; This is what separates a reduction from a scan. Both write the scalar
-  ;; the same way; the scan also *reads* the running value -- (vector-set! s
-  ;; i acc) -- and so needs the sum of the iterations before it, which a
-  ;; reduction's per-thread partial is not. Annotating one as the other is
-  ;; silent and wrong: a prefix sum came out as one thread's share.
-  ;;[ja] スカラー x が、自分自身を更新する set! 以外の場所で読まれて
-  ;;[ja] いるかを返す。読まれていればスキャンであって縮約ではないので、
-  ;;[ja] reduction 節として扱ってはいけない。
-  (define (used-outside-updates? x e)
-    (cond
-      [(and (pair? e) (eq? (car e) 'set!) (pair? (cdr e)) (eq? (cadr e) x))
-       (match (caddr e)
-         [`(,_ ,a ,b) (or (and (not (eq? a x)) (used-outside-updates? x a))
-                          (and (not (eq? b x)) (used-outside-updates? x b)))]
-         [other (used-outside-updates? x other)])]
-      [(eq? e x) #t]
-      [(pair? e) (or (used-outside-updates? x (car e))
-                     (used-outside-updates? x (cdr e)))]
-      [else #f]))
-
-  ;; A scalar written only as (set! X (+ X E)), and never read apart from
-  ;; that, is a sum reduction, and the directive can carry it instead of the
-  ;; loop being rejected for it.
-  ;;[ja] 書き込み一覧 writes の中でスカラー x への更新がすべて
-  ;;[ja] (set! x (+ x E)) か (set! x (* x E)) の形で揃っていれば、
-  ;;[ja] その演算子記号 + か * を返す。揃わなければ #f。
-  (define (reduction-op writes x)
-    (let ([ws (filter (lambda (w) (and (eq? (car w) 'scalar) (eq? (cadr w) x))) writes)])
-      (and (pair? ws)
-           (let ([ops (map (lambda (w)
-                             (match (caddr w)
-                               [`(set! ,_ (+ ,a ,_)) (and (eq? a x) '+)]
-                               [`(set! ,_ (+ ,_ ,a)) (and (eq? a x) '+)]
-                               [`(set! ,_ (* ,a ,_)) (and (eq? a x) '*)]
-                               [`(set! ,_ (* ,_ ,a)) (and (eq? a x) '*)]
-                               [_ #f]))
-                           ws)])
-             (and (andmap (lambda (o) (eq? o (car ops))) ops) (car ops))))))
-
-  ;; Effects whose order is part of the answer even though no memory is
-  ;; shared. Writing to a stream is the case here: a loop that prints one
-  ;; line per iteration produces its lines interleaved when the iterations
-  ;; run at once, which is wrong however sound the data dependences are.
-  ;;[ja] 式 e が display や newline などの出力を含むかを返す。
-  ;;[ja] 出力の順序は答えの一部なので、含むループは並列化しない。
-  (define (does-io? e)
-    (cond
-      [(and (pair? e) (memq (car e) '(display write newline write-string print))) #t]
-      [(pair? e) (or (does-io? (car e)) (does-io? (cdr e)))]
-      [else #f]))
-
-  ;; A call to a function that writes through a parameter can reach memory
-  ;; this analysis never sees, so a loop containing one is left alone. The
-  ;; mutation summary already records which parameters each function writes;
-  ;; a name absent from it is a primitive, which writes nothing.
-  ;;[ja] 式 e が、仮引数を通して書き込む翻訳済み関数の呼び出しを含むか
-  ;;[ja] を返す。この解析の目に見えないメモリへ届きうるので、含む
-  ;;[ja] ループは並列化の対象から外す。
-  (define (calls-mutating-function? e)
-    (cond
-      [(and (pair? e) (symbol? (car e))
-            (pair? (hash-ref mutation-summary (car e) '()))) #t]
-      [(pair? e) (or (calls-mutating-function? (car e))
-                     (calls-mutating-function? (cdr e)))]
-      [else #f]))
-
-  ;; The names of the function being emitted that may be the vector X,
-  ;; X included, as written.
+  ;; the function being emitted, its name as written
+  ;;[ja] いま出力している関数の、書かれたとおりの名前。
   (define current-top-fn #f)
-  (define (vector-class x)
-    (let ([pairs (hash-ref same-vector current-top-fn '())])
-      (let grow ([seen (alias-roots x)])
-	(let ([more (filter-map (lambda (p)
-				  (cond [(and (memq (car p) seen) (not (memq (cdr p) seen))) (cdr p)]
-					[(and (memq (cdr p) seen) (not (memq (car p) seen))) (car p)]
-					[else #f]))
-				pairs)])
-	  (if (null? more) seen (grow (remove-duplicates (append more seen))))))))
-
-  ;; Does E reach the vectors WRITTEN (names as written) other than by an
-  ;; element read or write in its own text -- by handing one whole to a
-  ;; call, through a function that reads it as a global -- or call what
-  ;; may write memory this test does not see?  A head that is neither a
-  ;; primitive nor a function of the program is a closure: it may do
-  ;; anything.
-  ;;[ja] 式 e が、書き込み先のベクタに要素の読み書き以外の形で触れるか
-  ;;[ja] (まるごと関数に渡す、大域変数として読む関数を呼ぶ)、または大域変数を
-  ;;[ja] 書く関数や中身の分からないクロージャを呼ぶかを返す。
-  (define (hidden-access? e written)
-    (define (hit? x) (and (symbol? x) (memq (alias-name x) written) #t))
-    (let walk ([e e] [local '()])
-      (define (all es [l local]) (ormap (lambda (x) (walk x l)) es))
-      (define (names bs) (filter-map (lambda (b) (and (pair? b) (car b))) bs))
-      (match e
-	[(? symbol?) (hit? e)]
-	[(? (lambda (x) (not (pair? x)))) #f]
-	[`(quote ,_) #f]
-	[`(,(or 'vector-ref 'vector-length 'vector-set!) ,(? symbol?) ,rest ...) (all rest)]
-	[`(,(or 'let 'let* 'letrec) ,(? list? bs) ,body ...)
-	 (or (all (append-map (lambda (b) (if (pair? b) (cdr b) '())) bs))
-	     (all body (append (names bs) local)))]
-	;; a named let calls itself, and is walked like a loop
-	[`(let ,(? symbol? f) ,(? list? bs) ,body ...)
-	 (or (all (append-map (lambda (b) (if (pair? b) (cdr b) '())) bs))
-	     (all body (cons (cons 'loop f) (append (names bs) local))))]
-	[`(,(or 'let 'lambda 'delay 'make-promise) ,_ ...) #t]
-	[`(do ,(? list? bs) ,pred ,body ...)
-	 (let ([l (append (names bs) local)])
-	   (or (all (append-map (lambda (b) (if (pair? b) (cdr b) '())) bs) l)
-	       (all pred l) (all body l)))]
-	[`(cond ,clauses ...) (ormap all clauses)]
-	[`(set! ,_ ,v) (walk v local)]
-	[`(,(or 'vector-fill! 'vector-copy) ,(? symbol? x) ,rest ...)
-	 (or (not (memq x local)) (all rest))]
-	[`(,(? symbol? h) ,args ...)
-	 (or (all args)
-	     (cond [(hash-has-key? mutation-summary (alias-name h))
-		    (or (pair? (hash-ref fn-globals-written (alias-name h) '()))
-			(ormap (lambda (g) (memq g written))
-			       (hash-ref fn-globals-read (alias-name h) '())))]
-		   [(member (cons 'loop h) local) #f]
-		   [(memq h loop-safe-heads) #f]
-		   [(memq h non-mutating-heads) #f]
-		   [(binding-op? h) #f]
-		   [else #t]))]
-	[(? list?) (all e)]
-	[_ #t])))
-  (define loop-safe-heads
-    '(vector vector-set! round truncate ceiling gcd lcm integer? modulo else
-      bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift))
-
-  ;; Can two writes into one vector, each landing on its own element per
-  ;; iteration, meet across iterations?  Not when the index is the same,
-  ;; nor when both stay in the iteration's own row of one stride.
-  ;; and not VAR and (+ VAR BOUND).
-  (define (writes-apart? i1 i2 var bound)
-    (define (up? i)
-      (and bound (or (equal? i `(+ ,var ,bound)) (equal? i `(+ ,bound ,var)))))
-    (define (stride i)
-      (match i
-	[`(+ (* ,a ,b) ,_) (cond [(eq? a var) b] [(eq? b var) a] [else #f])]
-	[_ #f]))
-    (or (equal? i1 i2)
-	(and (eq? i1 var) (up? i2))
-	(and (eq? i2 var) (up? i1))
-	(and (stride i1) (equal? (stride i1) (stride i2)))))
-
-  ;; the names bound or assigned inside E: not the same in every iteration
-  (define (varying-names e)
-    (match e
-      [`(,(or 'let 'let* 'letrec 'do) ,(? list? bs) ,rest ...)
-       (append (filter-map (lambda (b) (and (pair? b) (car b))) bs)
-	       (append-map varying-names bs) (append-map varying-names rest))]
-      [`(set! ,(? symbol? x) ,v) (cons x (varying-names v))]
-      [(? list?) (append-map varying-names e)]
-      [_ '()]))
-
-  ;; Can the loop over VAR with body E run its iterations in any order?
-  ;; Returns #f, or the list of reduction clauses needed (possibly empty).
-  ;;[ja] ループ変数 var、本体 e のループの各反復を任意の順で実行できるか
-  ;;[ja] を判定する。入出力や不明な書き込みがなく、書く要素が反復ごとに
-  ;;[ja] 単射で、書いた配列を別添字で読まず、反復をまたぐスカラーが
-  ;;[ja] 縮約に限られるとき、必要な reduction 節の文字列リストを返す。
-  ;; BOUND: the expression B when the loop runs VAR from 0 up to B, else
-  ;; #f.  It tells (+ (* j B) VAR) apart for every j, and VAR from
-  ;; (+ VAR B).
-  (define (loop-bound bindings pred)
-    (match (list bindings pred)
-      [(list (list* (list v 0 `(+ ,v2 1)) _) (cons `(,(or '= '>=) ,v3 ,b) _))
-       (and (eq? v v2) (eq? v v3) b)]
-      [_ #f]))
-  (define (loop-independent? var e [bound #f])
-    (let* ([bounds (inner-loop-bounds e)]
-           [bound (and bound (not (sexp-has? bound (cons var (varying-names e)))) bound)]
-           [writes (loop-writes e '())]
-           [vec-writes (filter (lambda (w) (eq? (car w) 'vec)) writes)]
-           [scalar-names (remove-duplicates
-                          (map cadr (filter (lambda (w) (eq? (car w) 'scalar)) writes)))]
-           [reductions (map (lambda (x)
-                              (cons x (and (not (used-outside-updates? x e))
-                                           (reduction-op writes x))))
-                            scalar-names)])
-      (and
-       ;; Order-observable effects, and writes this analysis cannot see.
-       (not (does-io? e))
-       (not (calls-mutating-function? e))
-       (not (hidden-access? e (remove-duplicates
-			       (append-map (lambda (w) (vector-class (cadr w))) vec-writes))))
-       ;; OFF in (+ OFF VAR) must be one value for the whole loop: with
-       ;; an inner loop's counter there, (+ i j) is one element for
-       ;; several i.
-       (let ([varying (varying-names e)])
-	 (andmap (lambda (w)
-		   (match (caddr w)
-		     ;; REST is taken for a place in the row, but not a
-		     ;; multiple of something that varies: (* 2 j) leaves it
-		     [`(+ (* ,a ,b) ,rest)
-		      #:when (or (and (eq? a var) (member b bounds))
-				 (and (eq? b var) (member a bounds)))
-		      (let in-row ([t rest])
-			(match t
-			  [`(+ ,x ,y) (and (in-row x) (in-row y))]
-			  [`(* ,_ ...) (not (ormap (lambda (x) (memq x varying)) (flatten-symbols t)))]
-			  [_ #t]))]
-		     [`(+ ,a ,b)
-		      (let ([varies? (lambda (t)
-				       (ormap (lambda (x) (memq x varying)) (flatten-symbols t)))])
-			;; a term that varies must be a multiple of BOUND
-			(let term ([t (if (eq? b var) a b)])
-			  (or (not (varies? t))
-			      (match t
-				[`(+ ,x ,y) (and (term x) (term y))]
-				[`(* ,x ,y) (and bound (not (varies? bound))
-						 (or (equal? x bound) (equal? y bound)))]
-				[_ #f]))))]
-		     [_ #t]))
-		 vec-writes))
-       ;; Two writes into one vector must not meet either.
-       (andmap (lambda (w1)
-		 (let ([c (vector-class (cadr w1))])
-		   (andmap (lambda (w2)
-			     (or (eq? w1 w2)
-				 (not (memq (alias-name (vref-root (cadr w2))) c))
-				 (writes-apart? (caddr w1) (caddr w2) var bound)))
-			   vec-writes)))
-	       vec-writes)
-       ;; A row bound by a let is its array's row (row-alias-root): a
-       ;; write through it, or a write to an array whose rows the loop
-       ;; reads through one, is a write this test cannot place.
-       (let ([aliases (filter (lambda (x) (hash-ref row-alias-root x #f))
-                              (remove-duplicates (map alias-name (flatten-symbols e))))])
-         (or (null? aliases)
-             (let ([roots (append-map alias-roots aliases)])
-               (not (ormap (lambda (w)
-                             (let ([v (cadr w)])
-                               (or (memq (alias-name (vref-root v)) aliases)
-                                   (ormap (lambda (r) (memq r roots)) (alias-roots v)))))
-                           vec-writes)))))
-       ;; Every element written must belong to this iteration alone.
-       (andmap (lambda (w) (index-injective? (caddr w) var bounds)) vec-writes)
-       ;; And an array this loop writes must not be read at some other index,
-       ;; which would be another iteration's element.
-       (andmap (lambda (r)
-                 (let ([v (car r)] [idx (cadr r)])
-                   (andmap (lambda (w) (or (and (not (eq? (cadr w) v))
-						;; two rows of one array may be one row
-						(not (and (or (pair? v) (pair? (cadr w)))
-							  (eq? (vref-root v) (vref-root (cadr w)))))
-						(not (memq (alias-name (vref-root v))
-							   (remq (alias-name (vref-root (cadr w)))
-								 (vector-class (cadr w))))))
-                                           ;; the last index tells the iterations
-                                           ;; apart, whichever row it is in
-                                           (and (eq? (vref-root v) (vref-root (cadr w)))
-						(= (vref-depth v) (vref-depth (cadr w)))
-						(equal? (caddr w) idx))))
-                           vec-writes)))
-               (loop-reads e))
-       ;; A scalar carried across iterations is a dependence unless it is a
-       ;; reduction the directive can express.
-       (andmap cdr reductions)
-       (map (lambda (r) (format "reduction(~a:~a)" (cdr r) (cname (car r)))) reductions))))
-
-  ;; How many iterations, as written, for the profitability guard. A loop
-  ;; that does not start at zero counts as bound minus start.
-  ;;[ja] do の束縛 bindings と終了条件 pred から、書かれた通りの反復回数
-  ;;[ja] を表す式を返す。1 変数を 1 ずつ増やし = で止める形だけ認め、
-  ;;[ja] それ以外は #f。並列化の採算判定に使う。
-  (define (loop-trip-count bindings pred)
-    (define (from start bound)
-      (if (equal? start 0) bound `(- ,bound ,start)))
-    (match (list bindings (car pred))
-      [(list (list (list v start `(+ ,v2 1))) `(,(or '= '>=) ,v3 ,bound))
-       (and (eq? v v2) (eq? v v3) (from start bound))]
-      ;; (> k l): the last iteration is k = l
-      [(list (list (list v start `(+ ,v2 1))) `(> ,v3 ,bound))
-       (and (eq? v v2) (eq? v v3) (from start `(+ ,bound 1)))]
-      [_ #f]))
-
-  ;; The work of one iteration, for the same guard: the trip count of a
-  ;; counted loop directly in the body, when that count can be evaluated
-  ;; before the loop (it mentions neither VAR nor a name bound inside
-  ;; the body), else 1.  Without it a loop over the rows of a p x p
-  ;; matrix counts as p, not p*p, and stays serial at p = 500.
-  ;;[ja] 1 反復の仕事量の見積り: 本体の直下の計数ループの反復回数(ループの前で
-  ;;[ja] 評価できる、つまり var も本体内で束縛された名前も含まないとき)、なければ 1。
-  (define (inner-work var body)
-    (define (binders e)
-      (match e
-        [`(,(or 'let 'do) ,(? list? bs) ,rest ...)
-         (append (filter-map (lambda (b) (and (pair? b) (car b))) bs) (append-map binders rest))]
-        [(? list?) (append-map binders e)]
-        [_ '()]))
-    (define (first-loop e)
-      (match e
-        [`(do ,(? list? bs) ,(? pair? pred) ,_ ...) (loop-trip-count bs pred)]
-        [`(let ,(? list? _) ,rest ...) (ormap first-loop rest)]
-        [`(begin ,rest ...) (ormap first-loop rest)]
-        [_ #f]))
-    (let ([w (ormap first-loop body)] [bound (cons var (binders body))])
-      (if (and w (not (ormap (lambda (s) (sym-in? s w)) bound))) w 1)))
 
   ;; Threads are not free: spawning them costs microseconds and a short loop
   ;; is over in nanoseconds. When the count is a literal the decision is made
@@ -725,7 +342,7 @@
   ;;[ja] 内側でなく、loop-independent? が通り、反復回数が閾値以上のとき
   ;;[ja] だけ非空。回数が変数なら if 節を付けて実行時に判断させる。
   ;;[ja] omp では if 節の代わりに条件の C 式を返し、呼び出し側がループを 2 通り書く。
-;;[ja] omp の指示には num_threads(scm2cpp::omp_team()) を付ける。チームは
+  ;;[ja] omp の指示には num_threads(scm2cpp::omp_team()) を付ける。チームは
   ;;[ja] 物理コア数まで(scm2cpp.hpp、CHANGES.ja.md 172)。
   ;; Returns (cons DIRECTIVE COND): DIRECTIVE the line to put before the
   ;; loop ("" for none), COND #f or the C condition under which the
@@ -739,9 +356,11 @@
       (if (or in-parallel-loop (not m) (string=? m "thrust") (not (pair? bindings)))
           (cons "" #f)
           (let* ([var (car (car bindings))]
-                 [carried (filter (lambda (b) (sym-in? (car b) (caddr b)))
+                 [carried (filter (lambda (b) (sexp-has? (caddr b) (list (car b))))
                                   (cdr bindings))]
-                 [clauses (and (null? carried) (loop-independent? var `(begin ,@body) (loop-bound bindings pred)))]
+                 [reductions (and (null? carried)
+                                  (loop-independent? current-top-fn var `(begin ,@body)
+                                                     (loop-bound bindings pred)))]
                  [trip (loop-trip-count bindings pred)]
                  [inner (inner-work var body)]
                  [work (cond [(not trip) #f]
@@ -749,7 +368,7 @@
                              [(and (number? trip) (number? inner)) (* trip inner)]
                              [else `(* ,trip ,inner)])])
             (cond
-              [(not clauses) (cons "" #f)]
+              [(not reductions) (cons "" #f)]
               ;; a count it cannot read gets no directive: an unguarded one
               ;; forks threads for every call, however short the loop
               [(not work) (cons "" #f)]
@@ -758,7 +377,8 @@
                (let* ([cnd (and (not (number? work))
                                 (format "~a > ~a" (cexp work) (omp-min-trip)))]
                       [guard (if (or (not cnd) (string=? m "omp")) "" (format " if(~a)" cnd))]
-                      [extra (if (null? clauses) "" (string-append " " (string-join clauses " ")))]
+                      [extra (apply str-a (map (lambda (r) (format " reduction(~a:~a)" (cdr r) (cname (car r))))
+                                               reductions))]
                       [dir (cond
                              ;; the team is the runtime's (scm2cpp.hpp): OpenMP's own
                              ;; default, one thread per logical CPU, loses to one
@@ -770,8 +390,7 @@
                  (if dir
                      (cons (format "~n~a~a~a~n" dir extra guard) (and (string=? m "omp") cnd))
                      (cons "" #f)))])))))
-;;;; --cuda (SCM2CPP_PARALLEL=cuda): a loop the dependence test above
-  ;;;; accepts, whose body only computes on scalars and array elements, is
+  ;;;; --cuda (SCM2CPP_PARALLEL=cuda): a loop the dependence test accepts, whose body only computes on scalars and array elements, is
   ;;;; emitted as a CUDA kernel -- one thread per iteration, a sum reduction
   ;;;; through atomicAdd -- launched when the trip count reaches
   ;;;; scm2cpp::cu::min_trip(), the host loop otherwise.  Arrays live on the
@@ -862,21 +481,15 @@
        (list v start N)]
       [_ #f]))
 
-  ;; The scalars written in E that E does not bind: its reductions.
-  (define (cuda-reductions e)
-    (remove-duplicates
-     (map cadr (filter (lambda (w) (eq? (car w) 'scalar)) (loop-writes e '())))))
-
   ;; The syntactic part of the test, usable on the source (no types).
   (define (cuda-kernel-shape? bindings pred E)
     (let ([sh (cuda-loop-shape bindings pred)])
       (and sh
            (not (and (number? (caddr sh)) (< (caddr sh) 4096)))
            (cuda-kernel-ok? `(begin ,@E) (cuda-device-fns))
-           (let ([body `(begin ,@E)])
-             (and (loop-independent? (car sh) body (loop-bound bindings pred))
-                  (andmap (lambda (x) (eq? (reduction-op (loop-writes body '()) x) '+))
-                          (cuda-reductions body)))))))
+           (let ([reductions (loop-independent? current-top-fn (car sh) `(begin ,@E)
+                                                (loop-bound bindings pred))])
+             (and reductions (andmap (lambda (r) (eq? (cdr r) '+)) reductions))))))
 
   ;; A function that reaches a device statement: a product of the array
   ;; algebra, a kernel loop, or a call to such a function.
@@ -966,7 +579,7 @@
          (let* ([sh (cuda-loop-shape bindings pred)]
                 [v (car sh)]
                 [body `(begin ,@E)]
-                [reds (cuda-reductions body)]
+                [reds (scalars-written body)]
                 [free (remove-duplicates
                        (filter (lambda (s) (not (or (eq? s v) (memq s reds)
                                                     (hash-ref cuda-fn-table s #f))))
@@ -2665,22 +2278,22 @@
               (read-only-in? (cons test body) (append (guarded bs names) names)))]
         [`(,(or 'vector-ref 'vector-length) ,(? symbol? s) ,rest ...)
          (andmap walk rest)]
-        [`(lambda ,_ ...) (not (sexp-mentions? e names))]
+        [`(lambda ,_ ...) (not (sexp-has? e names))]
         [`(set! ,x ,val)
          (and (not (memq x names))
-              (not (and (sexp-mentions? val names) (container-type? (vtype x))))
+              (not (and (sexp-has? val names) (container-type? (vtype x))))
               (walk val))]
         ;; a write into the row or the array, or the row handed to anything
         ;; but arithmetic and the reads, ends it
         [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
-         (and (not (sexp-mentions? tgt names)) (andmap walk rest))]
+         (and (not (sexp-has? tgt names)) (andmap walk rest))]
         [`(,(? symbol? f) ,args ...)
          #:when (and (not (memq f '(vector-ref vector-length + - * / quotient remainder
                                     modulo min max abs sqrt exp log expt floor
                                     = < > <= >= not and or if when unless cond begin
                                     let let* do display newline)))
                      (ormap (lambda (a) (and (pair? a) (eq? (car a) 'vector-ref)
-                                             (sexp-mentions? a names)))
+                                             (sexp-has? a names)))
                             args))
          #f]
         [(? pair?) (and (walk (car e)) (let tail ([r (cdr e)])
@@ -2690,13 +2303,9 @@
         [_ #t])))
   (define (guarded bs names)
     (for/list ([b bs] #:when (and (pair? b) (pair? (cdr b)) (symbol? (car b))
-                                  (sexp-mentions? (cadr b) names)
+                                  (sexp-has? (cadr b) names)
                                   (container-type? (vtype (car b)))))
       (car b)))
-  (define (sexp-mentions? e names)
-    (cond [(symbol? e) (and (memq e names) #t)]
-          [(pair? e) (or (sexp-mentions? (car e) names) (sexp-mentions? (cdr e) names))]
-          [else #f]))
   ;; The C++ names declared so far in the function being emitted: its
   ;; parameters, then every let and do variable as it is reached.  A
   ;; renamed variable (alpha conversion: a -> a1) is emitted under its
@@ -3150,7 +2759,7 @@
 	    (stepped (filter (lambda (e) (pair? (cddr e))) bindings))
 	    (cross (and multi
 			(ormap (lambda (e)
-				 (sexp-mentions? (caddr e) (remq (car e) (map car bindings))))
+				 (sexp-has? (caddr e) (remq (car e) (map car bindings))))
 			       stepped)))
 	    (pplan (if multi (cons "" #f) (parallel-pragma bindings pred E)))
 	    (prag (car pplan))
@@ -3905,7 +3514,8 @@
   ;; the tests of the modules this file is built on run with its own
   (require (submod "scope.scm" test) (submod "rewrite-cxx.scm" test)
 	   (submod "rewrite-forms.scm" test) (submod "shape-templates.scm" test)
-	   (submod "write-analysis.scm" test) (submod "shared-rows.scm" test)
+	   (submod "write-analysis.scm" test) (submod "loop-dependence.scm" test)
+	   (submod "shared-rows.scm" test)
 	   (submod "integral-image.scm" test) (submod "sexp-walk.scm" test)))
 (module+ test
   (define (translate src types)

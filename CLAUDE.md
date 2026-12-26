@@ -557,7 +557,7 @@ call (`gram-ridge-solve`); the
    `Unknown_typeNNNType` and become template parameters.
 5. **Emission** (`scm2cpp-match-port` in `scm2cpp-match.scm`, one large
    scope) -- per top-level form.  Under `--cuda` (SCM2CPP_PARALLEL=cuda)
-   a loop that `loop-independent?` accepts and whose body is scalars
+   a loop that `loop-independent?` (`loop-dependence.scm`) accepts and whose body is scalars
    and array elements (`cuda-kernel-ok?`) becomes a `__global__`
    kernel defined before its function (`cuda-kernel-code`, launched
    above `cu::min_trip()`, the host loop below), and in every function
@@ -574,8 +574,9 @@ call (`gram-ridge-solve`); the
    by `astyle` if present.
 
 Cross-cutting analyses.  What the text of the program answers without
-types is in `write-analysis.scm` and `shared-rows.scm` (each with a
-`module+ test`); what needs the types is inside `scm2cpp-match.scm`:
+types is in `write-analysis.scm`, `loop-dependence.scm` and
+`shared-rows.scm` (each with a `module+ test`); what needs the types is
+inside `scm2cpp-match.scm`:
 
 - **Mutation summaries** (`compute-mutation-summaries!`,
   `mutation-summary`, `stmt-writes?`, in `write-analysis.scm`): per
@@ -587,6 +588,11 @@ types is in `write-analysis.scm` and `shared-rows.scm` (each with a
   whose per-parameter constness is reconstructed from the summary --
   get this wrong and real functions stop converting to the
   `boost::function` type.
+- **The dependence test** (`loop-independent?`, in
+  `loop-dependence.scm`): the one answer behind `-P omp`, `gpu`, `acc` and
+  `--cuda` to whether a loop may run in parallel, and with which
+  reductions.  It must never accept what it does not understand; a new
+  shape gets a check in its `module+ test`, accepted and nearly so.
 - **Containers cross by reference** (`container-type?`): vectors, lists
   and binding-declared types pass by `&` so callee writes reach the
   caller. Streams and integral images are deliberately not in this set
