@@ -10,24 +10,16 @@
  set!unknown-type-list
  init-unknown-type-list
  add-unknown-type
- remove-unknown-type
  gen-unknown-type
- gen-unknown-type-var
  unknown-type?
- assing-unknown-type->env 
  update-init-env-unknown-type-list
  update-init-env-init-unknown-type-list
 
  ;number-type-base-name-order-list
  ;number-type-order-list
- number-type-order-alist
  number-type?
- general-number-type>?
  more-general-number-type
- most-general-number-type 
  special-number-type>?
- more-special-number-type
- most-special-number-type 
 
  more-shrink-union-than?
 
@@ -39,7 +31,6 @@
  ;op-str-str
 
  scm2cpp-primitives 
- scm2cpp-primitive?
 
  ;type-symbol-alist
  ;symbol-type-alist 
@@ -50,7 +41,6 @@
  rigid-type? 
 
  var-non-fix-type?
- var-env-unknown->non-fix-type?
  var-env->direct-type
  var-env->type 
  expand-type
@@ -58,52 +48,31 @@
  type->ctype
 
  var-declared-type?
- var-alpha-free-type->type
 
  alpha-free-exp->init-type-full-env
- reduce-unknown-type
-
-
 
  ;union-symbol?
  ;number-symbol?
- 
 
  ;number-typeo
 
  union-types-difference-correspond 
 
  type-env-match->type-env-rel-var-alist
- type-env-match->type-env-rel-var
  
  type-env->env-union-env-values
  type-env-match->type-env-rel-var--constraints--rel-var-alist
  type-env-match->type-env-rel-var-constraints
 
  type-env-rel->unknown-type-list
- type-env-rel->untype-varname-alist 
- 
- type-env-unknown-type-list->untype-varname-alist
 
  type-ret-env-rel-list->union-env--unon-ret--unknown-typed-list 
 
- type-env-rel->type-env-match
- env-ret-rel-result->env-ret-unknown-type-list-values
-
- more-general-number-type-rel
  most-general-number-type-list-o-rel
 
-
- type-type->union
- types->union
- type-list->union
-
-
  type-unknown->number-any-union-type?
- make-number-any-union-type?
 
  optional-union-type?
-
 
  vars-typeenv-unknown->unknown-types
 
@@ -153,8 +122,6 @@
 	 fold
 	 ))
 
-(require (planet "amb.scm" ("wmfarr" "amb.plt" 1 0)))
-
 (define (double? x)(and (number? x) (not (exact-integer? x)) (flonum? x)))
 (define (pure-complex? x)(and (number? x) (not (real? x))))
 (define (pure-rational? x)(and (number? x) (not (exact-integer? x)) (not (double? x)) (not (pure-complex? x ))))
@@ -170,17 +137,11 @@
 (define (add-unknown-type t)
   (set! unknown-type-list 
 	(lset-union equal? (list t) unknown-type-list)))
-(define (remove-unknown-type t)
-  (set! unknown-type-list 
-	(lset-difference equal? unknown-type-list (list t))))
 (define (gen-unknown-type) 
   (let ((t (gensym 'Unknown-Type)))
     (set! unknown-type-list 
 	  (cons t unknown-type-list)) t))
-(define (gen-unknown-type-var v) 
-  (let ((t (gensym v))) (set! unknown-type-list (cons t unknown-type-list)) t))
 (define (unknown-type? t [unknown-typed-list unknown-type-list]) (if (member t unknown-typed-list) #t #f))
-(define (assing-unknown-type->env t v env)(remove-unknown-type t) (alist-cons-update t v env))
 (define (update-init-env-unknown-type-list env)
   (map
    (lambda (kv) 
@@ -201,18 +162,7 @@
 (define (special-number-type>?  t1 t2)
    (> (length (member t1 number-type-order-list) )
       (length (member t2 number-type-order-list) )))
-(define (more-special-number-type t1 t2 ) (if (special-number-type>? t1 t2) t1 t2))
 
-;; (special-number-type>? Double Int )
-;; (more-special-number-type  Double Complex )
-;;(more-special-number-type  'int 'double )
-(define (general-number-type>?  t1 t2)
-  (let ((tt1 (member t1 number-type-order-list)) 
-	(tt2 (member t2 number-type-order-list)))
-    (if (and tt1 tt2)
-	(< (length tt1 )
-	   (length tt2 )) 
-	(if tt1 #t #f))))  
 (define (more-general-number-type t1 t2 )
   (let ((tt1 (member t1 number-type-order-list)) 
 	(tt2 (member t2 number-type-order-list)))
@@ -220,17 +170,6 @@
 	(if ( < (length tt1 )
 	       (length tt2 ) ) t1 t2 )
 	(if tt1 t1 t2))))
-;; (general-number-type>?  'double 'bool )
-;; (more-general-number-type  Bool Int )
-;; (more-general-number-type  'float 'int )
-;; (more-special-number-type>?  'int 'double )
-(define (most-general-number-type lst)
-  (fold more-general-number-type (car lst ) (cdr lst)))
-;; (most-general-number-type '(int int float))
-;; (most-general-number-type '(int int float aaaa))
-(define (most-special-number-type lst)
-  (fold more-special-number-type (car lst ) (cdr lst)))
-;; (most-special-number-type '(int int float))
 
 
 ;(define op-num-num-num  '(+ - * / remainder))
@@ -249,7 +188,6 @@
    op-str-str
    scheme-primitives 
     ))
-(define (scm2cpp-primitive? op) (and (symbol? op) (memq op scm2cpp-primitives)))
 
 
 ;; (define number-prefix-alist 
@@ -340,25 +278,6 @@
        
 ;; (var-non-fix-type? 'x '((x . x))); ->#f ?
 
-(define (var-env-unknown->non-fix-type? v env-type unknown-typed-vars)
-  (cond
-   [(atom? v)    
-    (let ([vt (assq v env-type)])
-      (if vt 
-	  (let ([t (cdr vt)])
-	    (cond
-	     [(eq? v t) v]
-	     [(member v (flatten t)) t]
-	     [(type-unknown->number-any-union-type? t unknown-typed-vars) t]
-	     ;[(number-any-union-type? t) => identity ]
-	     [(member v unknown-typed-vars) v]
-	     [(rigid-type? t) t]
-	     [(scheme-primitive? v) #f]
-	     [else #f]
-	     ))
-	  #f))]
-   [else #f]))
-
 (define (var-env->direct-type v env)
   (let ((vt (assq v env)))
     (if vt (cdr vt) v)))
@@ -396,9 +315,6 @@
 ;(expand-type 'x `((x . (list (,Union  z (,Union 1 3 ) (,Union z 2)))) (y . y) (z . ,Double) ) )
 ;(expand-type 'x `((x . (,Union  x (,Union 1 3 ) (,Union z 2)))) )
 
-
-(define force-template-types (list Number))
-(define (force-template-type? t) (member t force-template-types))
 ;; (define ctype-alist '( (number . "double")  (float . "double" ) (string . "std::string")))
 ;; (define ctype-alist `( (,Number . "double")  (,Float . "double" )  (,Double . "double" )  (,Int . "int" ) (,Bool . "bool" ) (,Char . "char" )  (,String . "std::string") (,Void . "void")) )
 
@@ -419,45 +335,6 @@
     (not (or 
      (equal? t 'VAL)
      (equal? t 'val)))))
-
-(define (var-alpha-free-type->type v env-inv-alpha env-inv-free env-type)
-  (let ((t 
-	 (proctype  ;;;; old scm2c type
-	  (env2-rename v env-inv-alpha env-inv-free))))
-    (if 
-      (or 
-       (equal? t 'VAL)
-       (equal? t 'val))      
-      (var-env->type v env-type)
-      (schlep-type2type t))))
-
-;; ;;;;debug
-;; (set!declarations '())
-;; (declare-names '( ("*int" int) ("*float"  float) ("*double" float)))
-;; (proctype 'x-int)
-;; (define debug-alpha '( (x-int . x-int ) (x-int1 . x-int) (y . y)))  
-;; (define debug-free  '( (u . u ) (u1 . u) (v-double . v-double)))  
-;; (define debug-type-env '((x . int) (u . x)))
-;; (var-alpha-free-type->type 'x-int1 debug-alpha debug-free debug-type-env )
-;; (var-alpha-free-type->type 'u1 debug-alpha debug-free debug-type-env )
-      
-
-
-
-;; (define (var-set-type-env->env v t env alpha free)
-;;   (let ((v-t (assq v env))
-;; 	(vt (var-env->type v env))
-;; 	(tt (var-env->type t env))
-;; 	(t-new (var-alpha-free-type->type v alpha free env))
-;; 	)
-;;     (when (not (var-declared-type? v alpha free))
-;;      (set! t-new  (more-general-type vt tt)))
-;;     ;(updage-type-env (cdr v-t) t-new 
-;; 		     (alist-cons-update v t-new env)
-;; 		     ;)
-;;     ))
-
-
 
 (define (alpha-free-exp->init-type-full-env  alpha free alpha-exp)
   (define env 
@@ -491,34 +368,15 @@
 ;; (define debug-alpha '( (x-int . x-int ) (x-int1 . x-int) (y . y)))  
 ;; (define debug-free  '( (u . u ) (u1 . u) (v-double . v-double)))  
 ;; (alpha2declaratype debug-alpha)
-;; (alpha-declara->type-env  debug-alpha)
 ;; (alpha-declara->type-full-env debug-alpha)
-;; (alpha-free->type-env debug-alpha debug-free)
 ;; (define debug-type (alpha-free->type-full-env debug-alpha debug-free))
 ;; (define debug-exp '(define (v-double) 123))
 ;; (define debug-exp '(() ( (define (v-double u1) 123)) u)
 ;; (alpha-free-exp->init-type-full-env debug-alpha debug-free debug-exp)
 
-
-
-
-(define (reduce-unknown-type type-env)
-  (define (u2t u t l)
-    (if (null? l) l
-	(if (pair? l)
-	    (cons (u2t u t (car l)) 
-		  (u2t u t (cdr l)))
-	    (if (equal? l u) t l))))	
-  (let ((t1  (filter (lambda (x) (unknown-type? (cdr x) )) type-env)))
-    (if (null? t1) type-env
-	(reduce-unknown-type (u2t (cdr (car t1)) (car (car t1)) type-env))
-	)))
-
-
 ;; (define debug-env '((u . u) (v . int) (f lambda (u Unknown-Type45) Unknown-Type44) (x . Unknown-Type44) (z . Unknown-Type45) ))
 ;; (define unknown-type-list '(Unknown-Type44 Unknown-Type45) )
 ;; (unknown-type? 'Unknown-Type44)
-;; (reduce-unknown-type debug-env)
 
 
 
@@ -637,59 +495,6 @@
 ;;      [else (set! env (var-env-renew t-var t-ref env)) (values (update-types t-var t-ref env) env)]
 ;;      )))
 
-
-
-
-
-
-
-
-
-
-
-(define (lambda-ref-analysis expr lnames)
-  (define ref-lambdas '())
-  (define (lam? x) (member x lnames))    
-  (define (rupa l)
-    (set! ref-lambdas (lset-union eq? ref-lambdas `(,l))))
-  (define (la expr)
-    (match 
-     expr
-     [ `(let ((,lname ,`(lambda ,params . ,E))),lname)
-       (for-each la E)
-       lname]
-     [`(,(? lam? )) false]
-     [`(,(? lam? )  ,E ...)
-      (for-each la E) false]
-     [`(map ,(? lam? o) ,E ...) 
-      (for-each la E) false]
-     [`(,O ,E ...) (or (map la E))]
-     [(? lam?)
-      (display expr)(newline)
-      (rupa expr)
-      expr]
-     [ _ false]
-     ))
-  (la expr)
-  ref-lambdas
-  )
-
-;; (lambda-ref-analysis 
-;;  '(let ((lam (lambda (x y) (+ x y))))
-;;     lam)
-;;  '())
-
-;; (lambda-ref-analysis 
-;;  '(map l1 '(1 2))   
-;;  '(l1 l2 l3))
-
-;; (lambda-ref-analysis 
-;;  'l1
-;;  '(l1 l2 l3))
-
-
-
-
 ;(define (union-symbol? x)(eq? x Union))
 ;(define (number-symbol? x)(eq? x Number))
 
@@ -737,13 +542,6 @@
      )
     ))
 
-;; (type-env-match->type-env-rel-var '((x . x ) (y . x))) 
-
-
-(define (type-env-match->type-env-rel-var env-type [unknown-typed-list null])  
-  (call-with-values-ref0-arg type-env-match->type-env-rel-var-alist (list env-type unknown-typed-list)) )
-
-
 
 (define (type-env->env-union-env-values env)  
 ;;;; flatten union tree using rename union  (gensym 'union)
@@ -785,7 +583,6 @@
 
 (define (type-env-match->type-env-rel-var--constraints--rel-var-alist env-match [unknown-typed-list null] [rel-constraints null])
   (define (add-rel-constraints p)(lstack-push! p rel-constraints))
-  ;(define env-rel-var (type-env-match->type-env-rel-var env-match unknown-typed-list))
   (define-values
     (env-rel-var
      rel-var-alist)
@@ -942,36 +739,6 @@
 
 
 (define (type-env-rel->unknown-type-list env) (reify-lset-list-in-sexp (map cdr env)))
-
-(define (type-env-rel->untype-varname-alist env-rel)
- (type-env-unknown-type-list->untype-varname-alist 
-  env-rel 
-  (type-env-rel->unknown-type-list env-rel)))
-
-(define (type-env-unknown-type-list->untype-varname-alist type-env unknown-type-list)
-  (let* (
-	 [type-env-rev 
-	 (reverse ;;; note rev ;;be careful
-	  (map (lambda (x) (cons (cdr x) (car x))) type-env)
-	  )
-	 ]
-	[untype-varname-alist   
-	 (let untype-varname-alist-rec 
-	     ((alis '()) (rest unknown-type-list))
-	   (if (null? rest)
-	       alis
-	       (let* ([ut (car rest)]
-		      [uv (assoc ut type-env-rev)];;be careful]
-		      [vv (if 
-			   (and (pair? uv) (symbol? (cdr uv))) (cdr uv)
-			   (gen-unknown-type);;;affect general var unknown-type-list
-			      )])
-		 (untype-varname-alist-rec (alist-no-overwrite-update ut vv alis) (cdr rest)))))]
-)
-    untype-varname-alist
-))
-
-
 
 (define (type-env-rel--unknown-typed-list->rigid-untype-varname-alist type-env-rel unknown-typed-list 
 								      ;other-env-match-list
@@ -1257,19 +1024,6 @@
 ;;     (_.0 . ((i . _.1) (n . _.2) (m . Int830) (loop lambda () _.0)))
 ;;     (_.0 . ((i . _.1) (n . _.2) (m . _.3) (loop lambda () _.0)))))
 
-
-
-
-
-(define (type-env-rel->type-env-match env-rel)
-  (let ([untype-varname-alist (type-env-rel->untype-varname-alist env-rel)])
-    (cl:sublis untype-varname-alist  env-rel)))
-
-
-;; (type-env-rel->type-env-match '((x . _.0) (y . _.1) )
-;; (type-env-rel->type-env-match '((x . _.0) (y . _.1) )
-
-
 ;; ;;;;;usage debug 
 ;unknown-type-list  
 
@@ -1278,10 +1032,8 @@
 ;; (define-values (env-type gloal-ret-type unknown-type-list expr-alpha env-alpha-inv env-free-inv)   (infer-type-from-org-expr expr-org ))
 
 ;; env-type
-;; (define tmp (type-env-rel->untype-varname-alist env-type) )
 ;; tmp
 ;; (cdr (assoc 'main env-type))
-;; (type-env-rel->type-env-match env-type)
     
     
 
@@ -1296,39 +1048,10 @@
 ;;    [() ]
 ;; ))
 
-
-(define (env-ret-rel-result->env-ret-unknown-type-list-values  env-rel ret-rel)
-	  (let* (
-		 ;[ret-rel (caar ret-env-type)]
-		 ;[env-rel (cdar ret-env-type)]
-	  	 [unknown-type-list-rel
-		  (type-env-rel->unknown-type-list env-rel)]
-					;(reify-lset-list-in-sexp (map cdr env))))
-		 [untype-varname-alist
-		  (type-env-unknown-type-list->untype-varname-alist env-rel unknown-type-list-rel)]
-		 [unknown-type-list (append unknown-type-list-rel (map cdr untype-varname-alist))]
-		 [env (cl:sublis untype-varname-alist  env-rel)]
-		 [ret (cl:sublis untype-varname-alist  ret-rel)]
-		 )
-      	  (values
-	   env ret unknown-type-list
-      	   ;(cdar ret-env-type)       
-   	   ;(caar ret-env-type)
-      	   ;(reify-lset-list-in-sexp ret-env-type)
-	   ;(reify-lset-list-in-sexp (map cdr (cdar ret-env-type)))	   
-	   )))
-
 ;; (let* ([x (var 'x) ] [ env `(( x . ,x)  ( y . ,x) )] [ret 'y]) 
 ;;   (env-ret-rel->env-ret-unknown-type-list-values  env ret))
 ;; ;;;wrong
 ;;(env-ret-rel->env-ret-unknown-type-list-values  '((x . _.0) (y . _.1))  '_.1)
-
-
-
-
-(define (more-general-number-type-rel x y)
-  (<=in-order-list y x number-type-order-list))
-
 
 (define (more-general-number-type-o-rel x y o)
   ;(scm?->rel number-type? x)
@@ -1398,18 +1121,6 @@
     ( < (length (flatten t1))
         (length (flatten t2)) )]))
 
-;; (sort 
-;;  (list Int (list Union 1 2) Double (list Union 1 2 3) Float )
-;;  ;(list Double Float Int)
-;;  more-shrink-union-than? )
-      ;(number-type? Int)
-(define (type-type-list->most-shrink-union type type-list [refine-alist '()] [removable-type-list '()])
-  (let-values ([
-	(ret refine) 
-	(type-type-list->most-shrink-union--refine type type-list refine-alist removable-type-list)])
-    ret))
-
-
 (define (type-type-list->most-shrink-union--refine type type-list [refine-alist '()] [removable-type-list '()])
   (let* ([type-list2 
 	  (map
@@ -1436,7 +1147,6 @@
     ))
 
 ;; (let ([tmp  
-;;        (type-type-list->most-shrink-union '(list 7) (list `(list (,Union 5 7)) 0 1 '(list 9)))
 ;;        ])
 ;;       (map 
 ;;        (lambda (l1) 
@@ -1444,16 +1154,6 @@
 ;; 	  (length (flatten (cdr l1)))
 ;; 	  (length (flatten (car l1)))))
 ;;        tmp))
-;; (cdar (type-type-list->most-shrink-union '(list 7) (list `(list (,Union 5 7)) 0 1 '(list 9))))
-;; (map caar (cdr (type-type-list->most-shrink-union '(list 7) (list `(list (,Union 5 7)) 0 1 '(list 9)))))
-
-(define (type-type->union type1 type2 [refine-alist '()] [removable-type-list '()]) 
-  (let-values
-      ([(t r)
-	(type-type->union-refine type1 type2 refine-alist removable-type-list)])
-    t))
-
-
 
 (define (type-type->union-refine type1 type2 [refine-alist '()] [removable-type-list '()])
 
@@ -1548,7 +1248,6 @@
     )
     (let*-values
 	([(sorted-type-union-type-list refine1)
-	    ;(type-type-list->most-shrink-union y E1 refine-alist)
 	    (type-type-list->most-shrink-union--refine y E1 refine-alist removable-type-list)
 	    ]
 	 [(union-top)
@@ -1573,7 +1272,6 @@
    ;; 	 ))
    ;;    (cons Union (remove-duplicates us)))]
    ;; ;; [ `(,y ,(? union-symbol? U) ,E1 ...)) 
-   ;; ;;   (type-type->union type2 type1)]
    [`((lambda ,Para1 ,Ret1)(lambda ,Para2 ,Ret2))
     `(lambda ,(cdr (t-t->u `(list . ,Para1) `(list . ,Para2)))
        ,(t-t->u Ret1 Ret2))]
@@ -1649,32 +1347,11 @@
 
 
 ;; (type-type->union-refine 1 2)
-;; (type-type->union 1 2)
-;; (type-type->union '(list 1) '(list 2) )
-;; (type-type->union '(list 1) '(list 1 3) )
-;; (type-type->union '(list 1 2) '(make-list 1 2) )
 
-;; (type-type->union '(list 1 1) '(list 2 1) )
-;; (type-type->union '(list 1 1) '(list 1 3) )
-;; (type-type->union `(,Union 1 2) `(,Union 1 2))
-;; (type-type->union `(,Union 1 5) `(,Union 1 2))
-;; (type-type->union `(,Union 1 2) 1)
-;; (type-type->union `(,Union 1 2) 5)
-;; (type-type->union '1 `(,Union 1 2) )
-;; (type-type->union  3 `(,Union 1 2) )
-;; (type-type->union  1 `(list 3 2) )
-;; (type-type->union `(list (,Union 5 7)) '(list 7))
 ;; ;(Union1228 (list (Union1228 5 7)) 0 1 (list 7)) 
-;; (type-type->union `(,Union ) 5)
-;; (type-type->union `(list (,Union 1 5)) `(list (,Union 1 2)))
-;; (type-type->union 1 `(,Union 0 (list (,Union 5 7))))
-;; (type-type->union '(list 1 1) '(list 2 1) )
-;; (type-type->union '(9 1 1) '(10 2 1) )
 
 
 
-;; (type-type->union Number Int)
-;; (type-type->union Double Int)
 
 ;; (let ([x (var 1)] [y (var 2)])
 ;;   (let-values ([(t a)
@@ -1717,25 +1394,8 @@
 	 )])
     (values ret refine-alist)))
 
-;(define (types->union . ts)  (foldl type-type->union `(,Union ) (sort ts more-shrink-union-than? )))
-;(define (type-list->union ts) (foldl type-type->union `(,Union ) (sort ts more-shrink-union-than? )))
-(define (type-list->union ts [refine-alist '()] [removable-type-list '()]) 
-  (let-values ([(r a)
-		(type-list->union-refine ts refine-alist removable-type-list )])
-    r))
-
-(define (types->union . ts) (type-list->union ts) )
-
-
-;; (type-list->union (list 1 4  `(,Union 1 2) `(,Union 1 3)))
-;; (types->union 1 4  `(,Union 1 2) `(,Union 1 3))
-;; (types->union `(list (,Union 5 7)) 0 1 '(list 7)) 
-;; (types->union `(list (,Union 5 7)) '(list 7)) 
-
 ;; (sort (list Number 'x Int ) more-shrink-union-than? )
 
-;(types->union Number 'x Int ) 
-;(types->union Number Int ) 
 
 
 
@@ -1756,17 +1416,6 @@
    ))
 
 ;; (type-unknown->number-any-union-type? (list Union Double 'x)  '(x y))
-
-(define (make-number-any-union-type? unknown-vars)
-  (lambda (t) 
-    (type-unknown->number-any-union-type? t unknown-vars)))
-
-
-;; (let ([number-any-union-type? (make-number-any-union-type? '(x y z))])
-;;   ;(number-any-union-type? 1)
-;;   (number-any-union-type? (list Union Number 'y))
-;;   )
-
 
 (define (optional-union-type? t)
   (match 

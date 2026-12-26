@@ -192,10 +192,6 @@
        [_ #f])]
     [_ #f]))
 
-;; the counting loops of the helpers below, under a name raise-fold's
-;; own LOOPS does not shadow
-(define (nest-loops vars los his body) (loops vars los his body))
-
 ;; E with the row bindings put back in
 (define (resolve e binds)
   (match e

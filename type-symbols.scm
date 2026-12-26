@@ -9,18 +9,10 @@
 
  type-symbols
  type-symbol-alist
- symbol-type-alist
 
  ctype-alist
 
  number-type-order-list
- number-type-base-name-order-list
- number-type-order-alist  
- number-prefix-alist
-
- compiler-tags
-
- operator-comparable-types
 
 )
 
@@ -31,8 +23,6 @@
 ;(define op-num-bool '(zero?))
 
 ;(require srfi/1)
-(require "alist-util.scm")
-(require "alpha-conv.scm")
 ;(require "schlep-name.scm")
 ;(require "scm2cpp-function.scm")
 
@@ -41,7 +31,6 @@
 (define type-symbols '())
 ;(define ctype-alist '())
 (define type-symbol-alist null)
-(define symbol-type-alist null)
 
 
  
@@ -62,9 +51,6 @@
 	 (set! type-symbol-alist
 	       (append type-symbol-alist 
 		       (list (cons  x base-name))))
-	 (set! symbol-type-alist
-	       (append symbol-type-alist 
-		       (list (cons base-name x))))
 	 ;; (let ((base-name?-func-name  
 	 ;; 	(string->symbol (string-append (symbol->string base-name ) "-symbol?"))))
 	 ;;   (define-type-symbol?-func base-name?-func-name x) )
@@ -90,8 +76,6 @@
 
 
 (define number-type-order-list null)
-(define number-type-order-alist null)
-(define number-type-base-name-order-list null)
 
 
 (define-syntax define-number-type-symbol
@@ -99,15 +83,9 @@
     ((_ 'x)
      (begin
        (define-type-symbol 'x)
-       (let ((base-name
-	      (string->symbol (string-downcase (symbol->string 'x )))))
-	 (set! number-type-order-list 
+       (set! number-type-order-list 
 	     (append number-type-order-list (list x) ))
-	 (set! number-type-base-name-order-list 
-	     (append number-type-base-name-order-list (list base-name) ))
-	 (set! number-type-order-alist
-	     (append number-type-order-alist (list (cons base-name x))))
-       )))))
+       ))))
 
 
 
@@ -245,78 +223,6 @@
 ;; (bbb-symbol? 1)
 ;; (bbb-symbol? 'bbb)
 
-
-
-
-(define number-prefix-alist 
-  '(
-    (char . u8)
-    (short . s16)
-    (int . s32)
-    ;; (float . f32 )
-    (float . f64 )
-    (double . f64 )
-    ))
-
-;; (define uvect-types
-;; '( 
-;; s8vector	;signed exact integer in the range -(2^7) to (2^7)-1
-;; u8vector	;unsigned exact integer in the range 0 to (2^8)-1
-;; s16vector	;signed exact integer in the range -(2^15) to (2^15)-1
-;; u16vector	;unsigned exact integer in the range 0 to (2^16)-1
-;; s32vector	;signed exact integer in the range -(2^31) to (2^31)-1
-;; u32vector	;unsigned exact integer in the range 0 to (2^32)-1
-;; s64vector	;signed exact integer in the range -(2^63) to (2^63)-1
-;; u64vector	;unsigned exact integer in the range 0 to (2^64)-1
-;; ;There are 2 datatypes of inexact real homogeneous vectors (which will be called float vectors):
-;; ;datatype	type of elements
-;; f32vector	;inexact real
-;; f64vector	;inexact real
-;; ))
-
-(define uvect-fix-length-types
-  (map (lambda (x) (string->symbol (string-append (symbol->string x) "-fix-length" ))) uvect-types))
-
-
-(define (number-type->uvect t)
-  (let ((v  (assoc t  number-prefix-alist )))
-    (if v (string->symbol (string-append (symbol->string (cdr v)) "vector"))
-	'f64vector)))
-
-
-
-(define compiler-tags 
-  '(string
-    char short int float double
-    port 
-
-    unknown 
-    no-type
-    expand-type
-    sexpr
-    type-match-fail
-    inf
-    inf-alist
-    union
-    subst ref
-    
-
-    ;;Homogeneous vector	      
-    homo-vector homo-vector-fix-length homo-list homo-list-fix-length
-    bool-vector bool-vector-fix-length
-    homo-alist homo-alist-fix-length
-    alist alist-fix-length
-    
-    lambda-export
-    )
-  )
-
-
-(define operator-comparable-types
-  (list 
-   number-type-order-list
-   ))
-  
 
 
 

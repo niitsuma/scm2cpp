@@ -29,7 +29,6 @@
 (require "alpha-conv.scm")
 (require "type-symbols.scm")
 (require "rel-util.scm")
-(require "cl-util.scm")
 
 (require "type-infer-util.scm")
 
@@ -453,13 +452,6 @@
 	    )
     ))
 
-
-(define (depend-analysis-test expr)
-  (let-values (	[(ex ev fv) (alpha-conv expr) ])
-  (depend-analysis 
-   (pre-alpha-expr-mod ex)   )))
-
-
 ;; Funcall
 
 ;; (let ([expr
@@ -604,40 +596,4 @@
 ;;   (var-envs2gensym v env-alpha-list-total)
 ;; 	 var-envs2gensym
 ;; )
-
-
-
-
-(define (top-level-functions-args expr)
-  (define top-functions null)
-  (define (tadd f)   (lstack-push! f top-functions))
-  (define arg-vars null)
-  (define (aadd f)   (lstack-push! f arg-vars))
-  (define (aadds fs) (set! arg-vars (append fs arg-vars)))
-
-  (define (def-fargs e)
-    (match
-     e
-     [`(define ,params ,E ... )
-      (let ([f (car params)] [xs (cdr params)])
-	(tadd f)
-	(aadds xs)	  
-	)
-      ]
-     [ _  null]
-     ))
-  (for-each def-fargs expr)
-  
-  (values top-functions arg-vars)
-)
-
-  
-
-  
-
-
-
-
-
-
 

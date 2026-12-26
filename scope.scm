@@ -32,7 +32,7 @@
 
 (provide resolve-scopes unresolve-scopes
          scope-binding scope-local? scope-global scope-spelling scope-respell
-         scope-function-params scope-bindings
+         scope-function-params
          (struct-out binding))
 
 ;; SYM: the symbol the program has between resolve and unresolve.
@@ -52,7 +52,6 @@
 (define counter 0)
 
 (define (scope-binding s) (hash-ref table s #f))
-(define (scope-bindings) (sort (hash-values table) < #:key binding-seq))
 ;; a variable bound inside a function or an expression
 (define (scope-local? s)
   (let ([b (hash-ref table s #f)]) (and b (not (memq (binding-kind b) '(global function))) #t)))

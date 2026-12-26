@@ -24,8 +24,7 @@
 ;;;; both parse as numbers agree within SCM2CPP_TOL (default 1e-5, relative);
 ;;;; #t and #f compare equal to 1 and 0; anything else must match exactly.
 
-(require racket/list
-         racket/string
+(require racket/string
          (only-in racket/promise [force rkt-force] promise?)
          (only-in "scm-include.rkt" read-source-forms))
 

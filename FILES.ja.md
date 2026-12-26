@@ -44,7 +44,7 @@ scm2cpp-file.scm                          コマンドライン
         |     |     `-- type-infer-rel.scm    relational 推論器 (rkanren)
         |     |-- depend-analysis.scm       各定義が使う大域変数/関数
         |     `-- (下記ユーティリティ)
-        |-- scm2cpp-function.scm          関数署名: テンプレート引数、戻り型
+        |-- scm2cpp-function.scm          定義の関数名、変数のテンプレート仮引数名
         |-- schlep-name.scm / schlep-base.scm   名前の変換と宣言 (Schlep 由来)
         `-- alpha-conv.scm, type-symbols.scm, type-infer-util.scm, depend-analysis.scm,
             onlisp.scm, slib-plt.scm, list-util.scm, cl-util.scm, alist-util.scm
@@ -53,12 +53,12 @@ scm2cpp-file.scm                          コマンドライン
 | ファイル | 役割 | requires |
 |---|---|---|
 | `scm2cpp-file.scm` | コマンドライン。旗(`-t`, `-M`, `-I`, `-P`, `--derive`, `--blas`, `--cublas`, `--binding`, `--llm-hints`, `-S`, `-N`, `--inference`)を解釈して環境変数(`SCM2CPP_*`)に変え、`scm2cpp-match-list` を 1 回呼び、`<base>.hpp` / `<base>.cpp` を書き、`-M` なら `<base>_capi.cpp` と `<base>.py` も書く。`-I` の名前は空白区切りでもコンマ区切りでもよい。ここでは書き換えをしない: 最適化はすべて `scm2cpp-match-list` の中で走り、環境変数で選ばれる。 | `scm2cpp-match.scm`, `scm-include.rkt` |
-| `scm2cpp-match.scm` | パイプラインと出力器、1 つの大きなスコープ。`scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> マクロ展開 -> `rewrite-named-let`(pre-pass)-> `assign-convert`(捕まえて代入する変数を箱に)-> lower-range-folds-maybe -> save-scm-maybe -> `emit-settled`(`scm2cpp-match-values`(推論、次にトップレベル形式ごとの C++ 化: `cdeffun`, `clambda`, `cstat`, `cexp`)を、行を共有する配列を受ける仮引数が決まるまで繰り返す)。const 性のもとになる変更要約は `write-analysis.scm`、行の共有のうち型の要らない問いは `shared-rows.scm`、積分画像化(`-I`)は `integral-image.scm` にある。並列バックエンド(`-P`)、最小ランタイムの判定、`module+ test`(suite の `match-unit`)もここ。 | `alist-util`, `cl-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `write-analysis`, `shared-rows`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt`, `integral-image`, `sexp-walk` |
+| `scm2cpp-match.scm` | パイプラインと出力器、1 つの大きなスコープ。`scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> マクロ展開 -> `rewrite-named-let`(pre-pass)-> `assign-convert`(捕まえて代入する変数を箱に)-> lower-range-folds-maybe -> save-scm-maybe -> `emit-settled`(`scm2cpp-match-values`(推論、次にトップレベル形式ごとの C++ 化: `cdeffun`, `clambda`, `cstat`, `cexp`)を、行を共有する配列を受ける仮引数が決まるまで繰り返す)。const 性のもとになる変更要約は `write-analysis.scm`、行の共有のうち型の要らない問いは `shared-rows.scm`、積分画像化(`-I`)は `integral-image.scm` にある。並列バックエンド(`-P`)、最小ランタイムの判定、`module+ test`(suite の `match-unit`)もここ。 | `alist-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `write-analysis`, `shared-rows`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt`, `integral-image`, `sexp-walk` |
 | `scm-include.rkt` | `read-source-forms` / `read-source-string`: ソースプログラムの唯一の読み手。トップレベルの `(include "file.scm")` を、書かれたファイルからの相対で、プログラムごとに 1 度だけ差し込む。プログラムの全消費者(翻訳器、oracle、relational の門、提案器、テスト)がここを通る。 | -- |
 | `scheme-macro-parser.rkt` | プログラム自身の `define-macro`(と組み込みの `array-macros.scm` 層)を、小さな Racket プログラムを(その実行だけの一時ファイルに)書いて走らせることで展開する。展開はテキストなので oracle と翻訳器が同じ形式を見る。展開器が受け付けない形(腕が 1 本の `if`)はエラー(`scm2cpp: macro expansion failed`)で、その形の手前で切れたプログラムにはしない。 | -- |
 | `array-macros.scm` | 配列と畳み込みの層: 4 つの `define-macro`(`range-for`, `range-fold`, `range-sum`, `with-arrays`)。最後のものが本体内の代数の全形式を展開する: `array-ref`/`array-set!`/`array-inc!`/`array-dec!`/`array-mul!`/`array-div!`(セル単位と要素ごと; `*=` と `/=` はスカラでも)、`array-sum`/`array-reduce`/`array-dot`、`box` と `sub`(prefix 和と超直方体和)、`row`, `slice`, `scale`, `row-inc!`/`row-dec!`, `array-gather!`/`array-permute!`、そして配列全体の積 `matmul`/`transpose`(Gram は上三角 + 鏡映に展開)。全展開と oracle に種として入る。先頭コメントが仕様。 | --(データ; マクロパーサが展開) |
-| `scm2cpp-function.scm` | 推論済み関数署名の補助: 引数名と型、戻り型、テンプレートか(開いた型があるか)、テンプレート引数文字列。 | `schlep-name.scm` |
-| `schlep-name.scm` | 名前の変換、宣言(`declare-names` が `-t` の型ファイルを読む)、pragma。Aubrey Jaffer の Schlep `scm2c` 由来。 | `schlep-base`, `alpha-conv`, `alist-util`, `slib-plt`, `type-symbols`, `list-util`, `cl-util` |
+| `scm2cpp-function.scm` | 2 つの補助: 定義が与える関数名と、変数の名前から作る C++ のテンプレート仮引数名(`var-name-to-template-type-name`)。 | -- |
+| `schlep-name.scm` | 名前の変換、宣言(`declare-names` が `-t` の型ファイルを読む)。Aubrey Jaffer の Schlep `scm2c` 由来。 | `schlep-base`, `slib-plt` |
 | `schlep-base.scm` | Schlep の大域(入出力名、現在の手続き、出力行カウンタ、`report`)。 | -- |
 | `scm2c.typ` | `-t` で渡す型宣言ファイル: 名前パターン -> C 型、Schlep の書式。 | -- |
 
@@ -66,14 +66,14 @@ scm2cpp-file.scm                          コマンドライン
 
 | ファイル | 役割 | requires |
 |---|---|---|
-| `type-infer-match.scm` | 前段: α 変換、依存解析、次に HM か relational 橋。結果を出力器が読む環境に変換(`var-env->type`, `type->ctype`)。 | `rel-util`, `type-infer-rel-bridge`, `alist-util`, `cl-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-symbols`, `type-infer-util`, `type-infer-hm`, `type-rel-util`, `depend-analysis` |
-| `type-infer-hm.scm` | Hindley-Milner(アルゴリズム W)、`derive-type-hm`: relational の `derive-type` と同じ契約、`--inference hm` 以降の既定。 | `type-symbols`, `type-infer-util`, `custom-binding` |
+| `type-infer-match.scm` | 前段: α 変換、依存解析、次に HM か relational 橋。結果を出力器が読む環境に変換(`var-env->type`, `type->ctype`)。 | `rel-util`, `type-infer-rel-bridge`, `alist-util`, `cl-util`, `list-util`, `onlisp`, `alpha-conv`, `type-symbols`, `type-infer-util`, `type-infer-hm`, `type-rel-util`, `depend-analysis` |
+| `type-infer-hm.scm` | Hindley-Milner(アルゴリズム W)、`derive-type-hm`: relational の `derive-type` と同じ契約、`--inference hm` 以降の既定。 | `type-symbols`, `custom-binding` |
 | `type-infer-rel-bridge.scm` | `SCM2CPP_RELATIONAL=1`: 読んだままのプログラムに `type-infer-rel.scm` を走らせ(ソースファイルを読み直す、だから `SCM2CPP_SOURCE_FILE`)、答えを出力器の語彙に変換。 | `type-infer-rel`, `type-symbols`, `scm-include.rkt` |
 | `type-infer-rel.scm` | relational 型推論器: rkanren 上の `conde` 節の山、前向き(項から型)にも後ろ向き(型から項)にも走る。数値塔は 1 つの `number` 型(先頭コメント参照)。 | rkanren (vendor) |
-| `type-infer-util.scm` | 両推論器が共有する環境機構: 未知型変数、環境更新、単一化の補助。唯一の PLaneT 依存(`amb.plt`)もここ。 | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `type-rel-util`, `schlep-name`, `rel-util`, `onlisp`, `cl-util`、および PLaneT の amb.plt |
+| `type-infer-util.scm` | 両推論器が共有する環境機構: 未知型変数、環境更新、単一化の補助。 | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `type-rel-util`, `schlep-name`, `rel-util`, `onlisp`, `cl-util` |
 | `type-rel-util.scm` | 数値型順序上の relational 補助(`number-typeo`)。 | `type-symbols`, `rel-util` |
-| `type-symbols.scm` | 型の語彙: 型記号、数値順序、C 型名(`ctype-alist`)、演算子表、コンパイラタグ。 | `alist-util`, `alpha-conv` |
-| `depend-analysis.scm` | 各トップレベル定義が使う大域変数と関数; 推論の順序付けと、型が開いたままの関数の発見。 | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `rel-util`, `cl-util`, `type-infer-util` |
+| `type-symbols.scm` | 型の語彙: 型記号、数値順序、C 型名(`ctype-alist`)。 | -- |
+| `depend-analysis.scm` | 各トップレベル定義が使う大域変数と関数; 推論の順序付けと、型が開いたままの関数の発見。 | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `rel-util`, `type-infer-util` |
 | `alpha-conv.scm` | プログラムの α 変換と基本演算子の署名(`op-num-num->num` など)。 | `list-util`, `cl-util` |
 | `custom-binding.scm` | C++ テンプレートのユーザ binding(`--binding`、および `--blas`/`--cublas` の `bindings/`): 推論用の型構成子、出力器用の演算表、演算ごとの Scheme モデル、テストプログラム。宣言はデータ。 | `type-symbols` |
 
@@ -84,7 +84,7 @@ scm2cpp-file.scm                          コマンドライン
 | `rewrite-derive.scm` | `derive-forms`: `with-arrays` 宣言を持つ関数ごとに、ループを持ち上げ、作業領域を見つけ、driver を走らせ、次に `fold-matmul` で Gram・メモ構築・復元のループ入れ子を `(contract ...)` 形に畳み(規則 1 つ、任意階数、どちらの view でも)、導出後の本体を元の本体と `(if (< p n) ..)` で分岐させる(`guard-by-shape`); 掃引のない本体(表、Gram)は driver の他の規則を走らせ、元の本体と 2 つのコスト多項式で比べる。決まらなければ実行時に `(if (< 導出側のコスト 元のコスト) ..)` で選ぶ(`cost-guard`); 発火した規則をログ。 | `rewrite-driver`, `rewrite-raise`, `rewrite-incremental`, `rewrite-invariant`, `rewrite-cost`, `sexp-walk` |
 | `rewrite-invariant.scm` | `hoist-invariant-products`: ループの中で、被演算子がループの書かない配列か、その任意階数の集め直し(`a[v..] = x[u..]`、x の各軸はループ変数かその 1 つの式)である積(`matmul` か `contract`)を、全体の軸の上の表(ループの最初の使用時にフラグの下で一度だけ作る)の参照に置き換える。他で読まれない集め直しは消す(ログに `invariant`)。`memo-invariant-calls`: 不変な配列か詰めた配列を引数とする、ループを持つ純粋な呼び出しを、変わるものを鍵とする `(memo-call M (f ..) KEY ..)` にする(`memo`)。差分化の前に `derive-forms` が走らせる。 | `rewrite-incremental`, `sexp-walk` |
 | `rewrite-raise.scm` | ループ持ち上げ R1-R8: マクロ展開の逆で、展開がそこに立つ形と正確に一致する所だけ(`do` -> `range-for`、宣言幅が合う平板添字 -> `array-ref`、累積 -> `array-sum`、自己更新 -> `array-dec!`/`row-dec!`、R8: 窓の `for/sum` -> その slice の `array-sum`)。 | `rewrite-incremental`, `rewrite-normalize`, `sexp-walk` |
-| `rewrite-driver.scm` | `derive-fixpoint`: 改善規則を文列に対し発火しなくなるまで交互適用(`try-prefix`: 書き込まれないベクタの slice 和をその累積和の差に、配列代数での範囲畳み込み、を含む); 生存解析後のスクラッチ復元; `lower-replacement`。 | `rewrite-incremental`, `rewrite-precompute`, `rewrite-normalize`, `rewrite-lagsum`, `rewrite-contract`, `rewrite-cost`, `rewrite-raise`, `sexp-walk` |
+| `rewrite-driver.scm` | `derive-fixpoint/log`: 改善規則を文列に対し発火しなくなるまで交互適用(`try-prefix`: 書き込まれないベクタの slice 和をその累積和の差に、配列代数での範囲畳み込み、を含む); 生存解析後のスクラッチ復元; `lower-replacement`。 | `rewrite-incremental`, `rewrite-precompute`, `rewrite-normalize`, `rewrite-lagsum`, `rewrite-contract`, `rewrite-cost`, `rewrite-raise`, `sexp-walk` |
 | `sexp-walk.scm` | 書き換えのパスが共有する S 式の小さな走査(`walk-collect`、`subst`、`tree-map`)と添字の算術(`plus`、`minus`、`unit-offset`)。どれも構文を知らない。 | -- |
 | `rewrite-incremental.scm` | 配列代数上の有限差分: スクラッチベクタの各読みの周りに式を育て、更新を持ち上げた Gram 行列上のメモに差分化(`incrementalize`, `degree`, `walk-collect`, `pure?`, `subst`)。 | `sexp-walk` |
 | `rewrite-normalize.scm` | 他の規則のために畳み込みを露出させるコスト中立の書き換え(純粋な fill のインライン化、`elem->vexpr`)。 | `rewrite-incremental`, `sexp-walk` |
@@ -111,12 +111,12 @@ scm2cpp-file.scm                          コマンドライン
 
 | ファイル | 役割 | requires |
 |---|---|---|
-| `list-util.scm` | 木とリストの補助(`map-tree`, `flatten-tree`, `filter-tree` など)。 | -- |
+| `list-util.scm` | 木とリストの補助(`map-tree`, `copy-tree`)と、スタック: 箱に入れたもの(`stack-push!`, `stack-top`)と変数に置くもの(`lstack-push!`)。 | -- |
 | `alist-util.scm` | 連想リストと小さな集合の更新(`alist-cons-update`, `vset-union` など)。 | -- |
-| `cl-util.scm` | Common Lisp の名前(`cl:nth`, `cl:subst`, `cl:some` など)。 | -- |
-| `rel-util.scm` | rkanren 上の relational リスト補助(`listo`, `memo`, `reverseo` など)。 | `alist-util`, `cl-util`, `list-util` |
-| `onlisp.scm` | Paul Graham の On Lisp のユーティリティの Racket 版。 | `list-util`, `cl-util` |
-| `slib-plt.scm` | SLIB の `defmacro` / `macroexpand` の Racket 版(Aubrey Jaffer)。 | -- |
+| `cl-util.scm` | Common Lisp の `sublis`(`cl:sublis`)。 | -- |
+| `rel-util.scm` | rkanren 上の relational リスト補助(`listo`, `memo`, `foldlo` など)。 | `alist-util`, `list-util` |
+| `onlisp.scm` | `atom?` と前方照応の `aif`。Paul Graham の On Lisp による。 | -- |
+| `slib-plt.scm` | SLIB のファイル名パターン(`filename:match??`)と `substring?` の Racket 版(Aubrey Jaffer)。 | -- |
 
 ## 2. ランタイムヘッダ(生成コードが include するもの)
 
@@ -350,7 +350,6 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 | 何 | どこ | なぜ |
 |---|---|---|
 | rkanren | `vendor/rkanren/` | 再帰的 miniKanren 核上の cKanren 制約枠組; relational 推論器と `rel-util.scm` が `nullo`/`never-pairo` を必要とし、カタログの `cKanren` にはない。`raco link --user vendor/rkanren` か `PLTCOLLECTS=$PWD/vendor:`。 |
-| `amb.plt` | PLaneT(`type-infer-util.scm` の `(planet "amb.scm" ("wmfarr" "amb.plt" 1 0))`) | 推論ユーティリティの非決定的選択; 初回使用時に PLaneT が取得。 |
 | Boost | システム | 完全ランタイムの `boost::function`, `boost::optional`, `boost::array`; 最小ランタイムは不要。 |
 | astyle | システム、任意 | 生成コードの整形; なければ 1 行だがコンパイルは通る。 |
 | cblas / OpenBLAS、CUDA + cuBLAS | システム、任意 | `--blas` / `--cublas` と対応する suite ラウンド。 |

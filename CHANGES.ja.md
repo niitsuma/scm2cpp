@@ -6038,3 +6038,30 @@ PASS=375(件数は変わらない)。
 
 試験: 2 つのモジュールに `module+ test`(23 件)。`match-unit` は 153 件から 176 件。`run-tests.sh` は PASS=375
 (件数は変わらない)。
+
+### 217. 使われていない定義と必須指定、実行時ヘッダの `#if 0` を削る(リファクタリング)
+
+§216 の続き。翻訳結果は変わらない。`.scm`・`.rkt` は合わせて 32,175 行から 28,387 行、`scm2cpp.hpp` は 1,963 行から
+1,390 行になった。
+
+- 使われていない定義。翻訳器・道具・試験のどれからも(provide を通しても)たどり着けない定義 198 個と、その上の説明や
+  下の使用例のコメントを削った。残っていたのは、関係的推論を作る前の試作、移植元のライブラリの一部、書き換え前の版。
+  大きいのは `onlisp.scm`(1,264 行から 22 行。使われていたのは `atom?` と `aif` だけ)、`slib-plt.scm`
+  (977 行から 226 行。`filename:match??` とその下請け)、`rel-util.scm`・`type-infer-util.scm`・`list-util.scm`・
+  `alpha-conv.scm`・`schlep-name.scm`。由来と使用条件の記載(`NOTICE`、ファイルの先頭)は残し、中身の説明を合わせた。
+- 使われていない `require`。`raco check-requires` が挙げたものを消した。そのうち `type-infer-util.scm` の
+  `(planet .../amb.plt)` は、どこからも呼ばれていないのに、初めて動かすとき PLaneT の古いサーバから取り寄せていた。
+  翻訳器が外から取り寄せるパッケージはこれで 1 つもない(同梱の rkanren だけ)。CI で `car-test-rel` や
+  `liveness-unit` がときどき落ちていたのはこの取り寄せの失敗だった。
+- `scm2cpp.hpp`(と、同じ内容で同梱している `scm2cpp_learn/_generated/scm2cpp.hpp`)。`#if 0` の中、`#if 1` の
+  `#else` 側、値が決まっている `CONSED_AS_STD_PAIR`、C++17 では起こらない `BOOST_NO_DECLTYPE` の側、コメントアウト
+  されたコードを消した。
+
+確認:
+
+- ヘッダ: コンパイラが見る字句の並びが前後で同じ(g++ で既定・`SCM2CPP_MINIMAL`・`-fopenmp`・その両方・C++20、clang++、
+  nvcc で 2 通りの、計 8 通り)。
+- 翻訳結果: §215 と同じ 10 通りの比較で、生成したファイルも警告の文面もすべて同じ。
+- `test-files-doc.rkt` が、モジュール表の `requires` の列と実際の `require` の一致を見る。
+
+試験: 件数は変わらない(`run-tests.sh` は PASS=375)。

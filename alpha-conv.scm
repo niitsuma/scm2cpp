@@ -2,11 +2,9 @@
 
 (provide 
  op-float->float 
- op-num->num 
  op-num-num->num
  op-num-num-num   ;
  op-num-num->num
- op-int->bool
  op-num->bool
  op-num-num->bool
  op-num-num-bool  ;
@@ -30,13 +28,8 @@
  scheme-primitives
  scheme-primitive?
 
- not-scheme-primitive?
-
  ;compiler-tags 
  constant?
-
- not-else-symbol?
- not-terminal-statement? 
 
  symbol-envs->gensym 
 
@@ -46,20 +39,12 @@
  ;primitives?  
  alpha-conv
  alphac
- unalphac
  envinvert 
- env-rename
  env2-rename
- testalphac
 
  ;expr-lambda-name
 
- lambda-expr?
- lambda-and-wrap-expr?
-
-
  pre-alpha-expr-mod
-
 )
 
 (require "list-util.scm")
@@ -70,10 +55,8 @@
 ;
 
 (define op-float->float '(sin cos tan exp log acos asin atan sqrt))
-(define op-num->num '(sub1 add1))
 (define op-num-num->num  '(+ - * / remainder quotient max min abs power))
 (define op-num-num-num op-num-num->num)
-(define op-int->bool '(even? odd?))
 (define op-num->bool '(zero? positive? negative? exact? inexact?  even? odd?))
 (define op-num-num->bool (append op-num->bool '( =  >  <  <= >= )))
 (define op-num-num-bool op-num-num->bool)
@@ -97,10 +80,6 @@
 (define op-any-any-lambda
   '(remove remove*  ;;apply lam->bool
 ))
-
-(define (op-lambda? o) (member op-lambda))
-(define (op-any-lambda? o) (member op-any-lambda))
-(define (op-any-any-lambda? o) (member op-any-any-lambda))
 
 (define uvect-types
 '( 
@@ -205,9 +184,6 @@ f64vector	;inexact real
   (and (symbol? op)
        (memq op scheme-primitives)))
 
-(define  (not-scheme-primitive? op) (not (scheme-primitive? op)))
-
-
 ;; (define compiler-tags 
 ;;   '(string
 ;;     char short int float double
@@ -249,19 +225,6 @@ f64vector	;inexact real
 ;; (constant? '(+ a b))
 ;; (constant? ''a)
 
-
-(define (not-else-symbol? expr)  (not (eq? expr 'else)))
-
-
-(define (not-terminal-statement? expr)
-  (match 
-   expr
-   [`(when ,E1 ,E2) true]
-   [`(unless ,E1 ,E2) true]
-   [`(cond (,(? not-else-symbol? P)  ,E ...) ... ) true] 
-   [`(case ,E1 (,(? not-else-symbol? P) ,E ...  )  ...) true]
-   [_ false]))
-   
 ;; (not-terminal-statment? '(when (= x y) 2 ))
 ;; (not-terminal-statment? '(cond (= x y) 2 ))
 ;; (not-terminal-statment? 
@@ -281,26 +244,7 @@ f64vector	;inexact real
 ;;    ((<= 16 age 18) 180)
 ;;    ))
 
-
-(define (symbol-contain-?-replace s)
-  ;(let ([st 
-  (string->symbol
-   ;; (list->string
-   ;;  (map
-   ;;   (lambda (x) (if (equal? #\? x) #\-  x))
-   ;;   (string->list
-
-   (regexp-replace 
-    "\\?" 
-    (symbol->string  s)
-    "-questionmark-")
-
-))
-
-;(symbol-contain-?-replace 'average?)
-
 (define (invalid-symbol-name-correct s)
-  ;(symbol-contain-?-replace s)
   s
   )
 			  		  
@@ -339,16 +283,6 @@ f64vector	;inexact real
 ;; => b1
 ;; (symbol-envs->gensym 'b '(((x . x ) (b1 . b) ) ((u . u ) (v . v) )  ((a . a ) (b2 . b) )   ))
 ;; => b3
-
-
-  
- 
-
-(define (var-env2gensym v env) (cond ((assq v env) (gensym v))(else v)))
-(define (var-envs2gensym-old v env-list) 
-  (if (null? env-list) v
-      (if (assq v (car env-list))  (gensym v)
-	  (var-envs2gensym v (cdr env-list))))) 
 
 (define (var-envs2gensym v env-list-total)
   (let ([env-rev-list (map (lambda (l) (map cons-reverse l)) env-list-total)])
@@ -716,47 +650,11 @@ f64vector	;inexact real
 
 ;;;----------------------------------------------------------------------------
 
-(define (unalphac expr env)
-  (define (uac e) (unalphac e env))
-  (define (rename v)    (cond ((assq v env) => cdr)          (else v)))
-  (match 
-   expr	   
-   ((? constant? c) expr)
-
-   (`(quote ,x)	    expr)
-   ;(`(quote ,x)   `(quote ,(uac x)))
-
-   ((? symbol?)	    (rename expr))
-   (`(set! ,v ,E1)	    `(set! ,(rename v) , (uac E1)))
-   (`(begin ,E ...) `(begin ,@(map uac E)))
-   (`(define ,(? symbol? v) ,E1)  `(define ,(rename v) ,(uac E1)))
-   (`(define ,params ,E ... ) `(define ,(map rename params) ,@(map uac E)))
-   (`(lambda ,params ,E ... ) `(lambda ,(map rename params) ,@(map uac E)))
-   (`(let ,(? symbol? v) ,bindings ,E ... )  ;;named let
-    `(let  ,(rename v) ,(map (lambda (e) `(,(rename (car e)) ,(uac (cadr e))))
-		bindings)
-       ,@(map uac E)))
-   (`(let ,bindings ,E ... )
-    `(let ,(map (lambda (e) `(,(rename (car e)) ,(uac (cadr e))))
-		bindings)
-       ,@(map uac E)))
-   (`(when ,E1 ,E2)	    `(when ,(uac E1) ,(uac E2)))
-   (`(if ,E1 ,E2)	    `(if ,(uac E1) ,(uac E2)))
-   (`(if ,E1 ,E2 ,E3)	    `(if ,(uac E1) ,(uac E2) ,(uac E3)))
-   (`(,E0 . ,Es)  
-    `(,(if (scheme-primitive? E0) E0 (uac E0))
-      ,@(map uac Es)))
-   (_      (error "unknown expression" expr)))
-  )
-
 (define (envinvert env)
   (map (lambda (e) (cons (cdr e) (car e))) env))
 
-;; (unalphac '(let ((x 10 )  ) (+ 10 x )) '((x . X)  (y . Y  )))
-;; (unalphac '() '((x . X)  (y . Y  )))
 ;; (envinvert '((x . X)  (y . Y  )))
 
-(define (env-rename v env)    (cond ((assq v env) => cdr)  (else v)))
 (define (env2-rename v env-inv-alpha env-inv-free)
   (cond 
    ((assq v env-inv-alpha) => cdr)
@@ -777,18 +675,6 @@ f64vector	;inexact real
 
 ;;;----------------------------------------------------------------------------
 
-(define (testalphac expr)
- (let-values ([(ex ev fv)     (alpha-conv expr)])
-   (let* (
-	 (exi0 (unalphac ex (envinvert ev)))
-	 (exi (unalphac exi0 (envinvert fv)))
-	 ) 
-	 ;(display expr)(newline)
-	 ;(display exi)
-	 (if (not (equal? expr  exi))	 
-	     (list expr exi ex ev) 
-	     #f) )))  ;;;corect result = #f
-
 ;; (alpha-conv
 ;;  '(define (f y) 
 ;;     (let ((z (lambda (x y) (+ x y))) )
@@ -802,49 +688,6 @@ f64vector	;inexact real
 ;; (define tmp-exp (s-read "fft.sc"))
 ;; (set! tmp-exp (cons 'begin tmp-exp))
 ;; (alpha-conv tmp-exp)
-
-
-
-(define (expr-lambda-name expr)
-  (define lambda-names '())
-  (define (rn expr)
-    (match
-     expr
-     [`(lambda ,params ,E ... )
-      (let ((lname (gensym 'lambda)))
-	(set! lambda-names (cons lname lambda-names))
-	;`(let
-	`(letrec
-	     ((,lname ,`(lambda ,params . ,E)))
-	   ,lname))]
-     [ (? pair?) 
-       (map rn expr)]
-     [ _ expr]
-     ))
-  (let ((r (rn expr)))
-    (values r lambda-names)))
-  
-  
-
-;; (expr-lambda-name 
-;;  '(begin
-;;     (display 1)
-;;     (lambda (x) x)
-;;     ( (lambda (x y) (+ x y))
-;;     2 3)
-;;     )
-;; )
-;; (begin
-;;    (display 1)(newline)
-;;    (let ((lambda869 (lambda (x) x))) lambda869)
-;;    ((letrec ((lambda870 (lambda (x y) (+ x y)))) lambda870) 2 3))
-
-;; ;(begin (display 1) ((let ((lambda36 (lambda (x y) (+ x y)))) lambda36) 2 3))
-;; (expr-lambda-name  '(lambda (x y) (+ x y) (- x y )))
-;; (expr-lambda-name  '(lambda (x y) (+ x y) ))
-
-
-
 
 (define (extract-main expr)
   (define main-expr '())
@@ -874,34 +717,6 @@ f64vector	;inexact real
 		      `((define (main) (begin ,@(reverse main-expr) 0)))))])
     ;(display (list expr1 body body2))(newline)
 	`(begin . ,body2)))
-
-
-
-(define (lambda-expr? expr)
-  (match
-   expr
-   [`(lambda ,params ,E ... ) true]
-   [ _ false]
-   ))
-
- 
-(define (lambda-and-wrap-expr? expr)
-  (match
-   expr
-   [`(lambda ,params ,E ... ) true]
-   [`(let ((,lname ,`(lambda ,params . ,E)))
-       ,lname) 
-    true
-    ]
-   [ _ false]
-   ))
-
-;; (lambda-and-wrap-expr? '(+ 1 2))
-;; (lambda-and-wrap-expr? '(lambda (x) 1 2))
-;; (lambda-and-wrap-expr? '(let ((name  (lambda (x) 1 2))) name ) )
-;; (lambda-and-wrap-expr? '(let ((name  (lambda (x) 1 2))) name 3) )
-
-
 
 (define (pre-alpha-expr-mod expr)
   (define lambda-names '())

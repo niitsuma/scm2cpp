@@ -27,41 +27,22 @@
 
 (provide 
  assoc-if
- VOID
  VAL  
  ;LONG  
- BOOL
- INT 
 ;PTR ARRAY RETURN NONE COMMA SEMI SUBSCRIPT 
  declarations
  set!declarations
  declare-names
  declare-name!
- read-local-declarations
- read-version
- pragma.h
- pragma.c
- strip-quote
- __STDC__
- prototype-style
  ;declarations-report!
  schlep-name-str 
  schlep-name
  schlep-symbol-str
  schlep-symbol
- tmpify
- lblify
  vartype
  proctype
- type->exptype
 
- var-involved-except?
- var-involved?
-
- schlep-type2type
  alpha2declaratype
- alpha-declara->type-env
- alpha-free->type-env
  alpha-free->type-full-env
 )
 
@@ -69,36 +50,18 @@
 
 (require srfi/1)
 (require srfi/13) ;string-index
-(require srfi/59)
 
 (require "schlep-base.scm")
-
-(require "alpha-conv.scm")
-
-(require "alist-util.scm")
 
 ;(require "type-infer-match.scm")
 
 (include "slib-plt.scm")
 
 
-(require "type-symbols.scm")
-(require "list-util.scm")
-(require "cl-util.scm")
-
-
-
 (define translator 'scm2c)
 
-;; ;; These are the possible values of @var{use} arguments to
-;; ;; @code{schlep-exp}.
-(define VOID 'VOID)
 (define VAL 'VAL)
-;; (define LONG 'LONG)
-(define BOOL 'BOOL)
 
-;; ;; These are types and type-modifiers which Schlep treats specially.
-(define INT 'INT)
 ;; ;(define LONG 'LONG)
 ;; (define PTR 'PTR)
 ;; (define ARRAY 'ARRAY)
@@ -176,59 +139,8 @@
              
              )))))
 
-
-
-(define (read-local-declarations vic)
-  (let ((typfile
-	 (in-vicinity vic (string-append (symbol->string translator) ".typ"))))
-    (cond ((file-exists? typfile)
-	   (set! declarations '())
-	   (display "Reading type declarations from ")
-	   (display typfile)
-	   (newline)
-	   (declare-names (call-with-input-file typfile read))
-	   #t)
-	  (else #f))))
-
-
-
-(define (read-version revfile)
-  (and (file-exists? revfile)
-       (call-with-input-file
-	   revfile (lambda (port)
-		     (and (find-string-from-port? "VERSION" port)
-			  (read port))))))
-
 ;;@node Target Language, Schlpe API, Delcarations, Top
 ;;@chapter Target Language
-
-;;@body In Scheme source, @0 has no effect, but the @1 are written to
-;;@var{filename}.h during translation.
-(define (pragma.h . strings) #f)
-
-;;@body In Scheme source, @0 has no effect, but the @1 are written to
-;;@var{filename}.c during translation.
-(define (pragma.c . strings) #f)
-
-(define (strip-quote expr)
-  (if (and (pair? expr) (eq? 'quote (car expr)))
-      (cadr expr)
-      expr))
-
-;;mod plt-scheme
-;;(defvar __STDC__ #t)
-(define __STDC__ #t)
-
-
-;;@body Sets the type of prototypes written to the .h files.  Make @1
-;;the symbol STDC for ANSI function prototypes; SCM for SCM
-;;conditional prototypes; NIL for K&R C.  The default value is STDC.
-(define (prototype-style style)
-  (set! __STDC__
-	(case style
-	  ((NIL () #f) #f)
-	  ((__STDC__ STDC) #t)
-	  ((SCM) 'SCM))))
 
 ;;@
 ;;To work with the conditional prototypes, an include file loaded
@@ -406,14 +318,6 @@
     "throw" "true" "try" "typedef" "typeid" "typename" "union" "unsigned" "using"
     "virtual" "void" "volatile" "wchar_t" "while" "xor" "xor_eq"))
 
-;; Makes a temporary variable name.
-(define (tmpify sym)
-  (string->symbol (string-append "T_" (symbol->string sym))))
-
-;; Makes a label name.
-(define (lblify sym)
-  (string->symbol (string-append "L_" (symbol->string sym))))
-
 (define (assoc-if str alst)
   (cond ((null? alst) #f)
 	(((caar alst) str) (car alst))
@@ -490,51 +394,13 @@
 	     VAL))
   )
 
-
-(define (type->exptype type)
-  (case type
-    ((VOID BOOL LONG) type)
-    (else VAL)))
-
-
 ;;;--------other part from scm2c.scm--
-
-(define (var-involved-except? var sexps own)
-  (if (null? sexps) #f
-      (if (eq? (car sexps) own)
-	  (var-involved-except? var (cdr sexps) own)
-	  (or (var-involved? var (car sexps))
-	      (var-involved-except? var (cdr sexps) own)))))
-
-(define (var-involved? var sexp)
-  (if (pair? sexp)
-      (or (var-involved? var (car sexp))
-	  (var-involved? var (cdr sexp)))
-      (eq? sexp var)))
 
 ;------interface 
 (define (set!declarations x)
   (set! declarations x))
 
 ;------with alpha
-
-
-
-(define (schlep-type2type t)
-  (if (pair? t)
-      (cons
-       (schlep-type2type (car t))
-       (schlep-type2type (cdr t)))
-      (case t 
-	((BOOL) 'bool)
-	((INT) 'int)
-	(else t)
-	)))
-;; ;;;;;;debug
-;; (schlep-type2type 'BOOL) ;bool
-;; (schlep-type2type 'double) ;double
-;; (schlep-type2type '(ARRAY (ARRAY BOOL))) ;'(ARRAY (ARRAY bool))
-
 
 (define (alpha2declaratype alpha)
   (map 
@@ -557,23 +423,6 @@
    (alpha2declaratype alpha)
 ))
 
-(define (alpha-declara->type-env  alpha)
-  (filter 
-   (lambda (xy) 
-     (not
-      (or 
-       (equal? (cdr xy) 'VAL)
-       (equal? (cdr xy) 'val))))
-   (alpha2declaratype alpha)
-))
-
-
-
-(define (alpha-free->type-env  alpha free)
-  (append 
-   (alpha-declara->type-env  alpha)
-   (alpha-declara->type-env  free)))
-
 (define (alpha-free->type-full-env  alpha free)
   (append 
    (alpha-declara->type-full-env  alpha)
@@ -586,9 +435,7 @@
 ;; (define debug-alpha '( (x-int . x-int ) (x-int1 . x-int) (y . y)))  
 ;; (define debug-free  '( (u . u ) (u1 . u) (v-double . v-double)))  
 ;; (alpha2declaratype debug-alpha)
-;; (alpha-declara->type-env  debug-alpha)
 ;; (alpha-declara->type-full-env debug-alpha)
-;; (alpha-free->type-env debug-alpha debug-free)
 ;; (define debug-type (alpha-free->type-full-env debug-alpha debug-free))
 ;; (define debug-exp '(define (v-double) 123))
 ;; (define debug-exp '(() ( (define (v-double u1) 123)) u)

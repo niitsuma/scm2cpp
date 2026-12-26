@@ -17,7 +17,6 @@
 
 (require srfi/1)
 (require "type-symbols.scm")
-(require "type-infer-util.scm")
 (require "custom-binding.scm")
 
 ;;;; ---------------- type variables and substitution ----------------

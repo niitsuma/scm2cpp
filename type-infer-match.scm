@@ -53,7 +53,6 @@
 ;(require "./cl2scm/bsort.scm")
 
 
-(require "schlep-name.scm")
 (require "alpha-conv.scm")
 (require "type-symbols.scm")
 

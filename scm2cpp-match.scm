@@ -56,13 +56,11 @@
               [else (flush) (values h c)])))))
 
 (require srfi/1)
-(require srfi/14)
 (require mzlib/defmacro)
 (require racket/pretty)
 (require racket/file)
 
 (require "alist-util.scm")
-(require "cl-util.scm")
 (require "list-util.scm")
 (require "onlisp.scm")
 
@@ -272,10 +270,6 @@
   (define (add-pre-cexp  str [lv 0])  (stack-set-apply! pre-cexp  lv (lambda (x) (str-a x str)))) ;; (set! pre-cexp (str-a pre-cexp str)))
   ;;[ja] add-pre-cexp のセミコロンと改行を付ける版。
   (define (add-pre-cexp-semi str [lv 0])  (add-pre-cexp  (format "~a;~n" str) lv))
-  ;;[ja] 「今の式の後に置くべき文」を post-cexp の深さ lv の段に追記する。
-  (define (add-post-cexp str [lv 0])  (stack-set-apply! post-cexp lv (lambda (x) (str-a x str))))
-  ;;[ja] add-post-cexp のセミコロンと改行を付ける版。
-  (define (add-post-cexp-semi str [lv 0]) (add-post-cexp (format "~a;~n" str) lv))
   ;;[ja] 今のスコープの深さ。pre-cexp / post-cexp の段数に一致する。
   (define scope-level 0)
   ;;[ja] スコープを 1 段深くし、pre-cexp と post-cexp に新しい段を積む。
@@ -965,8 +959,6 @@
                  [(? pair?) (append-map walk e)]
                  [_ '()])))))
 
-  ;; The kernel plan of a loop, or #f: (v start N arrays written scalars reductions).
-  (define cuda-plan-cache (make-hasheq))
   (define (cuda-kernel-plan bindings pred E)
     (and (cuda-mode?) (not in-cuda-kernel) (not cuda-suppress) (not in-parallel-loop)
          (not (hash-ref cuda-host-forced E #f))
@@ -1150,7 +1142,6 @@
 				(cexp (caddr rd)) (cname (cadr rd))))))))))
   ;;[ja] 今の関数の前後に置く C++ 文字列(functor struct の定義など)。
   (define pre-cfun "")
-  (define post-cfun "")
   ;;[ja] 今出力中の関数の直前に置くべき C++ 文字列 str を pre-cfun に
   ;;[ja] 追記する。関数の外に出す struct 定義などがここに溜まる。
   (define (add-pre-cfun str) (set! pre-cfun (str-a pre-cfun str)))
@@ -1193,8 +1184,6 @@
   ;;[ja] 自由変数由来の未確定型を並べた連想リスト。関数適用時に
   ;;[ja] テンプレート実引数を明示するかどうかの判断に使う。
   (define function-free-type-variable-bind-free-alist (functions-undef-types-alist expr-alpha env-type-global unknown-type-list top-level-global-vars))
-  ;;[ja] 上の連想リストに現れる未確定型をすべて平らに並べたもの。
-  (define free-type-variables (flatten (map (lambda (kv) (append (cadr kv) (caddr kv)))    function-free-type-variable-bind-free-alist)))
 
   ;;[ja] α 変換後の変数名 v を、原始プログラムでの元の名前に戻す。
   (define (orgn v) (env2-rename v env-alpha-inv env-free-inv))
@@ -1470,19 +1459,6 @@
       ;; 	   [(type1 ret1 unk1) (derive-type t env-type-local)])
 	(ctype t ) ]
      ) ]))
-  ;;[ja] 引数式 e の C++ 型文字列を返す。型が複合でその中に e 自身が
-  ;;[ja] 要素として含まれていれば型変数扱いでテンプレート名を返し、
-  ;;[ja] そうでなければ sexp->cpptype に委ねる。
-  (define (sarg->cpptype e) 
-    (let ([t (expr->type e)])
-    ;(cpptype-arg (expr->type e))
-      (if (pair? t)
-	(cond
-	 [(member e t) (tvar-name e) ]
-	 [else	(sexp->cpptype e t)]
-	 )
-	(sexp->cpptype e t))
-    ))
 
   ;;[ja] 「式 e の型」を C++ 型文字列で。expr->type は非シンボルに対して
   ;;[ja] 関係的な quick-derive を走らせ得るので純粋な表引きではない点に注意。
@@ -1720,14 +1696,6 @@
 	  ""
 	  (string-append ":" (string-join (map (lambda (v) (format "~a(~a) " v v )) cvars) ",")))))
 
-  ;;[ja] types->ctemplatedef の別名。
-  (define (svars->ctemplatedef vars)(types->ctemplatedef vars))
-  ;;[ja] 型変数列 vars から template< typename A, ... > の前置文字列を
-  ;;[ja] 作る。同じ名前が 2 度出ると C++ として不正なので重複を除く。
-  (define (types->ctemplatedef vars)
-    ;; A name appearing twice is not legal C++, so remove duplicates.
-    (let ([names (delete-duplicates (map tvar-name vars))])
-      (types->ctemplatedef-names names)))
   ;;[ja] テンプレート仮引数名の列 names から template< ... > の文字列を
   ;;[ja] 作る。空なら空文字列を返し、非テンプレート関数になる。
   (define (types->ctemplatedef-names names)
@@ -1745,9 +1713,6 @@
       (filter (lambda (n) (regexp-match? (pregexp (string-append "\\b" (regexp-quote n) "\\b"))
 					 signature-str))
 	      names)))
-  ;;[ja] 署名に実際に現れる型変数だけで template< ... > 前置文字列を作る。
-  (define (types->ctemplatedef-used vars signature-str)
-    (types->ctemplatedef-names (types->ctemplatedef-used-names vars signature-str)))
   ;;[ja] λ/named let → operator() を持つ struct。自由変数はメンバとして
   ;;[ja] 捕獲(参照 or 値は free-ref-flag)。再帰用に自分自身も参照で持つ。
   ;;[ja] 返り値型は前段推論の結果を使い、無ければここで導出。
