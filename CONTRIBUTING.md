@@ -22,7 +22,9 @@ gives the failing line inside the translator.
 2. Run `./run-tests.sh` before and after your change and include both tallies
    in the pull request. The suite translates each program, compiles the result,
    runs it and compares the output with what Racket prints. While working,
-   `./run-tests.sh --quick` and `--only REGEX` run parts of it.
+   `./run-tests.sh --quick` and `--only REGEX` run parts of it.  After a
+   change to the translator also run `racket tools/random-programs.rkt
+   1-100`: programs made at random, each compared with Racket.
 3. Record the change and the reason for it in `CHANGES.ja.md`.
 
 Changes to code generation should say which construct they affect and what the

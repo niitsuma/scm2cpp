@@ -134,8 +134,8 @@ scm2cpp-file.scm                          the command line
 
 ## 3. Tests
 
-`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=375 FAIL=0`;
-310 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
+`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=377 FAIL=0`;
+312 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
 `--part 2` are its two halves, `--only REGEX` the checks whose names match).
 Each check is a `job` with files of its own under the work directory, `-j N` of
 them at a time; `late` checks read what others wrote and run at the end.  In the
@@ -149,7 +149,9 @@ script's order:
    names, see the graph above), `test-files-doc.rkt` (this inventory
    against the tree); `match-unit` (`raco test
    scm2cpp-match.scm`); `doc-unit` (`raco scribble
-   scribblings/scm2cpp.scrbl`, whose `eval:check` examples run).
+   scribblings/scm2cpp.scrbl`, whose `eval:check` examples run);
+   `random-loops` and `random-programs`, a few seeds of the two tools
+   below (the second does compile).
 2. The programs (`programs`): those of `CASES=` and the small ones of
    `probe/patterns-*.scm`, each translated, compiled, run, and its
    output diffed by `test-oracle.rkt` against the same program under
@@ -182,6 +184,9 @@ script's order:
 | `tools/publish-master.sh` | Generates `master` from the `ja` branch: the tree of `ja` with every `;;[ja]` comment line deleted (Markdown and `vendor/` untouched), the suite run on it, one commit with a `Ja-Commit:` trailer if it passes. Nothing is pushed. | |
 | `tools/hooks/pre-commit` | Runs `./run-tests.sh --quick` on the staged tree, checked out into a temporary directory, and refuses the commit if it fails; a commit without translator files, test programs or suite scripts passes at once. Enable with `git config core.hooksPath tools/hooks`. | |
 | `tools/run-notebook.py` | Runs a notebook top to bottom in a fresh kernel (nbclient), failing on the first cell that raises; `wheels.yml`'s notebook job runs `notebooks/compare-sklearn.ipynb` with it on the Linux wheel, on a runner with no GPU. |
+| `tools/random-programs.rkt` | Small programs of the subset made at random -- `expressions`, `arrays` that functions share, statements and definitions at the `toplevel` -- translated, compiled, run and compared with Racket by `test-oracle.rkt`; `--mode omp` makes every loop parallel, `--mode cuda` puts it on the device.  A seed gives the same program every time.  For after a change to the translator, a hundred of each kind and more. | `tools/random-choice.rkt` |
+| `tools/random-loops.rkt` | Loops made at random, against `loop-independent?`: one that it accepts is run by Racket in four orders, and arrays and sums must agree.  No compiler, a thousand loops a second. | `loop-dependence.scm`, `write-analysis.scm`, `tools/random-choice.rkt` |
+| `tools/random-choice.rkt` | What those two share: choosing with weights, and the seeds on the command line. | -- |
 | `run-tests-omp.sh` | The same programs translated with `-P omp`, compiled with `-fopenmp`, each run several times; every run must agree with the oracle.  Separate because it needs an OpenMP compiler and doubles the time. | |
 | `test-oracle.rkt` | `run PROG.scm` evaluates the program the way the pre-pass reads it (`racket/base` namespace, the built-in macros seeded); `diff A B` compares outputs with a numeric tolerance. | `scm-include.rkt` |
 | `test-liveness.rkt` | The parameter-liveness pass. | `write-analysis.scm` |
@@ -198,7 +203,7 @@ script's order:
 | `test-rel-infer.rkt` | The relational inferencer forwards and backwards. | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | Runs each binding-test program twice, under the Scheme models and translated against the real header, and compares. | `custom-binding.scm` |
 | `verify-tr.rkt` | Turns the inferred types into Typed Racket annotations and type-checks the program there: an independent witness for the HM pass. | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=310 in all). | |
+| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=312 in all). | |
 | `notebooks/compare-sklearn.ipynb` | The Colab notebook behind the README's "Open in Colab" badge: installs the package (the wheel on a CPU runtime, the sdist with its CUDA builds on a GPU runtime) and times it against scikit-learn -- the lasso grid from zero, LassoCV, L-BFGS logistic regression, RFE(Ridge), LassoLarsIC, the estimators inside GridSearchCV and a Pipeline and, on a device, DerivedLasso -- each checked for agreement. | |
 | `.github/workflows/wheels.yml` | The wheels, by hand (`gh workflow run wheels.yml`): cibuildwheel, manylinux x86_64, macOS arm64 and Windows AMD64, one `py3-none` wheel each, OpenBLAS bundled, no CUDA; `check-wheel.py` is the test; the wheels are the run's artifacts. | |
 | `makefile` | Builds the hand-written C++ examples of section 2. | |
@@ -405,3 +410,7 @@ script's order:
   `scribblings/scm2cpp.scrbl`.
 - A new or renamed module, or a changed `require`: its row here and in
   `FILES.ja.md` (`test-files-doc.rkt` fails otherwise).
+- After any change to the translator, beside the suite:
+  `racket tools/random-programs.rkt 1-100`; after one to the dependence
+  test, `racket tools/random-loops.rkt 1-9000`.  What they find becomes a
+  case under `probe/` or a check in a `module+ test`.

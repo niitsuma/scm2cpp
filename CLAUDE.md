@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=375 FAIL=0 (310 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=377 FAIL=0 (312 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -363,7 +363,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=375 FAIL=0 (310 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=377 FAIL=0 (312 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -654,6 +654,16 @@ the same value: pure block = function of its free variables, loop
 indices included). `--llm-hints CMD` is the only model hook in the
 translator itself, is off unless given, and only ever supplies `-I`
 array names.
+
+Two tools look for what nobody thought of.  `racket
+tools/random-programs.rkt 1-100` makes a hundred small programs of each
+of three kinds, translates, compiles and runs them, and compares them
+with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
+on the device; `--print --kind arrays 7`: one program, to look at);
+`racket tools/random-loops.rkt 1-9000` gives the dependence test random
+loops and runs each one it accepts in several orders.  The suite runs a
+few seeds of each, to keep the tools working.  Run them on many after a
+change to the translator, and make a case of what they find.
 
 ## The subset, when writing Scheme meant for translation
 

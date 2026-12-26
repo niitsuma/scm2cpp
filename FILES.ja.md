@@ -133,8 +133,8 @@ scm2cpp-file.scm                          コマンドライン
 
 ## 3. テスト
 
-`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=375 FAIL=0`;
-CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` と `--part 2` はその半分ずつ、
+`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=377 FAIL=0`;
+CUDA デバイスも `cblas.h` も numpy もない CI では 312。`--part 1` と `--part 2` はその半分ずつ、
 `--only REGEX` は名前が合う検査だけ)。検査 1 つが `job` 1 つで、作業ディレクトリに自分の
 ファイルだけを書き、`-j N` 件ずつ並んで走る。他の検査の出力を読む `late` は最後に走る。
 スクリプトに並ぶ順に:
@@ -147,7 +147,9 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
    require、上のグラフ参照)、`test-files-doc.rkt`(この目録と木の
    突き合わせ); `match-unit`(`raco test
    scm2cpp-match.scm`); `doc-unit`(`raco scribble
-   scribblings/scm2cpp.scrbl`、その `eval:check` 例が走る)。
+   scribblings/scm2cpp.scrbl`、その `eval:check` 例が走る);
+   `random-loops` と `random-programs` は下の 2 つの道具を種いくつかで走らせる
+   (後者はコンパイルもする)。
 2. プログラム(`programs`): `CASES=` のものと `probe/patterns-*.scm` の小さなもの。
    それぞれ翻訳、コンパイル、実行し、出力を `test-oracle.rkt` が同じプログラムの
    Racket 実行と diff(数値は許容差付き)。続けて同じプログラムを
@@ -174,6 +176,9 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 | `tools/publish-master.sh` | `ja` ブランチから `master` を作る。`ja` の木から `;;[ja]` の注釈行をすべて消し(Markdown と `vendor/` には触れない)、その木で suite を走らせ、通れば `Ja-Commit:` を付けて 1 コミットにする。push はしない。 | |
 | `tools/hooks/pre-commit` | ステージした内容を一時ディレクトリに取り出して `./run-tests.sh --quick` を走らせ、失敗したらコミットを止める。翻訳器・試験プログラム・試験スクリプトを含まないコミットは素通し。`git config core.hooksPath tools/hooks` で有効にする。 | |
 | `tools/run-notebook.py` | ノートブックを新しいカーネル(nbclient)で先頭から最後まで実行し、例外を出したセルで失敗する。`wheels.yml` の notebook ジョブが、GPU の無いランナーで Linux の wheel に対して `notebooks/compare-sklearn.ipynb` をこれで実行する。 |
+| `tools/random-programs.rkt` | サブセットの小さなプログラムを乱数で作る。式だけの `expressions`、関数どうしが配列を共有する `arrays`、トップレベルに文と定義が並ぶ `toplevel`。翻訳、コンパイル、実行し、`test-oracle.rkt` で Racket と比べる。`--mode omp` はどのループも並列にし、`--mode cuda` はデバイスで動かす。同じ種からはいつも同じプログラムができる。翻訳器を変えたあとに各種類を 100 本以上。 | `tools/random-choice.rkt` |
+| `tools/random-loops.rkt` | 乱数で作ったループで `loop-independent?` を試す。並列にしてよいと言われたループを Racket で 4 通りの順に実行し、配列と和が同じかを見る。コンパイラは要らず、1 秒に千本ほど。 | `loop-dependence.scm`, `write-analysis.scm`, `tools/random-choice.rkt` |
+| `tools/random-choice.rkt` | 上の 2 つが共有する、重み付きの選択とコマンド行の種の読み方。 | -- |
 | `run-tests-omp.sh` | 同じプログラムを `-P omp` で翻訳し `-fopenmp` でコンパイル、各数回実行; 全実行が oracle と一致すること。OpenMP コンパイラが要り時間が倍になるので別立て。 | |
 | `test-oracle.rkt` | `run PROG.scm` は pre-pass が読むとおりにプログラムを評価(`racket/base` 名前空間、組み込みマクロを種として); `diff A B` は数値許容差付きで出力比較。 | `scm-include.rkt` |
 | `test-liveness.rkt` | 引数生存解析。 | `write-analysis.scm` |
@@ -190,7 +195,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 | `test-rel-infer.rkt` | relational 推論器の前向きと後ろ向き。 | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | 各 binding-test プログラムを、Scheme モデルの下と実ヘッダに対し翻訳して、2 回走らせ比較。 | `custom-binding.scm` |
 | `verify-tr.rkt` | 推論した型を Typed Racket の注釈に変えてそこで型検査: HM pass の独立な証人。 | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=310)。 | |
+| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=312)。 | |
 | `notebooks/compare-sklearn.ipynb` | README の「Open in Colab」バッジの先の Colab ノートブック。パッケージを入れ(CPU ランタイムなら wheel、GPU ランタイムなら CUDA 版つきの sdist)、scikit-learn と時間を比べる: ゼロから解く lasso の格子、LassoCV、L-BFGS ロジスティック回帰、RFE(Ridge)、LassoLarsIC、GridSearchCV と Pipeline の中に置いた推定器、デバイスがあれば DerivedLasso。どれも答えの一致も確かめる。 | |
 | `.github/workflows/wheels.yml` | wheel を手動で作る(`gh workflow run wheels.yml`): cibuildwheel で manylinux x86_64、macOS arm64、Windows AMD64 の `py3-none` wheel を 1 つずつ、OpenBLAS 同梱、CUDA なし。検査は `check-wheel.py`。wheel は実行の成果物として残る。 | |
 | `makefile` | 第 2 節の手書き C++ 例をビルド。 | |
@@ -369,6 +374,9 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
 - 新しい subset 機能: `probe/` にケース、`CASES=` に 1 行(カーネルなら回を並べた `kernel` の行)、
   `scm2cpp-match.scm` に出力、`type-infer-hm.scm` に型付け(relational
   経路も追従させるなら `type-infer-rel.scm` に節)。
+- C++ では意味が変わる形: `rewrite-cxx.scm` の `same-in-cxx` に 1 パス、その
+  `module+ test` に検査、`probe/patterns-*.scm` にケース。そこでの表は綴りではなく
+  記号そのもので引く(`scope.scm`)。
 - 型なしでプログラムの文面から答えられる問い(関数がどの仮引数に書くか、
   配列が関数の中に閉じているか): `write-analysis.scm`、`loop-dependence.scm`(ループを並列に
   してよいか)、`shared-rows.scm` のどれかに置き、
@@ -386,3 +394,6 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 310。`--part 1` �
   `@defproc` 例。
 - モジュールの追加・改名、`require` の変更: ここと `FILES.md` の行
   (`test-files-doc.rkt` が落ちる)。
+- 翻訳器を変えたあとは、suite のほかに `racket tools/random-programs.rkt 1-100`、依存判定を
+  変えたあとは `racket tools/random-loops.rkt 1-9000`。見つかったものは `probe/` のケースか
+  `module+ test` の検査にする。
