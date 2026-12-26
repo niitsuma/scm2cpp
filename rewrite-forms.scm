@@ -549,81 +549,54 @@
 ;; What the rest of the translator reads by name, written so that it can:
 ;;   - an operator handed over as a value, (fold + 0 v n), becomes a
 ;;     lambda calling it: the C++ operator has no name to pass;
-;;   - a parameter or local called like an operator and applied,
-;;     (define (f max a b) (max a b)), is renamed: the rules for the
-;;     operator would take the call;
 ;;   - rows that start empty, (make-vector n (make-vector 0 x)), get an
 ;;     extent that is not a literal, so that the rows are std::vector
 ;;     and longer ones can be stored in their place.
-;;[ja] 演算子の扱いをそろえる: 値として渡した演算子は lambda で包み、演算子と
-;;[ja] 同じ名前の仮引数を呼んでいれば改名し、長さ 0 で始まる行は可変長にする。
+;; What is called or handed on under an operator's name here is the
+;; operator: a function of the program's has another name by now
+;; (own-functions-apart in rewrite-cxx.scm).
+;;[ja] 演算子の扱いをそろえる: 値として渡した演算子は lambda で包み、長さ 0 で始まる行は
+;;[ja] 可変長にする。演算子と同じ名前の自前の関数は、ここより前に別の名前になっている。
 (define binary-operators '(+ - * / max min < > <= >= = quotient remainder modulo expt gcd lcm
 			   bitwise-and bitwise-ior bitwise-xor arithmetic-shift))
 (define unary-operators '(sqrt abs exp log sin cos tan atan floor ceiling round truncate
 			  even? odd? zero? positive? negative? not))
 (define (operator-values prog)
-  (define (operator? x) (and (symbol? x) (or (memq x binary-operators) (memq x unary-operators)) #t))
-  (define own
-    (for/fold ([acc '()]) ([f (if (pair? prog) prog '())])
-      (match f
-        [`(define (,(? symbol? n) . ,_) . ,_) (cons n acc)]
-        [`(define ,(? symbol? n) . ,_) (cons n acc)]
-        [_ acc])))
-  (define (applied? n e)
-    (and (pair? e) (not (eq? (car e) 'quote))
-	 (or (eq? (car e) n)
-	     (let loop ([e e]) (and (pair? e) (or (applied? n (car e)) (loop (cdr e))))))))
-  ;; env: the operator names bound here, each with its name from now on
-  (define (bind names body env)
-    (for/fold ([en env]) ([n names] #:when (operator? n))
-      (cons (cons n (if (applied? n body) (gensym (format "own_~a" (if (memq n '(max min)) n 'op))) n)) en)))
-  (define (name-of n env) (cond [(and (symbol? n) (assq n env)) => cdr] [else n]))
-  (define (rename ps env)
-    (cond [(pair? ps) (cons (name-of (car ps) env) (rename (cdr ps) env))]
-	  [else (name-of ps env)]))
+  ;; ENV: the names bound around E, an operator's among them a variable
   (define (walks es env) (map (lambda (e) (walk e env)) es))
+  (define (body es env) (walks es (append (body-defined es) env)))
   (define (walk e env)
     (match e
       [(? symbol?)
-       (cond [(assq e env) => cdr]
-	     [(memq e own) e]
+       (cond [(memq e env) e]
 	     [(memq e binary-operators)
 	      (let ([a (gensym 'opa)] [b (gensym 'opb)]) `(lambda (,a ,b) (,e ,a ,b)))]
 	     [(memq e unary-operators) (let ([a (gensym 'opa)]) `(lambda (,a) (,e ,a)))]
 	     [else e])]
       [(list 'quote _) e]
-      [(list* 'lambda ps body)
-       (let ([en (bind (param-names ps) body env)]) `(lambda ,(rename ps en) ,@(walks body en)))]
-      [(list* 'define (cons f ps) body)
-       (let ([en (bind (param-names ps) body env)]) `(define (,f . ,(rename ps en)) ,@(walks body en)))]
+      [(list* 'lambda ps es) `(lambda ,ps ,@(body es (append (param-names ps) env)))]
+      [(list* 'define (cons f ps) es) `(define (,f . ,ps) ,@(body es (append (param-names ps) env)))]
       [(list 'define (? symbol? y) v) `(define ,y ,(walk v env))]
-      [(list* 'let (? symbol? name) (list (list ys vs) ...) body)
-       (let ([en (bind ys body env)])
-	 `(let ,name ,(map (lambda (y v) (list (name-of y en) (walk v env))) ys vs) ,@(walks body en)))]
-      [(list* 'let* (list (list ys vs) ...) body)
-       (let ([en (bind ys (cons vs body) env)])
-	 (if (eq? en env)
-	     `(let* ,(map (lambda (y v) (list y (walk v env))) ys vs) ,@(walks body env))
-	     (walk (let nest ([ys ys] [vs vs])
-		     (if (null? ys) `(let () ,@body)
-			 `(let ((,(car ys) ,(car vs))) ,(nest (cdr ys) (cdr vs)))))
-		   env)))]
-      [(list* (and h (or 'let 'letrec)) (list (list ys vs) ...) body)
-       (let ([en (bind ys (cons (if (eq? h 'letrec) vs '()) body) env)])
-	 `(,h ,(map (lambda (y v) (list (name-of y en) (walk v (if (eq? h 'letrec) en env)))) ys vs)
-	      ,@(walks body en)))]
-      [(list* 'do (list (list ys inits steps ...) ...) test body)
-       (let ([en (bind ys (list steps test body) env)])
-	 `(do ,(map (lambda (y i s) (list* (name-of y en) (walk i env) (walks s en))) ys inits steps)
-	      ,(walks test en) ,@(walks body en)))]
+      [(list* 'let (? symbol? name) (list (list ys vs) ...) es)
+       `(let ,name ,(map list ys (walks vs env)) ,@(body es (append ys env)))]
+      [(list* 'let* (list (list ys vs) ...) es)
+       `(let* ,(for/list ([y ys] [v vs] [k (in-naturals)]) (list y (walk v (append (take ys k) env))))
+	  ,@(body es (append ys env)))]
+      [(list* (and h (or 'let 'letrec)) (list (list ys vs) ...) es)
+       (let ([in (append ys env)])
+	 `(,h ,(map list ys (walks vs (if (eq? h 'letrec) in env))) ,@(body es in)))]
+      [(list* 'do (list (list ys inits steps ...) ...) test es)
+       (let ([in (append ys env)])
+	 `(do ,(map (lambda (y i s) (list* y (walk i env) (walks s in))) ys inits steps)
+	      ,(walks test in) ,@(walks es in)))]
       [(list* 'case x clauses)
        `(case ,(walk x env) ,@(map (lambda (c) (cons (car c) (walks (cdr c) env))) clauses))]
       [`(make-vector ,n (make-vector 0 ,x))
        `(make-vector ,(walk n env) (make-vector (+ 0 0) ,(walk x env)))]
-      [(cons (? symbol? h) (? list? args)) (cons (name-of h env) (walks args env))]
+      [(cons (? symbol? h) (? list? args)) (cons h (walks args env))]
       [(? list?) (walks e env)]
       [_ e]))
-  (if (list? prog) (walk prog '()) prog))
+  (if (list? prog) (walk prog (body-defined prog)) prog))
 
 (define (assign-convert prog)
   ;; boxed: alist from a variable to the name of its box
@@ -845,6 +818,14 @@
 
 (module+ test
   (require rackunit)
+  ;; an operator handed on is a lambda; a variable under its name is not
+  (check-match (operator-values '(begin (define (f v n) (fold + 0 v n)) (define (g) (each abs))))
+               `(begin (define (f v n) (fold (lambda (,a ,b) (+ ,a ,b)) 0 v n)) (define (g) (each (lambda (,c) (abs ,c))))))
+  (check-match (operator-values '(define (f max) (let* ((a (g max)) (min 1) (b (g min))) (do ((abs 0 (+ abs 1))) ((g abs)) (g max exp)))))
+               `(define (f max) (let* ((a (g max)) (min 1) (b (g min))) (do ((abs 0 (+ abs 1))) ((g abs)) (g max (lambda (,c) (exp ,c)))))))
+  (let ([p '(begin (define max 3) (define (f) (define min 1) (g max min)))]) (check-equal? (operator-values p) p))
+  ;; rows that start empty have no constant length
+  (check-equal? (operator-values '(define (f n) (make-vector n (make-vector 0 1.5)))) '(define (f n) (make-vector n (make-vector (+ 0 0) 1.5))))
   ;; one shape: nothing is copied
   (let ([p '(begin (define (sum v n) (vector-ref v 0))
                    (define (main) (+ (sum (vector 1 2 3) 3) (sum (vector 4 5) 2))))])

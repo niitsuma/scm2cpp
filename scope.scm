@@ -67,15 +67,11 @@
 ;; S under another spelling: the symbol to put in its place
 ;;[ja] 束縛 s の綴りを変えたシンボルを返す(置き換えは呼び出し側が行う)。
 (define (scope-respell s str)
-  (let ([b (hash-ref table s #f)])
-    (cond [(and b (symbol-interned? s))
-           (let ([u (string->symbol str)])
-             (hash-set! table u (struct-copy binding b [sym u] [name u]))
-             u)]
-          [b (let ([u (string->uninterned-symbol str)])
-               (hash-set! table u (struct-copy binding b [sym u] [name (string->symbol str)]))
-               u)]
-          [else (string->symbol str)])))
+  (let ([b (hash-ref table s #f)] [ps (hash-ref fn-params s #f)]
+        [u (if (symbol-interned? s) (string->symbol str) (string->uninterned-symbol str))])
+    (when b (hash-set! table u (struct-copy binding b [sym u] [name (string->symbol str)])))
+    (when ps (hash-set! fn-params u ps))	; a function under another name
+    u))
 
 (define (formals-names ps)
   (cond [(pair? ps) (append (formals-names (car ps)) (formals-names (cdr ps)))]

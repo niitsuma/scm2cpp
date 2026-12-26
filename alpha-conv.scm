@@ -27,6 +27,8 @@
  uvect-types
  scheme-primitives
  scheme-primitive?
+ translated-primitives
+ translated-primitive?
 
  ;compiler-tags 
  constant?
@@ -99,11 +101,43 @@ f64vector	;inexact real
 
 
 
+;; The builtins and forms the translator gives a meaning of its own:
+;; every head the emitter and the inferencer have a clause for, and the
+;; runtime's functions (cpp-function-name-correspond-alist); a test in
+;; scm2cpp-match.scm holds this list against them.
+;;[ja] 翻訳器が意味を与える組み込みと構文の名前。訳す側と推論側の節の先頭、実行時関数の表と
+;;[ja] 揃っていることを scm2cpp-match.scm のテストが確かめる。
+(define translated-primitives
+  '(quote if cond else when unless do begin set! define lambda let let* letrec
+    delay force make-promise and or not display newline error dynamic-wind
+    + - * / quotient remainder modulo max min abs gcd lcm expt sqrt
+    exp log sin cos tan asin acos atan floor ceiling round truncate
+    exact->inexact inexact->exact
+    bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift
+    = < > <= >= zero? positive? negative? even? odd? eq? eqv? equal?
+    null? pair? number? symbol? string? integer?
+    vector make-vector vector-ref vector-set! vector-length vector-copy
+    vector-fill! vector-map vector-for-each
+    list make-list list-ref list-tail append cons car cdr map for-each
+    make-hash hash-ref hash-set! hash-has-key? hash-count memo-call memo-range
+    string-length string-ref substring string-copy make-string string-append
+    string-upcase string-downcase string=? string<? string>?
+    char=? char<? char>? char<=? char>=? char-upcase char-downcase
+    char-alphabetic? char-numeric? char-whitespace? char->integer integer->char
+    number->string string->number string->symbol symbol->string
+    ;; the boxes of assignment conversion
+    scm2cpp-box scm2cpp-unbox scm2cpp-set-box!))
+(define (translated-primitive? op) (and (symbol? op) (memq op translated-primitives) #t))
+
+;; Names that are never free variables of a lambda.  A builtin missing
+;; here was captured by a lambda that called it, as a member of unknown
+;; type.
 (define scheme-primitives
   (
    ;lset-union 
    ;equal?
    append 
+   translated-primitives
    op-float->float 
    op-num-num->num
    op-num-num->bool
@@ -113,69 +147,13 @@ f64vector	;inexact real
    op-lambda
    op-any-lambda
    op-any-any-lambda
-   '(  
-       and or not
-       quote
-       
-       compose
-
-       display newline 
-       define lambda curry curryr case-lambda 
-       let let* letrec letrec* let-values let*-values define-values call-with-values 
-       begin set! 
-
-       values struct
-       
-       list make-list list-ref append null list-tail reverse length
-       take last drop take-right drop-right
-       cons car cdr set-car! set-cdr! 
-       
-       mamber memq
-       assoc assv assq
-       
-       
-       
-       
-       ;;zero?
-
-
-       vector vector-ref vector-set!  make-vector vector-length
-       vector-copy floor inexact->exact
-       ceiling round truncate expt gcd lcm integer? exact->inexact modulo
-       bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift
-       ;; The promise forms. Missing here, a force inside a lambda was
-       ;; a free variable of that lambda: captured as a member of unknown
-       ;; type, and the type of the forced value never reached inference.
-       delay force make-promise
-       make-hash hash-ref hash-set! hash-has-key? hash-count memo-call memo-range
-       if else when unless cond case 
-       do
-       call/cc call-with-current-continuation
-       string
-       string->symbol symbol->string
-       ;; The runtime's string, character and traversal functions, and
-       ;; the boxes of assignment conversion. Missing here, a lambda
-       ;; that called one captured it as a member of unknown type.
-       string-length string-ref substring string-copy make-string
-       string-upcase string-downcase string-append string=? string<? string>?
-       char->integer integer->char char-upcase char-downcase
-       char-alphabetic? char-numeric? char-whitespace?
-       number->string string->number
-       error dynamic-wind vector-map map for-each vector-for-each vector-fill!
-       scm2cpp-box scm2cpp-unbox scm2cpp-set-box!
-
-       
-       max min
-
-
-       ;=>
-       quotient/remainder
-
-       open-input-file
-       read-char
-       eof-object?
-       close-input-port
-
+   '(
+     compose curry curryr case-lambda letrec* let-values let*-values
+     define-values call-with-values values struct null reverse length take
+     last drop take-right drop-right set-car! set-cdr! mamber memq assoc
+     assv assq case call/cc call-with-current-continuation string
+     quotient/remainder open-input-file read-char eof-object?
+     close-input-port
     )
    uvect-types)
   )

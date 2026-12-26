@@ -34,12 +34,7 @@
   (cond [(and (tvar? t) (hash-has-key? subst t)) (walk (hash-ref subst t))]
         [else t]))
 
-;; A built-in rule applies unless the program defines the name itself at
-;; top level (a local binding is alpha-renamed, so it never meets these
-;; heads).  The environment cannot tell: it also holds the program's
-;; free variables, the built-ins among them.
-(define program-defined (make-hasheq))
-(define (builtin? env name) (not (hash-ref program-defined name #f)))
+(define program-defined (make-hasheq))	; the names of the program's top level
 (define (fun-type? t) (and (pair? t) (eq? (car t) 'lambda)))
 ;; Function types are (lambda (argtype ...) rettype)
 
@@ -538,7 +533,6 @@
     ;; A copy has the type of what it copies.
     [`(vector-copy ,x) (infer env x)]
     [`(vector-fill! ,v ,x)
-     #:when (builtin? env 'vector-fill!)
      (let ([vt (walk (infer env v))] [xt (infer env x)])
        (if (vec-type? vt) (unify! (caddr vt) xt) (unify! vt (list 'make-vector 'unsized xt)))
        Void)]
@@ -670,20 +664,20 @@
     ;; signature takes, so a parameter seen only through one of these
     ;; gets a concrete type rather than a template parameter.
     [`(,(? (lambda (o) (assq o string-ops)) op) ,args ...)
-     #:when (and (builtin? env op) (= (length args) (length (cadr (assq op string-ops)))))
+     #:when (= (length args) (length (cadr (assq op string-ops))))
      (let ([sig (assq op string-ops)])
        (for ([a args] [t (cadr sig)])
          (let ([at (infer env a)])
            (if (eq? t 'any) (void) (unify! at t))))
        (caddr sig))]
     [`(substring ,s ,a)
-     #:when (builtin? env 'substring) (unify! (infer env s) String) (unify! (infer env a) Int) String]
+     (unify! (infer env s) String) (unify! (infer env a) Int) String]
     [`(make-string ,n)
-     #:when (builtin? env 'make-string) (unify! (infer env n) Int) String]
+     (unify! (infer env n) Int) String]
     ;; (error msg irritant ...) never returns: its type is whatever the
     ;; context needs, so it can sit in either branch of an if.
     [`(error ,args ...)
-     #:when (builtin? env 'error) (infer-all env args) (fresh-tvar!)]
+     (infer-all env args) (fresh-tvar!)]
     [_ #f]))
 
 ;; Functions that call a function they are given.
@@ -692,7 +686,6 @@
     ;; (vector-map f v): f's result is the element type of a vector of
     ;; v's extent.  vector-for-each and vector-fill! only write.
     [`(vector-map ,f ,v)
-     #:when (builtin? env 'vector-map)
      (let* ([vt (walk (infer env v))]
             [et (if (vec-type? vt) (caddr vt)
                     (let ([e (fresh-tvar!)])
@@ -704,7 +697,6 @@
     ;; (list T ...) with one T per element, all the same type (the C++
     ;; is std::list<T>), so map gives one result type per element.
     [`(map ,f ,l)
-     #:when (builtin? env 'map)
      (let* ([lt (walk (infer env l))] [rt (fresh-tvar!)])
        (cond
          [(and (list-type? lt) (pair? (cdr lt)))
@@ -712,14 +704,12 @@
           (cons 'list (map (lambda (_) (resolve rt)) (cdr lt)))]
          [else (infer env f) (fresh-tvar!)]))]
     [`(for-each ,f ,l)
-     #:when (builtin? env 'for-each)
      (let ([lt (walk (infer env l))])
        (if (and (list-type? lt) (pair? (cdr lt)))
            (unify! (infer env f) (list 'lambda (list (cadr lt)) (fresh-tvar!)))
            (infer env f))
        Void)]
     [`(vector-for-each ,f ,v)
-     #:when (builtin? env 'vector-for-each)
      (let* ([vt (walk (infer env v))]
             [et (if (vec-type? vt) (caddr vt)
                     (let ([e (fresh-tvar!)])
@@ -728,7 +718,6 @@
        Void)]
     ;; (dynamic-wind before thunk after) has the value of the thunk.
     [`(dynamic-wind ,b ,t ,a)
-     #:when (builtin? env 'dynamic-wind)
      (let ([bt (infer env b)] [tt (infer env t)] [at (infer env a)] [rt (fresh-tvar!)])
        (unify! tt (list 'lambda '() rt))
        (resolve rt))]

@@ -293,8 +293,10 @@ memo-propose: accepted -> faster.scm
 `char-alphabetic?`、`char-numeric?`、`char-whitespace?`、`number->string`、
 `string->number`(`probe/strings-chars.scm`、`probe/case-quasi.scm`、
 `probe/traversals.scm`)。これらは `scm2cpp.hpp` の `char` と `std::string`
-に対する関数です。プログラム自身がトップレベルで同じ名前を定義していれば、
-そちらが呼ばれます(`probe/own-builtins.scm`)。シンボルは `scm2cpp::symbol`
+に対する関数です。これらの名前や、翻訳器の知っているほかの名前(`max`、`not` など)の
+関数をプログラム自身が定義していれば、そちらが呼ばれます。トップレベルでも、関数の
+内側でも、仮引数でも、名前付き let でも同じで、C++ では `max_scm` のような名前に
+なります(`probe/own-builtins.scm`)。シンボルは `scm2cpp::symbol`
 で、名前の 64 ビットハッシュをリテラルならコンパイル時に計算するので、
 シンボルの `eq?` やシンボルに対する `case` は整数の比較になります。
 `string->number` は double を返し、Scheme が `#f` を返す場合は NaN です。

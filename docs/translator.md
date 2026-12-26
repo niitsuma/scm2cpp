@@ -320,8 +320,10 @@ the key bound once and into `list` / `append`), quoted symbols,
 `char-whitespace?`, `number->string`, `string->number`
 (`probe/strings-chars.scm`, `probe/case-quasi.scm`,
 `probe/traversals.scm`).  These are functions of `scm2cpp.hpp` over
-`char` and `std::string`; a program's own top-level definition of one
-of the names is the one called (`probe/own-builtins.scm`).  A symbol
+`char` and `std::string`.  A program's own function under one of these
+names, or under any other the translator knows (`max`, `not`), is the
+one called, be it top-level, an inner one, a parameter or a named let;
+the C++ calls it `max_scm` (`probe/own-builtins.scm`).  A symbol
 is `scm2cpp::symbol`, its name's 64-bit hash computed at compile time
 for a literal, so `eq?` on symbols and a `case` over them compare
 integers.  `string->number` yields a double, NaN where Scheme yields

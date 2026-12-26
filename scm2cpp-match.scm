@@ -172,30 +172,26 @@
     ;(set-car! . "scm2cpp::set_car")
 ))
 
-;;[ja] 関数名 f が対応表に載っているかを返す。載っていれば対応の組を返す。
-;; A program's own top-level definition of a name in the table wins:
-;; (define (map f n) ..) is called as map, not as the runtime's list_map.
 ;; a fixed-length array of more elements than this is made on the heap
 (define large-array-elements 100000)
-(define program-defined-names (make-hasheq))
 (define global-variable-names (make-hasheq))	; top-level variables, not functions
-(define (note-defined-names! expr)
-  (hash-clear! program-defined-names)
+(define (note-global-variables! expr)
   (hash-clear! global-variable-names)
   (match expr
     [(list 'begin forms ...)
      (for ([f forms])
        (match f
-         [(list 'define (list (? symbol? n) _ ...) _ ...) (hash-set! program-defined-names n #t)]
          [(list 'define (? symbol? n) v ...)
-          (hash-set! program-defined-names n #t)
           (unless (match v [(list (list* 'lambda _)) #t] [_ #f]) (hash-set! global-variable-names n #t))]
          [_ (void)]))]
     [_ (void)])
   expr)
+;; The table's entry for F, or #f.  (A function of the program's under
+;; one of these names has another by now: own-functions-apart in
+;; rewrite-cxx.scm.)
+;;[ja] 関数名 f が対応表に載っているかを返す。載っていれば対応の組を返す。
 (define (cpp-function-name-correspond-alist? f)
-  (and (not (hash-ref program-defined-names f #f))
-       (assoc f cpp-function-name-correspond-alist)))
+  (assoc f cpp-function-name-correspond-alist))
 
 
 ;;[ja] 対応表から関数名 f に対応する C++ 側の名前文字列を取り出す。
@@ -1168,8 +1164,8 @@
      [`(lambda ,params ,ret)
       (c-includes-adds (list "<functional>" "<algorithm>"))
       ;; The return may itself be compound -- a promise of a vector gives
-      ;; (lambda () (make-vector n T)) -- and ctype only knows scalar
-      ;; symbols, so compounds go back through cpptype.
+      ;; (lambda () (make-vector n T)) -- or a type still open, which is a
+      ;; template parameter; ctype knows neither.
       ;;
       ;; Container parameters are references, matching how every emitted
       ;; function takes its containers; without the & here a real function
@@ -1177,7 +1173,7 @@
       ;; boost::function type, and a converting wrapper would copy the
       ;; array and lose the writes.
       (format "std::function< ~a ( ~a ) >"
-	      (if (pair? ret) (cpptype ret) (ctype ret))
+	      (cpptype ret)
 	      (string-join (map (lambda (p)
 				  (if (container-type? p)
 				      (format "~a &" (cpptype p))
@@ -1429,7 +1425,7 @@
 			    [else (format "~a &" (cpptype pt))]))
 			 ",")])
 	     (format "std::function< ~a ( ~a ) >"
-		     (if (pair? rt) (cpptype rt) (ctype rt))
+		     (cpptype rt)
 		     pstr)))))
   ;;[ja] 仮引数リスト → C++ 引数宣言文字列。コンテナ型は常に参照渡し
   ;;[ja] (Scheme の vector は共有可変なので、値渡しでは書き込みが
@@ -1639,7 +1635,7 @@
 				    ",")])
 			     (if rt
 				 (format "std::function< ~a ( ~a ) > ~a"
-					 (if (pair? rt) (cpptype rt) (ctype rt))
+					 (cpptype rt)
 					 pstr (cname x))
 				 (format "~a ~a" tstr (cname x))))]
 			  ;; A box is a handle: a copy shares the cell, and
@@ -2090,7 +2086,7 @@
       [`(expt ,(? exact-int-operand?) ,(? exact-int-operand?)) 'int]
       [`(,(or '/ 'expt 'exact->inexact 'sqrt 'exp 'log 'sin 'cos 'tan 'asin 'acos 'atan 'floor 'ceiling 'round 'truncate) ,_ ...)
        'double]
-      [`(,(or 'quotient 'remainder 'modulo 'gcd 'lcm 'inexact->exact 'vector-length 'length 'string-length 'hash-count
+      [`(,(or 'quotient 'remainder 'modulo 'gcd 'lcm 'inexact->exact 'vector-length 'string-length 'hash-count
               'char->integer 'bitwise-and 'bitwise-ior 'bitwise-xor 'bitwise-not 'arithmetic-shift) ,_ ...)
        'int]
       [_ (kind (type-of e))]))
@@ -3742,7 +3738,7 @@
 	(emit-settled
 	 (save-scm-maybe
 	 (lower-range-folds-maybe
-	 (note-defined-names!
+	 (note-global-variables!
 	 (one-function-per-vector-shape	; a copy per element type of vector argument
 
 	 (assign-convert
@@ -3855,6 +3851,7 @@
 	   (submod "shared-rows.scm" test)
 	   (submod "integral-image.scm" test) (submod "sexp-walk.scm" test)))
 (module+ test
+  (require racket/runtime-path)
   (define (translate src types)
     (parameterize ([current-output-port (open-output-string)])
       (scm2cpp-match-list src types)))
@@ -3875,6 +3872,33 @@
   (check-regexp-match #px"std::int64_t *\n *f\\( *std::int64_t +x *\\)" one-out)
   (check-regexp-match #px"return \\(1\\+x\\)" one-out)
   (define (cxx src) (apply string-append (translate src "()")))
+  ;; every head the emitter and the inferencer have a clause for, and
+  ;; every function of the runtime, stands in translated-primitives
+  ;; (alpha-conv.scm): a lambda does not capture it, and a function of the
+  ;; program's under its name is kept apart
+  (define-runtime-path here ".")
+  (define (clause-heads file)
+    (define heads (make-hasheq))
+    (define (head! h)
+      (match h
+        [(or (? symbol? x) (list 'unquote (list 'quote (? symbol? x)))) (hash-set! heads x #t)]
+        [(list 'unquote (list (or 'or 'and) ps ...)) (for ([p ps]) (head! (list 'unquote p)))]
+        [_ (void)]))
+    (define (walk e)
+      (match e [(list 'quasiquote (cons h _)) (head! h)] [_ (void)])
+      (when (pair? e) (walk (car e)) (walk (cdr e))))
+    (call-with-input-file (build-path here file)
+      (lambda (in)
+        (read-line in)                  ; #lang
+        (for ([form (in-port read in)]) (match form [(list* 'module+ _) (void)] [_ (walk form)]))))
+    (hash-keys heads))
+  (check-equal? (sort (for/list ([h (append (clause-heads "scm2cpp-match.scm") (clause-heads "type-infer-hm.scm")
+                                            (map car cpp-function-name-correspond-alist))]
+                                 #:unless (or (translated-primitive? h)
+                                              (memq h '(hash integral-image scm2cpp-stream))))      ; types
+                        h)
+                      symbol<?)
+                '())
   ;; integer division takes a double for the integer it holds
   (check-regexp-match #px"\\(\\(std::int64_t\\)n / 2\\)" (cxx "(define (f n) (* 1.0 n (quotient n 2)))"))
   (check-regexp-match #px"\\(k / 2\\)" (cxx "(define (main) (let ((k 7)) (display (quotient k 2)) 0))"))

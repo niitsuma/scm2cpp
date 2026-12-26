@@ -419,7 +419,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    own `define-macro`s are expanded first.
 2. **What C++ would read differently** (`same-in-cxx`, `rewrite-cxx.scm`)
    -- source-to-source passes on the expanded program, each leaving it
-   alone unless it has the form in question: an exact fraction (a
+   alone unless it has the form in question: a function of the
+   program's under a builtin's name (`max` goes by `max_scm` from there
+   on, so no later stage has to ask whose it is), an exact fraction (a
    division of ints in C++), a second name for a top-level vector, a
    definition that stands after a statement of the top level (C++ gives
    the globals their values before `main` runs), constant arithmetic beyond

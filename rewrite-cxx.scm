@@ -7,6 +7,7 @@
 ;;;; program alone unless it has the form in question.  same-in-cxx is
 ;;;; all of them in order:
 ;;;;
+;;;;   own-functions-apart     a function under a builtin's name, (define (max a b) ..)
 ;;;;   fold-big-constants      constant arithmetic beyond 32 bits
 ;;;;   fractions-to-doubles    an exact fraction, 1/3: a division of ints
 ;;;;   one-name-per-global     a second name for a top-level vector: a copy
@@ -37,10 +38,11 @@
 (require "scope.scm")
 (require "schlep-name.scm")	; schlep-symbol-str: a name as C++ spells it
 (require "custom-binding.scm")	; binding-op?: a call into a user's binding
+(require (only-in "alpha-conv.scm" scheme-primitive? translated-primitive?))
 
 (provide same-in-cxx note-big-elements
          ;; the passes one by one, for tests
-         fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters check-assigned-parameters check-written-results value-or do-results
+         own-functions-apart fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters check-assigned-parameters check-written-results value-or do-results
          order-arguments distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
          vref-root vref-depth fresh-vector? sexp-has? flatten-symbols param-names)
@@ -123,6 +125,60 @@
     (map-subexprs (lambda (x) (walk x) x) e)
     (void))
   (remove-duplicates (reverse acc)))
+
+;; E with other symbols: where (NEW X) is a symbol it stands for X.
+;; Quoted data and the data of a case stay.
+;;[ja] 名前を付け替えた式。(new x) がシンボルなら x の代わりにそれを書く。引用データはそのまま。
+(define (with-names new e)
+  (let walk ([e e])
+    (match e
+      [(? symbol?) (or (new e) e)]
+      [(list* 'quote _) e]
+      [(list* 'case x (? list? cs))
+       (list* 'case (walk x) (map (lambda (c) (if (pair? c) (cons (car c) (walk (cdr c))) c)) cs))]
+      [(cons a b) (cons (walk a) (walk b))]
+      [_ e])))
+;; PROG with every variable (WHICH X) picks under the spelling (AS X),
+;; or that with a number where C++ would read it as another name of the
+;; program.
+(define (respelled prog which as)
+  (define used (make-hash))
+  (for ([x (hash-keys (all-symbols prog))]) (hash-set! used (schlep-symbol-str (scope-spelling x)) #t))
+  (define names (make-hasheq))
+  (define (new x)
+    (and (which x)
+	 (hash-ref! names x
+		    (lambda ()
+		      (define base (as x))
+		      (let loop ([k 2] [s base])
+			(cond [(hash-ref used s #f) (loop (+ k 1) (format "~a_~a" base k))]
+			      [else (hash-set! used s #t) (scope-respell x s)]))))))
+  (with-names new prog))
+
+;; A function of the program's under the name of a builtin,
+;;   (define (max a b) (- a b)),
+;; top-level, local or a parameter, is what (max x y) means there; but
+;; every later stage reads the builtin, and gave its value without a
+;; word.  A local that is called, and a function that is called or handed
+;; on, goes by another name, max_scm.
+;;[ja] 組み込みと同じ名前の関数をプログラムが定義したとき(大域、局所、仮引数)、呼び出しはその関数を
+;;[ja] 指すのに、以降の段階はどれも組み込みと読み、黙って組み込みの値を出していた。呼ばれる名前と
+;;[ja] 値として渡される大域関数を max_scm のように改める。
+(define (own-functions-apart prog)
+  (define apart (make-hasheq))		; the symbol -> #t
+  (define (look! x)
+    (when (symbol? x)
+      (let ([name (scope-spelling x)])
+	(when (if (scope-local? x) (scheme-primitive? name) (and (scope-global x) (translated-primitive? name)))
+	  (hash-set! apart x #t)))))
+  (let walk ([e prog])
+    (match e
+      [(? symbol?) (when (or (eq? (scope-global e) 'function) (scope-function-params e)) (look! e))]
+      [(cons h _) (look! h)]
+      [_ (void)])
+    (map-subexprs (lambda (x) (walk x) x) e)
+    (void))
+  (respelled prog (lambda (x) (hash-ref apart x #f)) (lambda (x) (format "~a_scm" (schlep-symbol-str (scope-spelling x))))))
 
 ;; Constant arithmetic that leaves 32 bits is done here: two literals are
 ;; ints to C++, and their product wrapped.
@@ -362,11 +418,7 @@
 				     [else (< (car a) (car b))]))))])
 	 (cons x (own-name x))))
      (names! (map cdr al))
-     (let rename ([e prog])
-       (cond [(symbol? e) (cond [(assq e al) => cdr] [else e])]
-	     [(and (pair? e) (eq? (car e) 'quote)) e]
-	     [(pair? e) (cons (rename (car e)) (rename (cdr e)))]
-	     [else e]))]))
+     (with-names (lambda (x) (cond [(assq x al) => cdr] [else #f])) prog)]))
 
 ;; the expressions a body's value comes from; #f: none to name
 ;;[ja] 本体の値になりうる式の一覧(名前で言えないものは #f)。
@@ -1516,15 +1568,10 @@
 	(for ([x xs] #:unless (eq? x keep)) (rename! x (format "~a_2" s))))))
   (for ([f forms]) (clash! (map scope-spelling (append tops (names-bound-in f)))))
   (define memo (make-hasheq))		; each binding's new symbol
-  (if (zero? (hash-count renamed))
-      prog
-      (let walk ([e prog])
-	(cond [(symbol? e)
-	       (let ([s (hash-ref renamed (scope-spelling e) #f)])
-		 (if s (hash-ref! memo e (lambda () (scope-respell e s))) e))]
-	      [(and (pair? e) (eq? (car e) 'quote)) e]
-	      [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
-	      [else e]))))
+  (define (new x)
+    (let ([s (hash-ref renamed (scope-spelling x) #f)])
+      (and s (hash-ref! memo x (lambda () (scope-respell x s))))))
+  (with-names new prog))
 
 ;; A lambda reads and writes a top-level variable where it is, not a
 ;; copy taken when the closure was made (the translator leaves such a
@@ -1544,20 +1591,8 @@
 	  [(and (pair? e) (eq? (car e) 'quote)) (void)]
 	  [(pair? e) (let ([in? (or in? (eq? (car e) 'lambda))]) (walk (car e) in?) (walk (cdr e) in?))]
 	  [else (void)]))
-  (if (zero? (hash-count marked))
-      prog
-      (let ([used (make-hash)] [memo (make-hasheq)])
-	(for ([x (hash-keys (all-symbols prog))]) (hash-set! used (schlep-symbol-str (scope-spelling x)) #t))
-	(define (fresh x)
-	  (let ([base (schlep-symbol-str (scope-spelling x))])
-	    (let loop ([k 2])
-	      (let ([s (format "~a_~a" base k)])
-		(if (hash-ref used s #f) (loop (+ k 1)) (begin (hash-set! used s #t) s))))))
-	(let walk ([e prog])
-	  (cond [(symbol? e) (if (hash-ref marked e #f) (hash-ref! memo e (lambda () (scope-respell e (fresh e)))) e)]
-		[(and (pair? e) (eq? (car e) 'quote)) e]
-		[(pair? e) (cons (walk (car e)) (walk (cdr e)))]
-		[else e])))))
+  ;; (the plain spelling is the global's own, so the first free is NAME_2)
+  (respelled prog (lambda (x) (hash-ref marked x #f)) (lambda (x) (schlep-symbol-str (scope-spelling x)))))
 
 ;; A global defined after a function that reads it goes before the
 ;; first one that does, where its value is made of constants, globals
@@ -1618,8 +1653,8 @@
 ;;[ja] 上の書き換えをまとめて行う。そのあいだ名前は束縛ごとに別のシンボル。
 (define (same-in-cxx prog)
   (unresolve-scopes
-   (globals-first (locals-off-globals (distinct-names (order-arguments (do-results (value-or (check-written-results (check-assigned-parameters (returned-parameters (rows-from-the-start (dynamic-when-resized (top-level-in-order (one-name-per-global (fractions-to-doubles (fold-big-constants
-     (resolve-scopes prog))))))))))))))))))
+   (globals-first (locals-off-globals (distinct-names (order-arguments (do-results (value-or (check-written-results (check-assigned-parameters (returned-parameters (rows-from-the-start (dynamic-when-resized (top-level-in-order (one-name-per-global (fractions-to-doubles (fold-big-constants (own-functions-apart
+     (resolve-scopes prog)))))))))))))))))))
 
 (module+ test
   (require rackunit)
@@ -1627,6 +1662,20 @@
   ;; nothing to do: the program comes back as it was
   (let ([p '(begin (define (f x) (+ x 1)) (define (main) (display (f 2)) 0))])
     (check-equal? (run p) p))
+  ;; a function under a builtin's name goes by its own: top-level, inner,
+  ;; a parameter that is called, a loop; a variable of that name stays
+  (check-equal? (run '(begin (define (abs x) (* x 2.0)) (define (f x) (abs (abs x)))))
+                '(begin (define (abs_scm x) (* x 2.0)) (define (f x) (abs_scm (abs_scm x)))))
+  (check-equal? (run '(begin (define (f x) (define (even? k) (= k 1)) (even? x)) (define (g n) (even? n))))
+                '(begin (define (f x) (define (even_P_scm k) (= k 1)) (even_P_scm x)) (define (g n) (even? n))))
+  (check-equal? (run '(begin (define (f v n max) (let min ((i 0) (list 0)) (if (= i n) (+ list max) (min (+ i 1) (+ list (vector-ref v i))))))))
+                '(begin (define (f v n max) (let min_scm ((i 0) (list 0)) (if (= i n) (+ list max) (min_scm (+ i 1) (+ list (vector-ref v i))))))))
+  (check-equal? (run '(begin (define (gcd a b) (+ a b)) (define gcd_scm 5) (define (f h) (h 1 2)) (define (g) (f gcd))))
+                '(begin (define (gcd_scm_2 a b) (+ a b)) (define gcd_scm 5) (define (f h) (h 1 2)) (define (g) (f gcd_scm_2))))
+  (check-equal? (run '(begin (define (f h) (h 1 2)) (define (g) (define (max a b) (- a b)) (f max)) (define (k) (f max))))
+                '(begin (define (f h) (h 1 2)) (define (g) (define (max_scm a b) (- a b)) (f max_scm)) (define (k) (f max))))
+  ;; ... a top-level name the translator has no meaning for stays too
+  (let ([p '(begin (define (count v) (vector-length v)) (define (f v) (count v)))]) (check-equal? (run p) p))
   ;; a fraction, wherever a value stands; a quoted list stays
   (check-equal? (run '(begin (define (f x) (* 1/3 x)) (define (main) (display (f -5/4)) (display '7) (display '(1/2)) 0)))
                 '(begin (define (f x) (* (/ 1.0 3) x)) (define (main) (display (f (/ -5.0 4))) (display 7) (display '(1/2)) 0)))
@@ -1730,7 +1779,7 @@
   ;; a builtin is not the local that another function calls the same
   (check-equal? (run '(begin (define (f max a) (max a 1))
                              (define (g a b) (+ (min a b) (max a b)))))
-                '(begin (define (f max a) (max a 1))
+                '(begin (define (f max_scm a) (max_scm a 1))
                         (define (g a b) (+ (min a b) (max a b)))))
   ;; marks for 64-bit elements, one per variable
   (let-values ([(p names) (note-big-elements
