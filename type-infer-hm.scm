@@ -290,8 +290,7 @@
 (define numeric-ops '(+ - * max min))
 (define int-ops '(quotient remainder modulo gcd lcm
                   bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift))
-(define compare-ops '(= < > <= >= eq? eqv? equal? char=? string=?
-                      char<? char>? char<=? char>=?))
+(define compare-ops '(= < > <= >= char=? string=? char<? char>? char<=? char>=?))
 (define float-ops '(sqrt sin cos tan exp log asin acos atan exact->inexact floor
                     ceiling round truncate))
 (define pred-ops '(zero? even? odd? negative? positive? null? pair? number? string? symbol?
@@ -365,6 +364,20 @@
 (define open-beside-void '())
 (define (void-if-open! t)
   (when (tvar? (walk t)) (set! open-beside-void (cons t open-beside-void))))
+
+;; The two sides of an eq?, eqv? or equal? have one type, but for numbers:
+;; 2 is not eqv? to 2.0, so to be compared with a real makes no integer a
+;; real.  A side that nothing else settles has the other's type.
+;;[ja] eq?・eqv?・equal? の両辺は同じ型だが、数だけは別。2 と 2.0 は等しくないので、比べたからといって
+;;[ja] 整数を実数に広げない。ほかに型を決めるものがない側は、もう一方と同じ型にする。
+(define compared '())			; the pairs of types to look at again
+(define (compared! a b)
+  (define (open? t) (let ([w (walk t)]) (or (tvar? w) (number-t? w))))
+  (if (and (open? a) (open? b)) (set! compared (cons (cons a b) compared)) (unify! a b)))
+(define (settle-compared!)
+  (for ([p compared])
+    (when (or (tvar? (walk (car p))) (tvar? (walk (cdr p)))) (unify! (car p) (cdr p))))
+  (set! compared '()))
 
 (define (box-content! bt)
   (let ([w (walk bt)])
@@ -708,6 +721,7 @@
     ;; return, and the only place these appear is a condition.
     [`(,(? (lambda (o) (memq o '(and or))) _) ,args ...)
      (infer-all env args) Bool]
+    [`(,(or 'eq? 'eqv? 'equal?) ,a ,b) (compared! (infer env a) (infer env b)) Bool]
     [`(,(? (lambda (o) (memq o compare-ops)) _) ,args ...)
      (let ([ts (infer-all env args)])
        (when (and (pair? ts) (pair? (cdr ts)))
@@ -984,6 +998,7 @@
   (set! all-bindings (make-hasheq))
   (set! index-uses '())
   (set! open-beside-void '())
+  (set! compared '())
   (set! real-writes (make-hasheq))
   (load-binding!)
   (define env0 (import-init-env env-init))
@@ -1048,7 +1063,8 @@
   (define ret
     (for/fold ([t Void]) ([i (in-range 3)])
       (begin0 (for/fold ([t2 Void]) ([f forms]) (infer env1 f))
-        (open-entry-params!))))
+        (open-entry-params!)
+        (when (> i 0) (settle-compared!)))))
   (for ([t open-beside-void])
     (when (tvar? (walk t)) (unify! t Void)))
   ;; Defaulting. An array's element type can be left open by a program that

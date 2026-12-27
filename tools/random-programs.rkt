@@ -26,7 +26,7 @@
 ;;;;   handed       short functions, each of which hands one vector from
 ;;;;                holder to holder (a name, a function, an array, a list,
 ;;;;                a loop ..), writes it at one of them and reads it at
-;;;;                another
+;;;;                another, or asks whether the two are one
 ;;;; and three ways to run one: plain; omp, translated with -P omp, every
 ;;;; loop parallel whatever its size; cuda, translated with --cuda, every
 ;;;; loop on the device.
@@ -78,6 +78,7 @@
              [1 `(not ,(sub 'bool))]
              [1 `(,(pick 'even? 'odd? 'zero? 'positive? 'negative?) ,(sub 'int))]
              [1 `(zero? ,(number))]
+             [1 `(,(pick 'eqv? 'equal? 'eq?) ,(sub 'int) ,(sub 'int))]
              [1 `(if ,(sub 'bool) ,(sub 'bool) ,(sub 'bool))])]
     [(chance 0.5) (compound t d env)]
     [(eq? t 'int)
@@ -746,9 +747,11 @@
 ;; times, each time by another way: a name, an element of an array or a
 ;; list, an entry of a table, a promise, a loop's variable, an argument.  It
 ;; writes the vector at one of these places and reads it at another, and
-;; does nothing else: what differs says which ways do.
+;; does nothing else, or asks whether two of them have one vector: what
+;; differs says which ways do.
 ;;[ja] 1 つのベクタを、名前・配列・リスト・表・promise・ループの変数・引数などを通して 2〜4 回渡し、その
-;;[ja] どこかで書いて別のどこかで読むだけの関数。答えが違えば、どの渡し方の組み合わせが悪いかがすぐ分かる。
+;;[ja] どこかで書いて別のどこかで読むだけの関数。2 か所が同じベクタかを eq? で尋ねることもある。答えが違えば、
+;;[ja] どの渡し方の組み合わせが悪いかがすぐ分かる。
 (define helpers '())
 (define (helper prefix params . body)   ; a function of the program, by its name
   (define f (name prefix))
@@ -826,7 +829,8 @@
         `(,@(if (chance 0.4) `((set! acc ,(read-at there))) '())
           ,(written-at here)
           ,@(if (chance 0.3) (list (written-at (one-of places))) '())
-          (+ acc ,(read-at there))))
+          (+ acc ,(read-at there)
+             ,@(if (chance 0.3) `((if (,(pick 'eq? 'eq? 'eqv? 'equal?) ,(one-of places) ,(pick 'u 'v (one-of places))) 8.0 0.0)) '()))))
       `(define (,(string->symbol (format "f~a" k)) ,@given) ,@(for/fold ([es acts]) ([around arounds]) (list (around es))))))
   `((define size 4)
     (define top-v (make-vector size 0.125))

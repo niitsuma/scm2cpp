@@ -869,13 +869,28 @@ namespace scm2cpp
 			     ,std::string
 			     > stream_types;
 
+  // eq?, eqv? and equal? of values that C++ has in two types and Scheme in
+  // one: an element of an integer array is an int and a variable an int64_t,
+  // a double may be an integer that inference widened, a vector has views
+  // (span, cspan, ref) beside it, a string may be a literal.  So numbers are
+  // compared by their values.  (An integer variable and a real that is
+  // spelled out are never the same: the translator says so.)
+  template<typename T> struct number_type : std::integral_constant<bool, std::is_arithmetic<T>::value && !std::is_same<T, bool>::value && !std::is_same<T, char>::value> {};
+  template<typename T> struct text_type : std::is_convertible<const T &, std::string> {};
+  template<typename T, typename = void> struct vector_type : std::false_type {};
+  template<typename T> struct vector_type<T, decltype(void(std::declval<const T &>().data()), void(std::declval<const T &>().size()))> : std::integral_constant<bool, !text_type<T>::value> {};
+  // one number, or one vector, which is where its elements are
+  template<typename A, typename B> bool one_thing(const A & x, const B & y){
+    if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
+    else if constexpr (vector_type<A>::value && vector_type<B>::value) return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+    else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
+
   inline bool is_eq(symbol_type & x, symbol_type & y)  {return x==y;}
   template<typename T>  bool is_eq(T x, T y,typename boost::enable_if<boost::is_integral<T>, T>::type* = 0)  {return x==y;}
   template<typename T>  bool is_eq(quoted<T> &x, quoted<T> &y,typename boost::enable_if<boost::is_integral<T>, T>::type* = 0)      {return x.value==y.value;}
   template<typename T>  bool is_eq(quoted<T> &x, T y,typename boost::enable_if<boost::is_integral<T>, T>::type* = 0)  {return x.value==y;}
   template<typename T>  bool is_eq(T x, quoted<T> &y,typename boost::enable_if<boost::is_integral<T>, T>::type* = 0)  {return x==y.value;}  
-  template<typename T>  bool is_eq(T & x, T & y,typename boost::disable_if<typename boost::mpl::contains <int_quote_types,T>::type >::type* =0)  {return (&x)==(&y);}
-  template<typename T1,typename T2>  bool is_eq(T1 x, T2 y){return false;}
+  template<typename T1,typename T2>  bool is_eq(const T1 & x, const T2 & y){return one_thing(x, y);}
 
   inline bool is_eqv(symbol_type & x, symbol_type & y)  {return x==y;}
   inline bool is_eqv(rational & x, rational & y)  {return x==y;}
@@ -886,11 +901,19 @@ namespace scm2cpp
   template<typename T> bool is_eqv(quoted<T> &x, quoted<T> &y ,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x.value==y.value;}
   template<typename T> bool is_eqv(quoted<T> &x, T y,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x.value==y;}
   template<typename T> bool is_eqv(T x, quoted<T> &y,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x==y.value;}
-  template<typename T> bool is_eqv(T & x, T & y,typename boost::disable_if<typename boost::mpl::contains <scalar_types,T>::type >::type* =0)  {return (&x)==(&y);}
-  template<typename T1,typename T2> bool is_eqv(T1 x, T2 y){return false;}
+  template<typename T1,typename T2> bool is_eqv(const T1 & x, const T2 & y){return one_thing(x, y);}
 
-  template<typename T1,typename T2> bool is_equal(const T1 & x, const T2 & y){return false;}
-  template<typename T> bool is_equal(const T & x,const T & y){return ( ( x ) == ( y ) );}
+  template<typename A, typename B> bool equal_elements(const A & x, const B & y);
+  template<typename K, typename A, typename B> bool equal_entries(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y);
+  template<typename A, typename B> bool is_equal(const A & x, const B & y){
+    if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
+    else if constexpr (text_type<A>::value && text_type<B>::value) return std::string(x) == std::string(y);
+    else if constexpr (vector_type<A>::value && vector_type<B>::value) return equal_elements(x, y);
+    else if constexpr (std::is_same<A, B>::value) return x == y;
+    else return false;}
+  template<typename T> bool is_equal(const box<T> & x, const box<T> & y){return x.p == y.p || is_equal(*x.p, *y.p);}
+  template<typename A, typename B> bool is_equal(const std::list<A> & x, const std::list<B> & y){return equal_elements(x, y);}
+  template<typename K, typename A, typename B> bool is_equal(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y){return equal_entries(x, y);}
   template<typename T> bool is_equal(const quoted<T> &x, const quoted<T> &y) {return is_equal(x.value,y.value);}
 
   template<typename T> bool is_equal(const quoted<T> &x,const T & y
@@ -901,6 +924,15 @@ namespace scm2cpp
    				     ,typename boost::enable_if<typename boost::mpl::contains <
 				       number_string_types
 				       ,T>::type >::type* =0)  {return x==y.value;}
+  template<typename A, typename B> bool equal_elements(const A & x, const B & y){
+    if (x.size() != y.size()) return false;
+    auto j = y.begin();
+    for (auto i = x.begin(); i != x.end(); ++i, ++j) if (!is_equal(*i, *j)) return false;
+    return true;}
+  template<typename K, typename A, typename B> bool equal_entries(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y){
+    if (x.size() != y.size()) return false;
+    for (const auto & e : x) { auto i = y.find(e.first); if (i == y.end() || !is_equal(e.second, i->second)) return false; }
+    return true;}
 
   ///////variant shrink  begin
 

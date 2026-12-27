@@ -499,8 +499,19 @@
 		     (append (if (marked? t 'vector) (list (some-row e 1)) '())
 			     (for/list ([kind '(table list promise)] [x `((hash-ref ,e #f) (car ,e) (force ,e))] #:when (marked? t kind)) x))))
 	'()))
+  ;; (eq? a b) and eqv? ask whether two vectors are one.  Two that may be
+  ;; have to be one in C++ as well where they are in Scheme, as if one were
+  ;; written there and the other one read: the two sides, or #f.
+  ;;[ja] (eq? a b) は 1 つのベクタかどうかを尋ねる。そうなりうる 2 つは、C++ でも 1 つでなければ
+  ;;[ja] ならない。一方に書いて他方を読むのと同じに扱う。その両辺か #f。
+  (define (compared e)
+    (match e
+      [(list (or 'eq? 'eqv?) a b) #:when (and (vector? a) (vector? b) (common-place? (places a) (places b))) (list a b)]
+      [_ #f]))
+  (define (common-place? ps qs) (for/or ([p ps]) (and (member p qs) #t)))
   (define (targets e)			; the expressions whose vectors E, itself, writes
     (match e
+      [(app compared (? pair? sides)) sides]
       [(list* (or 'vector-set! 'vector-fill! 'hash-set!) p _) (list p)]
       [(cons (? symbol? h) (? list? args)) #:when (and (not (called? h)) (binding-op? h))
        (filter-map (lambda (i) (and (< i (length args)) (list-ref args i))) (binding-op-mutates h))]
@@ -819,10 +830,19 @@
 	      (for/or ([g (all-called (car x))]) (mentioned? g its?))))
 	(for/or ([g (reached (map car (calls w)))]) (mentioned? g #t))))
   ;; is something at PS written in one of FORMS, (form . the function it is
-  ;; in) .., and a vector at QS read after that?
-  (define (apart? forms ps qs [written-by written-by] [names-of names-of])
+  ;; in) .., and a vector at QS read after that?  Or is the one compared with
+  ;; the other, LOOK-P and LOOK-Q saying where the two sides may be; that
+  ;; loses no write, see lost-only.
+  (define lost-only (make-parameter #f))
+  (define (as-in-cxx t) (places t #:same? #t))
+  (define (apart? forms ps qs [written-by written-by] [names-of names-of] [look-p as-in-cxx] [look-q as-in-cxx])
+    (define (told-apart? w at)
+      (match (compared w)
+	[(list a b) #:when (not (lost-only))
+	 (or (and (common-place? (look-p a) at) (common-place? (look-q b) qs)) (and (common-place? (look-p b) at) (common-place? (look-q a) qs)))]
+	[_ #f]))
     (for/or ([x forms])
-      (define (by? w at) (and (meet? (written-by w) at) (read-after? w (cdr x) qs names-of)))
+      (define (by? w at) (or (told-apart? w at) (and (not (compared w)) (meet? (written-by w) at) (read-after? w (cdr x) qs names-of))))
       (match (car x)
 	[(act w) (by? w ps)]
 	[(? pair? w)
@@ -1130,9 +1150,10 @@
 	 (define qs (places o #:same? #t))
 	 (define (ask! first?)		; FIRST?: is something at these places, after BODY too, written, and O's vector read after that?
 	   (unless (and x (name! x))
-	     (note! here o (cond [(first? back '()) e]
-				 [(and (hands-back? t) (first? ps body)) t]
-				 [else #f]))))
+	     (note! here o (parameterize ([lost-only #t])
+			     (cond [(first? back '()) e]
+				   [(and (hands-back? t) (first? ps body)) t]
+				   [else #f])))))
 	 (if (parted? from f qs (append back ps) body g)
 	     (ask! (lambda (ps body) (written-first? from f ps qs body g)))
 	     (link! from f body g (append back ps) o but ask!))))
@@ -1190,10 +1211,13 @@
 	      (define (ask! first?) (note! made t))
 	      (if (parted? e f (places t #:same? #t) to) (ask! #f) (link! e f '() f to t made ask!))]
 	     [else (copy! t to made #:at made)]))
+     (define sides (compared e))
      (for* ([t (targets e)] [r (list (vref-root t))] #:when (pair? r) [o (originals r)])
        (define (ask! first?)
-	 (unless (for/fold ([more? #f]) ([x (given-by r)] #:unless (hash-ref boxed x #f)) (or (name! x) more?)) (note! e o (and (hands-back? r) r))))
-       (if (read-after? e f (places o #:same? #t)) (ask! #f) (link! e f '() f '() o #f ask!)))))
+	 (unless (for/fold ([more? #f]) ([x (given-by r)] #:unless (hash-ref boxed x #f)) (or (name! x) more?)) (note! e o (and (not sides) (hands-back? r) r))))
+       (cond [sides (when (common-place? (places o) (places (if (eq? t (car sides)) (cadr sides) (car sides)))) (ask! #f))]
+	     [(read-after? e f (places o #:same? #t)) (ask! #f)]
+	     [else (link! e f '() f '() o #f ask!)]))))
   ;; One vector in two places of arrays, or in every place of one: it is
   ;; written in the one and read in the other.
   (for ([l (in-hash-values stores)])
@@ -1247,10 +1271,10 @@
 	(define (names-at r) (filter (lambda (x) (memq r (map car (below-too apart x)))) (hash-ref named r '())))
 	(define (named-at r) (hash-ref named r '()))
 	(define (forms body) (forms-after (link-e l) (link-f l) body (link-g l)))
-	(define (copy-first? ps body) (apart? (forms body) ps at-o at-copy names-at))
+	(define (copy-first? ps body) (apart? (forms body) ps at-o at-copy names-at whence apart))
 	(when (if (null? (link-to l))
 		  (read-after? (link-e l) (link-f l) at-o names-at)
-		  (or (copy-first? (link-to l) (link-body l)) (apart? (forms (link-body l)) at-o (link-to l) at-original named-at)))
+		  (or (copy-first? (link-to l) (link-body l)) (apart? (forms (link-body l)) at-o (link-to l) at-original named-at apart whence)))
 	  ((link-ask! l) copy-first?)))))
   (define any? (positive? (+ (hash-count boxed) (hash-count gives))))
   (own-forms (lambda (e f) (when (and (not any?) (list? e) (pair? e) (ormap (lambda (a) (replaced? e a)) (cdr e))) (set! any? #t))))
@@ -1302,6 +1326,15 @@
 	      (define (keep! v) (hash-set! h 0 v) 0)
 	      (define (use f a) (f a))
 	      (define (main) (let ((a (make-vector 3 0.0))) (use keep! a) (vector-set! a 0 1.0) (vector-ref (hash-ref h 0) 0))))
+  ;; eq? asks whether two are one: they have to be, if they may be
+  (define (asked how . also)
+    (answers `(define (same? a b) (eqv? a b)) '(define (use g) (g)) `(define (main) (let ((h (make-hash)) (v (vector 1.0)) (w (vector 1.0))) ,@also (hash-set! h 1 v) ,how))))
+  (check-equal? (asked '(eq? v (hash-ref h 1))) '((v) () ()))
+  (check-equal? (asked '(same? (hash-ref h 1) v)) '((v) () ()))
+  (check-equal? (asked '(eq? (vector-ref m 0) (hash-ref h 1)) '(define m (vector v w))) '((v w) () ()))
+  (check-equal? (asked '(eq? v w)) #f)
+  (check-equal? (asked '(equal? v (hash-ref h 1))) #f)
+  (check-equal? (asked '(use (lambda () (eq? v (hash-ref h 1))))) '((v) () ()))
   ;; what a function gives, one of its arguments: they have boxes if it is written, by a call around it, too
   (define (picked . body)
     (apply answers `((define (pick a b k) (if (= k 1) a b)) (define (bump! u) (vector-set! u 0 5.0) 0)

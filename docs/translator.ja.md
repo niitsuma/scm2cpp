@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=444 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 378)
+$ ./run-tests.sh                         # PASS=447 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 381)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -304,6 +304,13 @@ memo-propose: accepted -> faster.scm
 なります(`probe/own-builtins.scm`)。シンボルは `scm2cpp::symbol`
 で、名前の 64 ビットハッシュをリテラルならコンパイル時に計算するので、
 シンボルの `eq?` やシンボルに対する `case` は整数の比較になります。
+`eq?`、`eqv?`、`equal?` は、数を値で比べます(整数は、変数なら `std::int64_t`、
+配列の要素なら `int` です)。`equal?` はベクタ、リスト、表、文字列の中身を
+1 つずつ比べ、2 つのベクタの `eq?` は、どの表・リスト・配列から取り出したもので
+あっても、同じベクタかどうかを答えます(`probe/patterns-equal.scm`)。C++ では
+答えられない問いが 2 つあり、警告が出ます。double の変数が Scheme でも実数だったか
+(`(eqv? n x)` は 2 と 2.0 で真になる)と、2 つのリストが同じリストか(リストは値で、
+置いた場所ごとに写しがある)です。
 `string->number` は double を返し、Scheme が `#f` を返す場合は NaN です。
 文字列は値です(関数には複製が渡ります)。そのため `string-set!` は提供
 しません。`error` はメッセージと irritant を持つ `std::runtime_error` を
@@ -521,7 +528,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=444 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=447 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
@@ -659,11 +666,16 @@ Lisp 演算子を与えるので、`car`、`cdr`、`cons`、`list-ref` が
     std::vector    std::list    std::array    boost::fusion::list
 
 に適用でき、`std::pair` はコンスセルとして扱われます。`eq?`、`eqv?`、
-`equal?`、`quote` と記号演算も提供されます。`eq?` はアドレス比較です。
+`equal?`、`quote` と記号演算も提供されます。`eq?` は、数なら型によらず値で、
+それ以外は場所で比べます。ベクタの場所は要素のある場所なので、見方(`span`)も
+同じベクタです。
 
 ```cpp
-template<typename T>
-bool is_eq(T & x, T & y) { return (&x)==(&y); }
+template<typename A, typename B> bool one_thing(const A & x, const B & y){
+  if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
+  else if constexpr (vector_type<A>::value && vector_type<B>::value)
+    return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+  else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
 ```
 
 一様な列に対する `cons` と `cdr` は `std::list` のコピーを返します。それが

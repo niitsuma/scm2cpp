@@ -196,10 +196,10 @@
   (respelled prog (lambda (x) (hash-ref apart x #f)) (lambda (x) (format "~a_scm" (schlep-symbol-str (scope-spelling x))))))
 
 ;; (cadr l) is (list-ref l 1), and so on, unless the program has a function
-;; of that name; and a list spelled out by cons, (cons a (cons b '())), is
-;; (list a b).
+;; of that name; a list spelled out by cons, (cons a (cons b '())), is
+;; (list a b); and (eq? l '()) asks (null? l).
 ;;[ja] cadr などは list-ref / list-tail で書く(プログラムが自分で定義していなければ)。
-;;[ja] (cons a (cons b '())) は (list a b) と書く。
+;;[ja] (cons a (cons b '())) は (list a b) と、(eq? l '()) は (null? l) と書く。
 (define (list-elements e)
   (define (as op k) (lambda (l) `(,op ,l ,k)))
   (define short (hash 'cadr (as 'list-ref 1) 'caddr (as 'list-ref 2) 'cadddr (as 'list-ref 3) 'cddr (as 'list-tail 2) 'cdddr (as 'list-tail 3)))
@@ -208,6 +208,7 @@
       [(list (? symbol? h) l) #:when (and (hash-ref short h #f) (not (scope-global h))) ((hash-ref short h) l)]
       [(list 'cons a ''()) (list 'list a)]
       [(list 'cons a (list* 'list bs)) (list* 'list a bs)]
+      [(or (list (or 'eq? 'eqv? 'equal?) l ''()) (list (or 'eq? 'eqv? 'equal?) ''() l)) (list 'null? l)]
       [e e])))
 
 ;; A table has no type of its own in C++: one that is made in the middle of
@@ -2090,6 +2091,8 @@
   (let ([p '(begin (define (cadr l) (car l)) (define (f l) (cadr l)))]) (check-equal? (run p) p))
   (check-equal? (run '(begin (define (f a) (cons a (cons 2.0 '()))) (define (g l) (cons 1.0 (cons 2.0 l)))))
                 '(begin (define (f a) (list a 2.0)) (define (g l) (cons 1.0 (cons 2.0 l)))))
+  (check-equal? (run '(begin (define (f l) (if (eq? l '()) 0 (if (equal? '() (cdr l)) 1 2)))))
+                '(begin (define (f l) (if (null? l) 0 (if (null? (cdr l)) 1 2)))))
   (check-match (run '(begin (define (f h) (define t (make-hash)) (hash-set! h 0 (make-hash)) (hash-count t))))
                `(begin (define (f h) (define t (make-hash)) (hash-set! h 0 (let ((,x (make-hash))) ,x)) (hash-count t))))
   ;; a fraction, wherever a value stands; a quoted list stays

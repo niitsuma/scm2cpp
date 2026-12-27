@@ -548,7 +548,8 @@
        (error 'scm2cpp
 	      "~s makes ~a the vector ~s in Scheme, and a write through either name reaches both; C++ assigns a copy. Write (set! ~a (vector-copy ~s)) if a copy is meant, or bind the name with let where it is to be the same vector."
 	      e x v x v)]
-      [(e _) (eprintf "warning: ~s has a copy of ~s, one vector in Scheme: one of the two is written afterwards, and the results can differ~n" e v)]))
+      [(e _) (eprintf "warning: ~s has a copy of ~s, one vector in Scheme: one of the two is written afterwards~a, and the results can differ~n"
+		      e v (if (sexp-has? prog '(eq? eqv?)) ", or compared with the other by eq?" ""))]))
   (for ([n notes])
     (eprintf (string-append "warning: " (cdr n) "~n") (scope-spelling (car n))))
   (if (and (zero? (hash-count boxed)) (not (held-any? H)) (zero? (hash-count (held-copied H))) (not (sexp-has? prog '(scm2cpp-kept))))

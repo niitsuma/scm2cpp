@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=444 FAIL=0 (378 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=447 FAIL=0 (381 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -332,7 +332,15 @@ one called, be it top-level, an inner one, a parameter or a named let;
 the C++ calls it `max_scm` (`probe/own-builtins.scm`).  A symbol
 is `scm2cpp::symbol`, its name's 64-bit hash computed at compile time
 for a literal, so `eq?` on symbols and a `case` over them compare
-integers.  `string->number` yields a double, NaN where Scheme yields
+integers.  `eq?`, `eqv?` and `equal?` compare numbers by their values: an
+integer is an `std::int64_t` as a variable and an `int` as an element of an
+array.  `equal?` goes through vectors, lists, tables and strings, element
+by element; `eq?` of two vectors asks whether they are one, out of whatever
+table, list or array they come (`probe/patterns-equal.scm`).  Two
+questions C++ cannot answer, and a warning says so: whether a variable
+that is a double was a real in Scheme (`(eqv? n x)` is true of 2 and
+2.0), and whether two lists are one (a list is a value, a copy wherever
+it is put).  `string->number` yields a double, NaN where Scheme yields
 `#f`.  Strings are values -- a function receives a copy -- so
 `string-set!` is not provided.  `error` throws `std::runtime_error`
 with the message and irritants; `dynamic-wind` runs its after thunk
@@ -573,7 +581,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=444 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=447 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs
@@ -726,11 +734,16 @@ Lisp operators over the usual C++ containers, so that `car`, `cdr`, `cons` and
     std::vector    std::list    std::array    boost::fusion::list
 
 with `std::pair` treated as a cons cell. `eq?`, `eqv?`, `equal?`, `quote` and
-the symbol operations are provided as well. `eq?` is address comparison,
+the symbol operations are provided as well. `eq?` compares numbers by their
+values, whatever their types, and other things by where they are; a vector
+is where its elements are, so that a view of it is the same vector:
 
 ```cpp
-template<typename T>
-bool is_eq(T & x, T & y) { return (&x)==(&y); }
+template<typename A, typename B> bool one_thing(const A & x, const B & y){
+  if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
+  else if constexpr (vector_type<A>::value && vector_type<B>::value)
+    return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+  else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
 ```
 
 `cons` and `cdr` over a uniform sequence answer with a `std::list` copy,

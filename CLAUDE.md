@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=444 FAIL=0 (378 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=447 FAIL=0 (381 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=444 FAIL=0 (378 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=447 FAIL=0 (381 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -569,7 +569,8 @@ call (`gram-ridge-solve`); the
    `type-infer-match.scm`) -- alpha-converts (`alpha-conv.scm`), then
    Hindley-Milner (`type-infer-hm.scm`) by default, or the original
    relational inference (rkanren) with `SCM2CPP_RELATIONAL=1`. HM quirks
-   that matter: a statement-position `if` does not unify its branches,
+   that matter: a comparison by `eq?`, `eqv?` or `equal?` does not make an
+   integer a real (`compared!`); a statement-position `if` does not unify its branches,
    so the return type of a loop whose value is unused stays open (the
    emitter closes those to `void`); element types still open after
    inference default to `double`; an index (of `vector-ref`,
@@ -685,7 +686,8 @@ inside `scm2cpp-match.scm`:
   list, a promise and a closure's value get boxes as soon as what comes
   out of them is written; an array, a variable that `set!` gives another
   vector, a loop's variable and a function that gives one of its arguments
-  only where a copy would give other results -- `(make-vector n row)`, a
+  only where a copy would give other results (to be compared by `eq?` with
+  a vector that may be the same one counts as well) -- `(make-vector n row)`, a
   row in two arrays, a row that a name stands for when another takes its
   place -- so that a matrix stays an array of arrays.  An array that no
   name stands for, made where it is used or given by a call, has a symbol

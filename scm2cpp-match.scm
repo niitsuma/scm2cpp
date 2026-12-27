@@ -2203,6 +2203,25 @@
     (when (ormap plainly-number? es)
       (eprintf "warning: (~a ..) has the number ~s as an operand: Scheme takes every number as true and returns the operand, C++ gives a bool and takes 0 as false~n"
 	       op (let ([e (car (filter plainly-number? es))]) (if (symbol? e) (orgn e) e)))))
+  ;; eq?, eqv? and equal? of a real that is spelled out and an integer: #f in
+  ;; Scheme.  Any other double may be an integer that inference widened, so
+  ;; the runtime compares numbers by their values, with a warning.
+  ;;[ja] 書かれた実数定数と整数は、eqv? や equal? では等しくない。それ以外の double は推論が広げた整数かも
+  ;;[ja] しれないので、実行時に値で比べ、警告を出す。
+  (define (never-equal? a b)
+    (or (and (flonum? a) (eq? (number-kind b) 'int)) (and (flonum? b) (eq? (number-kind a) 'int))))
+  (define (warn-comparison op es)
+    (define (kind e)			; of the number E, or of the numbers in the vector E
+      (or (number-kind e)
+	  (let loop ([t (and (symbol? e) (vtype e))])
+	    (match t [(or `(make-vector ,_ ,t) `(scm2cpp-box ,t)) (loop t)] [_ (kind-of-type t)]))))
+    (define (a-list? e) (match (expr->type e) [(list* (or 'list 'make-list) _) #t] [_ #f]))
+    (define ks (map kind es))
+    (when (and (memq 'int ks) (memq 'double ks))
+      (eprintf "warning: (~a ..) has a real and an integer; C++ compares their values, and says #t for 2.0 and 2, where Scheme has #f~n" op))
+    ;; a list is a value in C++: each name and each holder has its own
+    (when (and (memq op '(eq? eqv?)) (ormap a-list? es))
+      (eprintf "warning: (~a ..) asks whether two lists are one; a list in C++ is a value, a copy wherever it is put, and the answer can be #f where Scheme has #t~n" op)))
   ;; the characters of a string or character literal, as C++ writes them
   (define (c-escape s)
     (apply string-append
@@ -2227,8 +2246,8 @@
   ;; The kind of number E is in C++, read off its text and the types of
   ;; its names: int, double, or #f where they do not say.
   ;;[ja] 式 e が C++ で整数か double か。文面と名前の型から分からなければ #f。
+  (define (kind-of-type t) (cond [(memq t (list Double Float)) 'double] [(eq? t Int) 'int] [else #f]))
   (define (number-kind e)
-    (define (kind t) (cond [(memq t (list Double Float)) 'double] [(eq? t Int) 'int] [else #f]))
     (define (type-of e)
       (match e
         [(? symbol? x) (vtype x)]
@@ -2250,7 +2269,7 @@
       [`(,(or 'quotient 'remainder 'modulo 'gcd 'lcm 'inexact->exact 'vector-length 'string-length 'hash-count
               'char->integer 'bitwise-and 'bitwise-ior 'bitwise-xor 'bitwise-not 'arithmetic-shift) ,_ ...)
        'int]
-      [_ (kind (type-of e))]))
+      [_ (kind-of-type (type-of e))]))
   ;; An operand of integer arithmetic.  Scheme's quotient takes 7.0 for the
   ;; integer it is; C++ would divide 7.0 / 2 as doubles, and has no 7.0 % 2.
   ;;[ja] 整数演算の被演算子。double かもしれない値は std::int64_t に直す(7.0 / 2 は 3.5 になる)。
@@ -2737,7 +2756,9 @@
     (match expr
      ;; the promise holds the closure itself, not a std::function of it
      [`(make-promise (let ((,L ,(and thunk `(lambda () ,_ ...)))) ,L)) (format "make_promise(~a)" (cexp-arg thunk (vtype L)))]
+     [(list (or 'eq? 'eqv? 'equal?) a b) #:when (never-equal? a b) "false"]
      [`( ,(? cpp-function-name-correspond-alist? f) ,E ... )
+      (when (memq f '(eq? eqv? equal?)) (warn-comparison f E))
       (format "~a (~a)" 
 	      (cpp-function-name-in-correspond-alist f)
 	      (string-join (map cexp E) " , "))
@@ -4350,6 +4371,13 @@
                "scm2cpp::box< std::vector<double> > v_box = scm2cpp::unbox (w); std::vector<double> & v = scm2cpp::unbox (v_box); h(2.0) ; v[ 1 ] = 7.0 ;")
   (check-texts (re-pointed "(vector-ref v 1)") "std::vector<double> v = scm2cpp::copied(scm2cpp::unbox (w));")
   (for ([use '("(vector-set! v 1 7.0) (vector-ref w 1)" "(vector-ref v 1)")]) (check-equal? (said (re-pointed use)) ""))
+  ;; eqv? and equal? tell 2 from 2.0, eq? a list from its copy; '() is asked for by null?
+  (let ([with-main (lambda (test) (format "(define (f x n l) ~a) (define (main) (display (f 1.5 2 (list 1 2))) 0)" test))])
+    (for ([test '("(eqv? (vector-length (vector 1 2)) 2.0)" "(eq? l '())" "(equal? x 1.5)" "(eqv? x n)" "(eq? l l)")]
+          [code '("return false ;" "return null_P(l) ;" "return scm2cpp::is_equal (x, 1.5) ;" "return scm2cpp::is_eqv (x, n) ;" "return scm2cpp::is_eq (l, l) ;")]
+          [warning (list #f #f #f #rx"has a real and an integer" #rx"asks whether two lists are one")])
+      (check-texts (with-main test) code)
+      (if warning (check-regexp-match warning (said (with-main test))) (check-equal? (said (with-main test)) ""))))
   ;; ... and a local function that gives it another one has it by reference
   (check-texts (string-append "(define (f a b) (let ((h (make-hash)) (v a)) (define (next! k) (set! v b) (vector-set! v k 1.0) (hash-set! h k v) k)"
                               " (next! 0) (vector-set! (hash-ref h 0) 1 2.0) (vector-ref v 1)))"
