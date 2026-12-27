@@ -397,20 +397,26 @@ range_folds() {   # range_folds LABEL PROGRAM NUMBER
         failed "$1" "$n folds rewritten (expected $3), $m under --plain"
     fi
 }
-# probe/shared-rows.scm writes into rows that (make-vector n row) made
-# one vector in Scheme, and hands the array to a function that puts it
-# into a slot of an array of arrays, so the rows are copies in C++: not
-# an oracle case (the outputs differ by design), but the translator must
-# say so.  (An array that stays in its function, goes to functions that
-# read, write, capture, hand it on or hand it back, or comes back from
-# the function that made it, gets shared rows: probe/patterns-shared.scm.)
-shared_rows_warning() {
-    cp probe/shared-rows.scm "$work/shared-rows.scm"
-    if translate "$work/shared-rows.scm" "$work/shared-rows.log" \
-       && grep -q 'warning: the rows of g come from (make-vector n' "$work/shared-rows.log"; then
-        passed "shared-rows-warning"
+# A function that is a value takes plain vectors, no boxes: what it puts
+# into a table is a copy, and the translator must say so when one of the two
+# is written; a write through what such a function gives back would be lost,
+# and stops the translation.  (Everything else that holds vectors is in
+# probe/patterns-held-*.scm, and agrees with Racket.)
+copied_vector_warning() {
+    printf '%s\n' '(define (keep! h v) (hash-set! h 1 v))' \
+                   '(define (call f h v) (f h v))' \
+                   '(define (main) (let ((h (make-hash)) (v (make-vector 2 0.0))) (hash-set! h 1 (make-vector 2 1.0))' \
+                   '  (call keep! h v) (vector-set! v 0 5.0) (display (vector-ref (hash-ref h 1) 0)) (newline) 0))' >"$work/copied-vector.scm"
+    printf '%s\n' '(define (pick v w c) (if c v w))' \
+                   '(define (use f v w) (vector-set! (f v w #t) 0 9.0) (vector-ref v 0))' \
+                   '(define (main) (display (use pick (make-vector 2 1.0) (make-vector 2 2.0))) (newline) 0)' >"$work/lost-write.scm"
+    if translate "$work/copied-vector.scm" "$work/copied-vector.log" \
+       && grep -qF 'warning: (hash-set! h 1 v) has a copy of v, one vector in Scheme' "$work/copied-vector.log" \
+       && ! translate "$work/lost-write.scm" "$work/lost-write.log" \
+       && grep -qF '(f v w #t) returns v, a vector that was there before the call' "$work/lost-write.log"; then
+        passed "copied-vector-warning"
     else
-        failed shared-rows-warning "no warning for rows shared by make-vector"
+        failed copied-vector-warning "nothing said about a vector that C++ copies"
     fi
 }
 # The device back ends, built for the host: -P gpu (OpenMP target, run
@@ -502,7 +508,7 @@ if [ "$PART" != 2 ]; then
     # element type there too -- a double table's rows came out as
     # std::vector<std::int64_t>, which does not convert.
     programs "-omp" "-P omp" "" probe/range-fold.scm
-    job shared-rows-warning shared_rows_warning
+    job copied-vector-warning copied_vector_warning
     THRUST_INC=${THRUST_INC:-}
     if [ -z "$THRUST_INC" ]; then
         for d in "${CUDA_HOME:-/nonexistent}/include" /opt/cuda/include /usr/local/cuda/include /usr/include; do
@@ -631,6 +637,7 @@ sweep() {   # sweep NAME [FUNCTION]
     kernel "derive-$1" "plain derive blas cublas" "${2:-$1}: .*differencing.*guard"
 }
 kernel cuda-loops "plain cuda"        # loops that become device kernels, no products
+kernel patterns-device "cuda"         # which vector a name means, where the device has the newest values
 sweep lasso                           # coordinate descent, X p rows of n
 sweep lasso-wide lasso                # p > n: the guard's else branch
 sweep lasso-inc                       # r = X beta - y, r += ..: the memo moved the other way

@@ -9,13 +9,13 @@
 ;;;;   integ-boxsum-nest       the C++ of such a nest, or #f
 ;;;;   with-integ-share-plan   nests of one sequence read one table
 ;;;;
-;;;; The emitter's part, how a variable and an expression are written, is
-;;;; handed in.  (The range folds of rewrite-rangefold.scm are another
+;;;; The emitter's part, how a variable and an expression are written and
+;;;; what a variable is called in the source, is handed in.  (The range folds of rewrite-rangefold.scm are another
 ;;;; rewrite, from Scheme to Scheme.)
 ;;[ja] 原点からの箱の畳み込みを書く入れ子ループを、表の構築と 1 回の参照に直す(-I)。
-;;[ja] 認識は文面だけで行い、変数と式の C++ への書き方は出力器から受け取る。
+;;[ja] 認識は文面だけで行い、変数と式の C++ への書き方と、変数の元の綴りは出力器から受け取る。
 
-(require (only-in "write-analysis.scm" stmt-writes? alias-name))
+(require (only-in "write-analysis.scm" stmt-writes?))
 
 (provide integ-boxsum-nest with-integ-share-plan)
 
@@ -47,14 +47,14 @@
 ;; The hint names arrays as they appear in the source, but by the time
 ;; the nest is matched alpha conversion may have renamed the symbol (a
 ;; local x alongside some function's parameter x, say), so compare on the
-;; original name that alias-name recovers.
+;; name in the source, which WRITTEN gives.
 ;;[ja] 配列 v の階数 rank の入れ子に積分画像化を適用してよいかを返す。
 ;;[ja] auto なら常に真。名前指定なら α 変換前の元の名前でも照合し、
 ;;[ja] 階数が指定されていればそれも一致することを要求する。
-(define (integ-hinted? v rank)
+(define (integ-hinted? v rank written)
   (let ([h (integ-hints)])
     (cond [(eq? h 'auto) #t]
-	    [(list? h) (let ([e (or (assq v h) (assq (alias-name v) h))])
+	    [(list? h) (let ([e (or (assq v h) (assq (written v) h))])
 			 (and e (or (not (cdr e)) (= (cdr e) rank))))]
 	    [else #f])))
 ;; The element type for the template argument, taken from the literal that
@@ -226,7 +226,7 @@
 ;;[ja] 書き込みがなければ、1 つの表を共有する計画を立てて返す。
 ;;[ja] 返り値は (配列 . 演算子) から (vector 表名 階数 構築済み?) への
 ;;[ja] 連想リスト。大きさが異なる要求が混じる配列は共有しない。
-(define (integ-plan-sequence Es cname)
+(define (integ-plan-sequence Es cname written)
   (let* ([nests (filter values
 			  (for/list ([e Es] [i (in-naturals)])
 			    (let-values ([(V S Is Ns Z OP) (integ-match-nest e)])
@@ -239,7 +239,7 @@
 		      [idxs (filter-map (lambda (n) (and (equal? (cadr n) key) (car n)))
 					nests)])
 		 (and (>= (length idxs) 2)
-		      (integ-hinted? v rank)
+		      (integ-hinted? v rank written)
 		      (let ([lo (apply min idxs)] [hi (apply max idxs)])
 			(for/and ([e Es] [i (in-naturals)])
 			  (or (< i lo) (> i hi) (memq i idxs)
@@ -317,17 +317,18 @@
 	(vector-set! (cdr share) 2 #t)
 	(string-append build queries)]
      [else (string-append "{ " build queries " }")])))
-(define (with-integ-share-plan Es cname thunk)
-  (parameterize ([integ-share-plan (append (integ-plan-sequence Es cname) (integ-share-plan))])
+(define (with-integ-share-plan Es cname written thunk)
+  (parameterize ([integ-share-plan (append (integ-plan-sequence Es cname written) (integ-share-plan))])
     (thunk)))
 ;; The C++ of EXPR as a table built and read, where it is a box-fold nest
 ;; the hints allow; #f otherwise.  CNAME writes a variable, CEXP an
-;; expression, as the emitter does.
+;; expression, as the emitter does; WRITTEN gives a variable's name in the
+;; source.
 ;;[ja] 文 expr が箱畳み込み入れ子でヒントも許していれば、積分画像版の C++ 文字列を返す。
-;;[ja] そうでなければ #f。cname・cexp は出力器の、変数と式を C++ にする関数。
-(define (integ-boxsum-nest expr cname cexp)
+;;[ja] そうでなければ #f。cname・cexp は出力器の、変数と式を C++ にする関数、written は変数の元の綴りを返す関数。
+(define (integ-boxsum-nest expr cname cexp written)
   (let-values ([(V S Is Ns Z OP) (integ-match-nest expr)])
-    (and V (integ-hinted? V (length Is))
+    (and V (integ-hinted? V (length Is) written)
 	 (integ-emit V S Is Ns Z OP cname cexp))))
 
 (module+ test
@@ -348,17 +349,20 @@
   (check-false (car (matched (nest '- 0))))
   ;; in place, the nest reads what it has overwritten
   (check-false (car (matched (nest '+ 0 'v 'v))))
-  (define (emit e) (integ-boxsum-nest e symbol->string (lambda (x) (format "~a" x))))
+  (define (emit e [written values]) (integ-boxsum-nest e symbol->string (lambda (x) (format "~a" x)) written))
   (parameterize ([current-environment-variables (make-environment-variables)])
     (check-false (emit (nest '+ 0)))		; no hint, no table
     (putenv "SCM2CPP_INTEG" "v:3")
     (check-false (emit (nest '+ 0)))		; a hint of another rank
     (putenv "SCM2CPP_INTEG" "v")
     (check-regexp-match #rx"integral_image<int,2> scm2cpp_ii;" (emit (nest '+ 0)))
+    ;; ... the array going by its name in the source
+    (check-false (emit (nest '+ 0 'v12)))
+    (check-regexp-match #rx"scm2cpp_ii" (emit (nest '+ 0 'v12) (lambda (x) (if (eq? x 'v12) 'v x))))
     (check-regexp-match #rx"monoid_table<double,2,scm2cpp::mt_mul<double>>" (emit (nest '* 1.0)))
     ;; two nests over one array share a table: built once, unless v is written between
     (define (builds Es)
-      (with-integ-share-plan Es symbol->string
+      (with-integ-share-plan Es symbol->string values
         (lambda () (map (lambda (e) (and (regexp-match? #rx"build" (or (emit e) "")) #t)) Es))))
     (check-equal? (builds (list (nest '+ 0 'v 's) (nest '+ 0 'v 'u))) '(#t #f))
     (check-equal? (builds (list (nest '+ 0 'v 's) '(vector-set! v 0 1) (nest '+ 0 'v 'u))) '(#t #f #t))

@@ -57,7 +57,7 @@
 	  (let ([c (car l)][d (cdr l)])
 	    (if (pair? c)
 		(let ([cc (car c)][dc (cdr c)])
-		  (if (eq? cc k)
+		  (if (equal? cc k)	; as assoc, by which the callers look: a key may be a list
 		      (cons (cons cc (fn dc v)) d);;;apply fn later
 		      (cons c
 			    (alist-fn-update k v d fn))))

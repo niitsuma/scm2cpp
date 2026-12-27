@@ -4,8 +4,9 @@
 ;;;; The dependence test behind the parallel back ends: under -P omp, gpu
 ;;;; and acc a do loop it accepts gets a directive (parallel-pragma in
 ;;;; scm2cpp-match.scm), under --cuda it becomes a kernel.  The test
-;;;; needs no types: it reads the text of the loop, and the tables of
-;;;; write-analysis.scm for what the rest of the program does.
+;;;; reads the text of the loop, and for what the rest of the program does
+;;;; the tables of write-analysis.scm and vector-flow.scm.  It asks for a
+;;;; type only where a row could pass for a number.
 ;;;;
 ;;;; Which loop is annotated is decided here rather than by taking the
 ;;;; outermost one, which is a guess and not an analysis: on a coordinate
@@ -21,13 +22,13 @@
 ;;;; Whether an accepted loop is worth the threads is the back ends'
 ;;;; decision; loop-trip-count and inner-work give them its size.
 ;;[ja] ループの各反復を任意の順で実行できるか。並列化の各方式が使う依存判定。
-;;[ja] 型は要らない。ループの文面と、プログラムの残りについての write-analysis.scm の
-;;[ja] 表だけを見る。分からないものはすべて依存と数えるので、並列にできるループを
-;;[ja] 見逃すことはあっても、危ないループを通すことはない。
+;;[ja] ループの文面と、プログラムの残りについての write-analysis.scm・vector-flow.scm の
+;;[ja] 表を見る。型を尋ねるのは、行を数と取り違えうる所だけ。分からないものはすべて依存と
+;;[ja] 数えるので、並列にできるループを見逃すことはあっても、危ないループを通すことはない。
 
 (require (only-in "rewrite-cxx.scm" vref-root vref-depth sexp-has? flatten-symbols))
 (require (only-in "custom-binding.scm" binding-op?))
-(require "write-analysis.scm")
+(require "write-analysis.scm" "vector-flow.scm")
 
 (provide loop-independent? scalars-written loop-trip-count inner-work)
 
@@ -227,7 +228,7 @@
 ;;[ja] 出力の順序は答えの一部なので、含むループは並列化しない。
 (define (does-io? e)
   (cond
-    [(and (pair? e) (memq (car e) '(display write newline write-string print))) #t]
+    [(and (pair? e) (memq (car e) output-heads)) #t]
     [(pair? e) (or (does-io? (car e)) (does-io? (cdr e)))]
     [else #f]))
 
@@ -246,30 +247,32 @@
                    (calls-mutating-function? (cdr e)))]
     [else #f]))
 
-;; The names of the function FN that may be the vector X, X included, as
-;; written.  FN is #f outside every function, in the value of a definition.
+;; The names of the function FN that may be the vector X, X included.  FN is
+;; #f outside every function, in the value of a definition.
 ;;[ja] 関数 fn の中で、ベクタ x と同じものかもしれない名前(x 自身を含む)。
 (define (vector-class fn x)
-  (let ([pairs (hash-ref same-vector (or fn 'main) '())])
-    (let grow ([seen (row-roots x fn)])
-      (let ([more (filter-map (lambda (p)
-                                (cond [(and (memq (car p) seen) (not (memq (cdr p) seen))) (cdr p)]
-                                      [(and (memq (cdr p) seen) (not (memq (car p) seen))) (car p)]
-                                      [else #f]))
-                              pairs)])
-        (if (null? more) seen (grow (remove-duplicates (append more seen))))))))
+  (remove-duplicates (append-map (lambda (r) (one-vector (or fn 'main) r)) (row-roots x fn))))
 
-;; Does E reach the vectors WRITTEN (names as written) other than by an
+;; Does E reach the vectors WRITTEN (their names) other than by an
 ;; element read or write in its own text -- by handing one whole to a
-;; call, through a function that reads it as a global -- or call what
-;; may write memory this test does not see?  A head that is neither a
-;; primitive nor a function of the program is a closure: it may do
-;; anything.
+;; call, through a function that reads it as a global, as it may a scalar
+;; the loop has ASSIGNED -- or call what may write memory this test does
+;; not see, or print?  A head that is neither a primitive nor a function
+;; of the program is a closure: it may do anything.
 ;;[ja] 式 e が、書き込み先のベクタに要素の読み書き以外の形で触れるか
-;;[ja] (まるごと関数に渡す、大域変数として読む関数を呼ぶ)、または大域変数を
-;;[ja] 書く関数や中身の分からないクロージャを呼ぶかを返す。
-(define (hidden-access? e written)
-  (define (hit? x) (and (symbol? x) (memq (alias-name x) written) #t))
+;;[ja] (まるごと関数に渡す、大域変数として読む関数を呼ぶ。ループが代入するスカラーも同じ)、または大域変数を
+;;[ja] 書く関数、出力する関数、中身の分からないクロージャを呼ぶかを返す。
+(define (hidden-access? e written assigned fn)
+  ;; what is a number for the types is no vector, whatever it is handed with
+  (define (hit? x) (and (symbol? x) (memq x written) (not (eq? (kind-by-type x) 'number))))
+  ;; is the vector X made in E, for this iteration
+  (define inside (varying-names e))
+  (define (own? x) (andmap (lambda (y) (memq y inside)) (vector-class fn x)))
+  ;; ... may a call of the program's function H do so
+  (define (function-hits? h)
+    (or (hash-ref fn-acts-unseen h #f)
+        (pair? (hash-ref fn-globals-written h '()))
+        (ormap (lambda (g) (or (memq g written) (memq g assigned))) (hash-ref fn-globals-read h '()))))
   (let walk ([e e] [local '()])
     (define (all es [l local]) (ormap (lambda (x) (walk x l)) es))
     (define (values-of bs) (append-map (lambda (b) (if (pair? b) (cdr b) '())) bs))
@@ -291,14 +294,15 @@
          (or (all (values-of bs) l) (all pred l) (all body l)))]
       [`(cond ,clauses ...) (ormap all clauses)]
       [`(set! ,_ ,v) (walk v local)]
-      [`(,(or 'vector-fill! 'vector-copy) ,(? symbol? x) ,rest ...)
-       (or (not (memq x local)) (all rest))]
+      [`(vector-copy ,(? symbol? x) ,rest ...) (or (hit? x) (all rest))]
+      [`(vector-fill! ,(? symbol? x) ,rest ...) (or (not (own? x)) (all rest))]
+      ;; they call a function with what is in the arguments
+      [`(,(? (lambda (h) (memq h calling-heads))) ,fn ,args ...)
+       (or (all args)
+           (match (hash-ref mutation-summary fn #f) ['() (function-hits? fn)] [_ #t]))]
       [`(,(? symbol? h) ,args ...)
        (or (all args)
-           (cond [(hash-has-key? mutation-summary (alias-name h))
-                  (or (pair? (hash-ref fn-globals-written (alias-name h) '()))
-                      (ormap (lambda (g) (memq g written))
-                             (hash-ref fn-globals-read (alias-name h) '())))]
+           (cond [(hash-has-key? mutation-summary h) (function-hits? h)]
                  [(member (cons 'loop h) local) #f]
                  [(memq h loop-safe-heads) #f]
                  [(memq h non-mutating-heads) #f]
@@ -323,10 +327,10 @@
     [_ #f]))
 
 ;; Can the loop (do BINDINGS PRED . BODY) of one variable, in the
-;; function FN (its name as written), run its iterations in any order?
+;; function FN, run its iterations in any order?
 ;; Returns #f, or the reductions the loop needs, (X . OP) with OP + or *,
 ;; possibly none.
-;;[ja] 関数 fn(書かれたとおりの名前)の中の、変数が 1 つのループの各反復を任意の順で
+;;[ja] 関数 fn の中の、変数が 1 つのループの各反復を任意の順で
 ;;[ja] 実行できるか。入出力や不明な書き込みがなく、ループが自分の終わりを動かさず、書く
 ;;[ja] 要素が反復ごとに単射で、書いた配列を別の添字で読まず、反復をまたぐスカラーが縮約に
 ;;[ja] 限られるとき、必要な縮約 (X . 演算子) のリスト(空もある)を返す。だめなら #f。
@@ -348,16 +352,18 @@
   (define reductions
     (map (lambda (x) (cons x (and (not (used-outside-updates? x e)) (reduction-op writes x))))
          (scalars-in writes)))
-  (define (root-name v) (alias-name (vref-root v)))
+  (define (root-name v) (vref-root v))
   (define (class-of w) (vector-class fn (cadr w)))
   (define (every-write ok?) (andmap ok? vec-writes))
   (define written (remove-duplicates (append-map class-of vec-writes)))
 
   ;; The iterations are counted before the first one runs, so the loop
-  ;; must not move its own end: the test reads nothing the body writes.
+  ;; must not move its own end, or its variable: the test reads nothing the
+  ;; body writes.
   (define (end-stays?)
     (and (steady? (remq* (list var) (flatten-symbols test)))
-         (not (hidden-access? test written))
+         (not (memq var (scalars-in writes)))
+         (not (hidden-access? test written (scalars-in writes) fn))
          (andmap (lambda (r) (not (memq (root-name (car r)) written))) (loop-reads test))))
 
   ;; Where (+ (* VAR STRIDE) T) lies: `one' for one value of T for the
@@ -418,7 +424,7 @@
   ;; one, is a write this test cannot place.
   (define (rows-by-name-untouched?)
     (let ([aliases (filter (lambda (x) (pair? (row-arrays x fn)))
-                           (remove-duplicates (map alias-name (flatten-symbols e))))])
+                           (remove-duplicates (flatten-symbols e)))])
       (or (null? aliases)
           (let ([roots (append-map (lambda (x) (row-roots x fn)) aliases)])
             (every-write (lambda (w)
@@ -434,15 +440,19 @@
            ;; two rows of one array may be one row
            (not (and (or (pair? v) (pair? u)) (eq? (vref-root v) (vref-root u))))
            (not (memq (root-name v) (remq (root-name u) (class-of w))))))
-    ;; the last index tells the iterations apart, whichever row it is in
+    ;; the last index tells the iterations apart, whichever row it is in; for
+    ;; two names of one array only if both elements are numbers: what is read
+    ;; may be a row, with what is written in it
     (define (same-element? w)
       (define u (cadr w))
-      (and (eq? (vref-root v) (vref-root u)) (= (vref-depth v) (vref-depth u)) (equal? (caddr w) idx)))
+      (define (number? v) (eq? (kind-by-type `(vector-ref ,v ,idx)) 'number))
+      (and (equal? (caddr w) idx)
+           (if (eq? (vref-root v) (vref-root u)) (= (vref-depth v) (vref-depth u)) (and (number? v) (number? u)))))
     (every-write (lambda (w) (or (other-vector? w) (same-element? w)))))
 
   (and (not (does-io? (cons test e)))
        (not (calls-mutating-function? (cons test e)))
-       (not (hidden-access? e written))
+       (not (hidden-access? e written (scalars-in writes) fn))
        (end-stays?)
        (every-write one-offset?)
        (every-write apart-from-others?)
@@ -498,9 +508,11 @@
 
 (module+ test
   (require rackunit)
+  (types-by! (lambda (e) (match e [`(vector-ref ,(or 'grid 'rows) ,_) 'vector] [(or 'n 'factor `(vector-ref ,_ ,_)) 'number] [_ #f])))
   ;; the first do loop of F in PROG, asked about
   (define (verdict prog f)
     (compute-param-liveness! prog)
+    (follow-vectors! prog)
     (define (first-do e)
       (match e
         [`(do ,_ ...) e]
@@ -572,7 +584,6 @@
     (check-equal? (beside-row body) '()))
   (for ([body (list (down 'm) (by-twos 'g) (named '(* 2 j)) (named '(look j)) (named '(- n i)))])
     (check-false (beside-row body)))
-  ;; the parameter of a local function, of a loop that is no tail call
   ;; two vectors that take turns are two, but either may be the one the
   ;; loop also has under its first name; a name of another function's is
   ;; another variable
@@ -584,6 +595,40 @@
   (check-equal? (turning '(vector-set! nxt i (+ (vector-ref cur i) (vector-ref cur (+ i 1))))) '())
   (check-false (turning '(vector-set! nxt i (+ (vector-ref cur i) (vector-ref a (+ i 1))))))
   (check-false (turning '(vector-set! nxt i (vector-ref nxt (+ i 1)))))
+  ;; ... and if a round gives two of them one vector, they are one
+  (define (rounds firsts . nexts)
+    (verdict `(begin (define (f a b c n)
+                       (let loop ((k 0) ,@(for/list ([v firsts] [x '(x y z)]) (list x v)))
+                         (if (< k 9) (begin (do ((i 0 (+ i 1))) ((= i n)) (vector-set! y i (vector-ref x (+ i 1)))) (loop (+ k 1) ,@nexts)) 0)))
+                     (define (main) (f (make-vector 9 1.0) (make-vector 9 2.0) (make-vector 9 3.0) 8)))
+             'f))
+  (check-equal? (rounds '(a b) 'y 'x) '())
+  (check-equal? (rounds '(a b c) 'y 'z 'x) '())
+  (check-false (rounds '(a b) 'y 'y))
+  (check-false (rounds '(a b) 'x 'a))
+  (check-false (rounds '(a a) 'y 'x))
+  (check-false (rounds '(a b) '(if (> k 1) x y) 'y))
+  ;; what a function does to variables of the top level counts in every
+  ;; other, what it does with its parameter counts for the caller's vector;
+  ;; variables that change places stay as many vectors
+  (define (after way #:b [b '()] . more)
+    (define box '(scm2cpp-box (make-vector 9 1.0)))
+    (verdict `(begin (define a ,box) ,@(if (null? b) `((define b ,box)) '()) (define c ,box) (define h (make-hash)) ,@more
+                     (define (f x y n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! y i (vector-ref x (+ i 1)))))
+                     (define (way! k) ,(if (null? b) way 0))
+                     (define (main) (let ,b (way! 1) ,(if (null? b) 0 way) (f (scm2cpp-unbox a) (scm2cpp-unbox b) 8))))
+             'f))
+  (define keep! '(define (keep! v) (set! a v)))
+  (define here `((b (scm2cpp-box (make-vector 9 2.0)))))
+  (for ([way '((set! a b) (set! a (if (> k 0) c b)) (begin (set! a c) (set! b c)) (begin (hash-set! h 0 b) (set! a (hash-ref h 0)))
+               (let ((t a)) (set! b t)) (let ((t a)) (set! a b) (set! b t) (set! b a)))])
+    (check-false (after way)))
+  (for ([way '((set! a (scm2cpp-box (vector-copy (scm2cpp-unbox b)))) (let ((t a)) (set! a b) (set! b t)) (let ((t a)) (set! a b) (set! b c) (set! c t) 0))])
+    (check-equal? (after way) '()))
+  (check-false (after '(keep! b) keep!))
+  (check-false (after '(keep! b) #:b here keep!))
+  (check-false (after '(call (lambda (z) (set! a z)) b) #:b here '(define (call g v) (g v))))
+  (check-equal? (after '(keep! b) #:b here '(define (keep! v) (vector-set! (scm2cpp-unbox v) 0 1.0))) '())
   ;; a statement of the top level, and one vector in two parameters there
   (define (at-the-top second)
     (define prog
@@ -594,6 +639,7 @@
     (list (verdict prog 'rev!) (loop-independent? #f '((i 0 (+ i 1))) '((= i 8)) `((vector-set! v i (vector-ref ,second (- 8 i)))))))
   (check-equal? (at-the-top 'g) '(#f #f))
   (check-equal? (at-the-top 'h) '(() ()))
+  ;; the parameter of a local function, of a loop that is no tail call
   (check-false (beside-row '(let ((put (lambda (r) (vector-set! a (+ (* i m) r) 0.0))))
                               (do ((j 0 (+ j 1))) ((= j g)) (put j)))))
   (check-false (beside-row '(let next ((r 0))
@@ -611,6 +657,7 @@
   (check-false (over-i-to '(get y 0) `(vector-set! y i ,x_i)))
   (check-false (over-i-to 'm '(set! m (+ m -1))))
   (check-equal? (over-i-to '(vector-length y) `(vector-set! y i ,x_i)) '())
+  (check-false (over-i '(set! i (+ i 1)) '(set! s (+ s 1.0))))
   ;; reductions, and a scan, which reads the running value
   (check-equal? (over-i `(set! s (+ s ,x_i)) `(set! p (* p ,x_i))) '((s . +) (p . *)))
   (check-false (over-i `(set! s (+ s ,x_i)) '(vector-set! y i s)))
@@ -629,21 +676,83 @@
   (check-false (over-i '(vector-set! y i (g i))))
   (check-equal? (over-i '(vector-set! y i (look i))) '())
   (check-false (over-i '(vector-set! tab i (look i))))
+  ;; a vector filled, or copied, under a name of the loop's own: one made
+  ;; there, or one that is everybody's
+  (define (own-name v use) (over-i `(let ((z ,v)) (let ((w ,use)) (vector-set! y i (vector-ref w 0))))))
+  (define fill '(let ((u z)) (vector-fill! u 1.0) z))
+  (check-equal? (own-name '(make-vector 3 0.0) fill) '())
+  (for ([v '(x y (vector-ref a 0) (if (> i 3) x (make-vector 3 0.0)))]) (check-false (own-name v fill)))
+  (check-equal? (own-name 'x '(vector-copy z)) '())
+  (check-false (own-name 'y '(vector-copy z)))
+  ;; what the function called does beyond its text: it prints, or calls a
+  ;; function value that may be anything; those that it names are looked into
+  (define (calling def e . body)
+    (verdict `(begin (define c 0.0) (define p (make-promise (lambda () (set! c 1.0) c)))
+                     (define (sq x) (* x x)) (define (add! x) (set! c (+ c x)) c) (define (read-c) c) ,def
+                     (define (f y l h n) (do ((i 0 (+ i 1))) ((= i n)) ,@body (vector-set! y i ,e))))
+             'f))
+  (for ([body '((begin (newline) 1.0) (x) ((car x)) (let ((k x)) (k)) (car (map x (list 1.0))) (force p) (add! 1.0) (begin (for-each add! (list 1.0)) 1.0))])
+    (check-false (calling `(define (g x) ,body) '(g l)))
+    (check-false (calling `(define (g x) (+ 1.0 (g1 x))) '(g l) `(define (g1 x) ,body))))
+  (for ([body '((sq 1.0) (let ((k (lambda (z) (sq z)))) (k 1.0)) (let ((k (let ((l (lambda (z) z))) l))) (k 1.0)) (car (map sq (list 1.0))))])
+    (check-equal? (calling `(define (g x) ,body) '(g l)) '()))
+  (define plain '(define (g x) 1.0))
+  (check-equal? (calling plain '(car (map sq l))) '())
+  (check-false (calling plain '(car (map add! l))))
+  (check-false (calling plain '(car (map h l))))
+  ;; a sum that the loop keeps in a variable of the top level, and one that a
+  ;; function called reads there
+  (check-equal? (calling plain '(g l) '(set! c (+ c 1.0))) '((c . +)))
+  (check-false (calling '(define (g x) (read-c)) '(g l) '(set! c (+ c 1.0))))
   ;; two names of one vector: by a let, and by a call that passes one
   ;; vector twice -- to this function, not to another with the same names
   (define shift '(do ((i 0 (+ i 1))) ((= i n)) (vector-set! y i (vector-ref x (+ i 1)))))
   (check-false (verdict `(begin (define (f x n) (let ((y x)) ,shift))) 'f))
+  (check-equal? (verdict '(begin (define (f x n) (let ((y x)) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! y i (* 2.0 (vector-ref x i))))))) 'f) '())
   (define two `(begin (define (f x y n) ,shift) (define (h x y n) ,shift)
                       (define (main) (let ((u (make-vector 9 0.0)) (w (make-vector 9 0.0)))
                                        (f u u 8) (h u w 8)))))
   (check-false (verdict two 'f))
   (check-equal? (verdict two 'h) '())
+  ;; ... the same element of the one vector is read and written in one round,
+  ;; if it is an element: a row of the one array has the elements of all
+  (define (one-array-twice e [out '(vector-ref grid k)])
+    (verdict `(begin (define (get v k) (vector-ref v k))
+                     (define (f grid rows n k) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! ,out i ,e)))
+                     (define (main) (let ((u (make-vector 9 (make-vector 9 0.0)))) (f u u 8 1))))
+             'f))
+  (check-equal? (one-array-twice '(vector-ref (vector-ref rows k) i)) '())
+  (check-false (one-array-twice '(vector-ref (vector-ref rows k) (+ i 1))))
+  (check-false (one-array-twice '(vector-ref (vector-ref rows i) k)))
+  (check-false (one-array-twice '(get (vector-ref rows i) k)))
+  (check-false (one-array-twice '(get (vector-ref grid i) k)))
+  (check-false (one-array-twice '(vector-ref rows i) 'grid))
+  ;; ... a number is no vector: C could be the A that the closure keeps
+  (define (scaled c)
+    (verdict `(begin (define (scale! v n ,c) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* ,c (vector-ref v i)))))
+                     (define (keep n) (let ((a (make-vector n 1.0))) (lambda (c) (scale! a n c) (vector-ref a 0))))
+                     (define (main) (let ((g (keep 9))) (g 2.0))))
+             'scale!))
+  (check-equal? (scaled 'factor) '())
+  (check-false (scaled 'unknown))
   ;; ... also where that one is in a box, twice by one name or by two
   (check-false (verdict `(begin (define (f x y n) ,shift)
                                 (define (main) (let ((u (scm2cpp-box (make-vector 9 0.0)))) (f (scm2cpp-unbox u) (scm2cpp-unbox u) 8))))
                         'f))
   (check-false (verdict `(begin (define (f b n) (let ((x (scm2cpp-unbox b)) (y (scm2cpp-unbox b))) ,shift))) 'f))
   (check-equal? (verdict `(begin (define (f b c n) (let ((x (scm2cpp-unbox b)) (y (scm2cpp-unbox c))) ,shift))) 'f) '())
+  ;; ... two that tables, lists or promises give may be one, whichever they
+  ;; are; one of them and a vector made in the function are two
+  (define (given x y)
+    (verdict `(begin (define (f h l n) (let ((x-box ,x) (y-box ,y)) (let ((x (scm2cpp-unbox x-box)) (y (scm2cpp-unbox y-box))) ,shift)))) 'f))
+  (check-false (given '(hash-ref h 0) '(hash-ref h 1)))
+  (check-false (given '(hash-ref h 0) '(car l)))
+  (check-equal? (given '(hash-ref h 0) '(scm2cpp-box (make-vector n 0.0))) '())
+  (check-false (verdict `(begin (define (g h l n) (let ((a-box (hash-ref h 0)) (b-box (car l))) (let ((a (scm2cpp-unbox a-box)) (b (scm2cpp-unbox b-box))) (f a b n))))
+                                (define (f x y n) ,shift))
+                        'f))
+  ;; ... and a loop that takes them out itself is not looked into
+  (check-false (over-i '(vector-set! (scm2cpp-unbox (hash-ref g i)) 0 1.0)))
   ;; a row bound by a let is a row of its array
   (check-false (verdict '(begin (define (f m n)
                                   (do ((i 0 (+ i 1))) ((= i n))

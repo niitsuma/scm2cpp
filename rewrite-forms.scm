@@ -357,8 +357,8 @@
 ;; the same array at the same place -- (set! row (vector-ref P e)) with the
 ;; P the row was read through -- and nothing in the body can tell a row
 ;; from its place (P's names are not assigned or rebound, the array is not
-;; re-pointed, handed whole to a call, nor has that row replaced), the row
-;; is its index: (let ((row (vector-ref P e0))) ..) becomes
+;; re-pointed, handed whole to a call, nor has one of those rows replaced),
+;; the row is its index: (let ((row (vector-ref P e0))) ..) becomes
 ;; (let ((row-index e0)) ..), (set! row (vector-ref P e)) becomes
 ;; (set! row-index e), and every other use of row is (vector-ref P
 ;; row-index), so writes through it reach the array as in Scheme.
@@ -366,13 +366,19 @@
 ;;[ja] C++ の参照にはできない(参照は付け替えられず、捕まえるとコピーになる)。
 ;;[ja] 付け替えがすべて同じ配列の同じ位置の行 (set! row (vector-ref P e)) で、
 ;;[ja] 本体の中で行と位置を区別できない(P の名前を代入・再束縛しない、配列を
-;;[ja] 付け替えない・まるごと渡さない・その行を差し替えない)なら、行を添字で表す。
+;;[ja] 付け替えない・まるごと渡さない・名前が指すどの行も差し替えない)なら、行を添字で表す。
 (define (index-row? x init scope)
   (match init
     [`(vector-ref ,P ,_)
      (define root (vref-root init))
-     (define depth (vref-depth init))
      (define pnames (flatten-symbols P))
+     (define rows			; those that x is, one after the other
+       (let of ([e scope])
+         (match e
+           [`(quote ,_) '()]
+           [`(set! ,(== x) ,(and v `(vector-ref ,_ ,_))) (list v)]
+           [(? pair?) (append (of (car e)) (of (cdr e)))]
+           [_ '()])))
      (and (symbol? root) (not (eq? root x))
           (sexp-has? scope (list x))
           ;; a row, not a scalar read out of the array: used as a vector
@@ -396,8 +402,7 @@
                  [`(vector-ref ,P2 ,ek) (and (equal? P2 P) (walk ek))]
                  [_ #f])]
               [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
-               (and (not (and (eq? (vref-root tgt) root)
-                              (<= (+ 1 (vref-depth tgt)) depth)))
+               (and (not (and (eq? (vref-root tgt) root) (ormap (lambda (row) (puts-another? e row)) (cons init rows))))
                     (walk tgt) (andmap walk rest))]
               [`(,(? symbol? f) ,args ...)
                #:when (not (memq f non-mutating-heads))
@@ -814,6 +819,19 @@
                 '(let () (define (even n) (if (= n 0) 1 (odd (- n 1)))) (define (odd n) (if (= n 0) 0 (even (- n 1)))) (+ (even k) 1)))
   ;; rows that start empty have no constant length
   (check-equal? (operator-values '(define (f n) (make-vector n (make-vector 0 1.5)))) '(define (f n) (make-vector n (make-vector (+ 0 0) 1.5))))
+  ;; a row's name that is given other rows of its place is an index, unless one
+  ;; of those rows is replaced; another one does not matter
+  (define (index-of-row? j . body)
+    (define p `(define (f m i v) (let ((r (vector-ref m 0))) (set! r (vector-ref m ,j)) ,@body (vector-set! r 0 1.0))))
+    (define q (index-repointed-rows p))
+    (unless (equal? q p)
+      (check-match q `(define (f m i v) (let ((,k 0)) (set! ,k ,(== j)) ,(== (car (append body '(#f)))) ... (vector-set! (vector-ref m ,k) 0 1.0)))))
+    (not (equal? q p)))
+  (check-true (index-of-row? 'i))
+  (check-true (index-of-row? 2 '(vector-set! m 1 v)))
+  (check-false (index-of-row? 2 '(vector-set! m 2 v)))
+  (check-false (index-of-row? 2 '(vector-set! m 0 v)))
+  (check-false (index-of-row? 'i '(vector-set! m 1 v)))
   ;; one shape: nothing is copied
   (let ([p '(begin (define (sum v n) (vector-ref v 0))
                    (define (main) (+ (sum (vector 1 2 3) 3) (sum (vector 4 5) 2))))])

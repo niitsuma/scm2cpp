@@ -126,7 +126,7 @@ f64vector	;inexact real
     char-alphabetic? char-numeric? char-whitespace? char->integer integer->char
     number->string string->number string->symbol symbol->string
     ;; the boxes of assignment conversion
-    scm2cpp-box scm2cpp-unbox scm2cpp-set-box!))
+    scm2cpp-box scm2cpp-unbox scm2cpp-keep scm2cpp-set-box!))
 (define (translated-primitive? op) (and (symbol? op) (memq op translated-primitives) #t))
 
 ;; Names that are never free variables of a lambda.  A builtin missing
@@ -502,13 +502,13 @@ f64vector	;inexact real
      [`(lambda ,params ,E ... ) 
       (lambda-type-return 'lambda params E)]
      [`(let ,(? symbol? v) ,bindings ,E ... )  ;;named let
-      ;;(display (list 'named-let-alpha v bindings E))(newline)
-      (let* ((fresh-params  (var-gen-single-env v))
+      ;; the first values are outside the loop: (let loop ((l l)) ..)
+      (let* ((firsts (map (lambda (b) (aca (cadr b))) bindings))
+	     (fresh-params  (var-gen-single-env v))
 	     (fresh-vars (fresh-vars-env bindings)))
 	(envup fresh-params) (envup fresh-vars)
 	`(let ,(cdar fresh-params)
-	   ,(map (lambda (v e) `(,(cdr v) ,(aca (cadr e))))
-		    fresh-vars  bindings)
+	   ,(map (lambda (v e) (list (cdr v) e)) fresh-vars firsts)
 	   ,@(aec-body E)))]
      ;; (`(let ,bindings ,E ... )
      ;;  (let* ((fresh-vars (fresh-vars-env bindings)))
