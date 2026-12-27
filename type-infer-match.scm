@@ -61,7 +61,6 @@
 (require "type-infer-hm.scm")
 (require "type-rel-util.scm")
 
-(require "depend-analysis.scm")
 
 
 
@@ -245,15 +244,6 @@
      ))
 
   
-
-  (define nullset #())
-  (define list->set list->vector)
-  (define (enset e) (list->set (list e)))
-  (define voidset (enset Void))
-
-
-  (define (set+ l1 . ll) 
-    (apply vset-union (cons equal? (cons l1 ll))))
 
   ;(define (env-add-var v) (set! env (alist-cons-update v v env))) 
   (define (env-add-var v) (set! env-rel (alist-cons-update v (var v) env-rel))) 
@@ -1201,13 +1191,6 @@
       (alpha-free-exp->init-type-full-env  env-alpha-inv env-free-inv expr-alpha))))
   ;display (list 'env-type env-type expr-alpha)) (newline)
 
-  (let-values ([(dpends-ret 
-		 depends mutables refereds 
-		 funcalls lambdas 
-		 function-return-not-use
-		 return-lambdas
-		 local-lambdas)
-		(depend-analysis expr-alpha)])
   (let*-values (
 		[(env1 
 		  r1 unknown-typed-list-local1)
@@ -1276,51 +1259,4 @@
     )
 
   ;; (var-declared-type? 'f-int env-alpha-inv env-free-inv)
-  )
 )
-
-
-
-;unknown-typed-list
-;unknown-type-list
-
-;; ;;debug
-;; (define (type-inference expr)
-;;   (let*-values ([(ex ev fv) 
-;; 		 (alpha-conv 
-;; 		  expr)
-;; 		 ]
-;; 		;; [(dpends-ret 
-;; 		;;   depends mutables refereds 
-;; 		;;   funcalls lambdas 
-;; 		;;   function-return-not-use
-;; 		;;   return-lambdas
-;; 		;;   local-lambdas)
-;; 		;; (depend-analysis ex)]
-;; 		)
-;;     ;(display function-return-not-use)(newline)
-;;     ;(display ex)(newline)
-;;    ;(display ev)(newline)
-;;    ;(display fv)(newline)    
-;;     (let* (
-;; 	   [evs (append ev fv) ]
-;; 	   ;[evs (append ev fv `( (,Flags . ,Flags))) ]
-;; 	   [envt (map (lambda (xv) (cons (cdr xv) (var (cdr xv) ))) evs )]
-;; 	  ;; [ret-g 
-;; 	  ;;  (run* (q)
-;; 	  ;; 	 (fresh (e t)(== e envt)(!-g e ex t)(conso t e q))
-;; 	  ;; 	 ;(assign-env-void-return-rel envt function-return-not-use) 
-;; 	  ;; 	 )]
-;; 	  )
-;;       (expr-type-var->type ex envt)
-;;       ;; (map
-;;       ;;  (lambda (r)
-;;       ;; 	 (assign-env-void-return (cdr r) function-return-not-use)
-;;       ;; 	 )
-;;       ;; ;(display evs)(newline)    
-;;       ;; ret-g)
-;;       )))
-;; ; (refine-rel-conditional-result
-
-;;       ;(display envt)(newline)
-;;       ;(display ret-g)(newline)

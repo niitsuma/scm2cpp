@@ -22,7 +22,6 @@
 
  reify-lset-list-in-sexp
 
- list->correspond-rel
 
  refine-rel-conditional-result
 
@@ -186,25 +185,6 @@
 ;; ))
 
 
-
-(define (list->correspond-rel l1 l2)
-  (let* ([env '()] 
-	 [ll1 (map-tree
-	       (lambda (x) 
-		 (let ([v (var x)])
-		   (set! env `( (,x . ,v)  . ,env ))
-		   v)) l1 ) ])
-    (run* (q) (== ll1 l2)(== q env))
-   ))
-
-;; (list->correspond-rel '(x (y z )) '(1 (a 3)))
-;; ;;=> '(((z . 3) (y . a) (x . 1)))
-;;(list->correspond-rel '(x . y) '(1 (a 3)))
-;(list->correspond-rel '(x ) '(1 (a 3)))
-;; (list->correspond-rel '(x (y z )) '(1 3)) ;;fail
-;; ;;=> '(((z . 3) (y . a) (x . 1)))
-;; (list->correspond-rel '(x . y) '(1 (a 3)))
-;; (list->correspond-rel '(x ) '(1 (a 3))) ;;fail '()
 
 (define (refine-rel-conditional-result l)
   (remove-duplicates

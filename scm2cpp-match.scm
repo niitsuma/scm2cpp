@@ -38,7 +38,6 @@
 
 (require "alist-util.scm")
 (require "list-util.scm")
-(require "onlisp.scm")
 
 ;(require "./cl2scm/bsort.scm")
 
@@ -48,7 +47,6 @@
 (require "alpha-conv.scm")
 (require "type-infer-util.scm")
 
-(require "depend-analysis.scm")
 (require "rewrite-derive.scm")
 (require "rewrite-blas.scm")
 (require "rewrite-rangefold.scm")
@@ -70,7 +68,6 @@
 
 ;(require "type-infer-rel.scm")
 (require "type-infer-match.scm")
-(require (only-in "type-infer-hm.scm" derive-type-hm))
 (require (only-in "shape-templates.scm" merge-shape-copies))
 
 ;; ;;  type=racklog
@@ -939,9 +936,6 @@
   (define-values (env-type-global gloal-ret-type unknown-type-list expr-alpha env-alpha-inv env-free-inv)   (infer-type-from-org-expr expr-org ))
   (define env-type-local env-type-global)
 
-  (define top-level-global-vars (expr-type->global-vars expr-alpha env-type-global))
-  (define function-free-type-variable-bind-free-alist (functions-undef-types-alist expr-alpha env-type-global unknown-type-list top-level-global-vars))
-
   (define (orgn v) (env2-rename v env-alpha-inv env-free-inv))
   (define (cname v) (hash-ref spelled-anew v (lambda () (schlep-symbol-str (orgn v)))))
   ;; A variable of a let or a loop spelled like one that the first values of
@@ -1025,6 +1019,8 @@
 	    [(memq (car rest) ts) (loop (cdr rest) (car rest))]
 	    [else (loop (cdr rest) found)])))
   (define (type-variable? m) (and (symbol? m) (not (memq m type-symbols))))
+  ;; has the type T a part that inference left open?
+  (define (open-type? t) (ormap (lambda (x) (unknown-type? x unknown-type-list)) (flatten (list t))))
   (define (numeric-collapsible-union? E)
     (and (pair? (filter number-type? E))
 	 (andmap (lambda (m) (or (number-type? m) (type-variable? m))) E)))
@@ -1042,11 +1038,8 @@
 	;; another member is a plain type variable, that one absorbs the
 	;; union: a template parameter is precisely the statement that the
 	;; type is settled by the call site rather than here.
-	(let ([unresolved? (lambda (m) (ormap (lambda (x)
-						(unknown-type? x unknown-type-list))
-					      (flatten (list m))))]
-	      [tv (findf type-variable? E)])
-	  (if (and tv (ormap unresolved? E))
+	(let ([tv (findf type-variable? E)])
+	  (if (and tv (ormap open-type? E))
 	      (tvar-name tv)
 	      (begin
 		(c-includes-add "\"scm2cpp.hpp\"" )
@@ -1787,52 +1780,7 @@
 	  ]
 	 [`(,E0 ,Es ...) 
 
-	  (if (and (symbol? E0) (assoc E0 function-free-type-variable-bind-free-alist) 
-		   (or (pair? (cadr (assoc E0 function-free-type-variable-bind-free-alist)))
-		       (pair? (caddr (assoc E0 function-free-type-variable-bind-free-alist)))) )
-	      (let ([E0-cstr (if (symbol? E0) (cname E0) (cexp E0))]
-		    [E0-type (expr->type E0)]
-	  	    [env-type-local-old env-type-local]
-	  	    [unknown-type-list-old unknown-type-list])
-	  	(match 
-	  	 E0-type
-	  	 [`(lambda ,Params ,Ret)		     		  
-	  	  (let*-values 
-		      ([(Es-types) (map expr->type Es)]
-		       [(e0-type-free) (assoc E0 function-free-type-variable-bind-free-alist)]
-		       [(e0-a-type)  (cadr e0-type-free) ]
-		       [(e0-f-type)  (caddr e0-type-free) ]
-		       [(types-correspond env-type-local-new unknown-typed-list-total-new)
-			(env-type-match-partial-specialization	Params Es-types env-type-local  unknown-type-list)]
-		       [(E0-type-a-specialization) (map (lambda (v) (aif (assoc v types-correspond) (cdr it) #f))  e0-a-type)]
-		       [(E0-type-f-specialization) (map (lambda (v) (aif (assoc v types-correspond) (cdr it) #f))  e0-f-type)])
-		    (set! env-type-local env-type-local-new)
-		    (set! unknown-type-list unknown-typed-list-total-new)
-		    (let* ([a-resolved? (andmap string? E0-type-a-specialization)]
-			   [f-resolved? (andmap string? E0-type-f-specialization)]
-			   [E0-cstr1
-			    ;; When an argument cannot be resolved, omit the explicit
-			    ;; template argument list and let C++ deduce it from the call.
-			    (cond
-			     [(null? e0-f-type)
-			      (if a-resolved?
-				  (str-a E0-cstr "<" (str-j E0-type-a-specialization ",") ">")
-				  E0-cstr)]
-			     [(and a-resolved? f-resolved?)
-			      (str-a E0-cstr "<" (str-j E0-type-f-specialization ",") ">().operator()<" (str-j E0-type-a-specialization ",") ">")]
-			     [f-resolved?
-			      (str-a E0-cstr "<" (str-j E0-type-f-specialization ",") ">().operator()")]
-			     [else E0-cstr])]
-			   [ret
-			;(str-a E0-cstr1 "(" (str-j (map cexp-cond-cast Es Params) ",") ")")
-			    (str-a E0-cstr1 "(" (str-j (map cexp-arg Es) ",") ")")
-			    ])
-		      (set! env-type-local env-type-local-old)
-		      (set! unknown-type-list unknown-type-list-old )
-		      ret) )]
-		 [ _  (str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")]
-	  	 ))
-	(let ([E0-cstr (if (symbol? E0) (cname E0) (cexp E0))])
+	  (let ([E0-cstr (if (symbol? E0) (cname E0) (cexp E0))])
 	    (if (null? Es)
 		(str-a E0-cstr  "()")
 		;(str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")
@@ -1855,13 +1803,13 @@
 			(cond [(cmixed e p (or written? value?)) => values]
 			      [(or (fresh-container? e) (and (or written? value?) (returned-container? e)))
 			       (cexp-arg e p written? value?)]
-			      [else (cuda-argument e (cexp-cond-cast e p))]))
+			      ;; a parameter whose type is open takes what it is given
+			      [else (cuda-argument e (if (open-type? p) (cexp e) (cexp-cond-cast e p)))]))
 		      ",") ")" )]
 		   [ _ 
 		    (str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")]
 		   ))
-		))
-	)]
+		))]
 	  
 	 [_ 
 	  (error "unknown-expression in scm2cpp" expr-local)
@@ -4050,6 +3998,12 @@
           [warning (list #f #f #f #rx"has a real and an integer" #rx"asks whether two lists are one")])
       (check-texts (with-main test) code)
       (if warning (check-regexp-match warning (said (with-main test))) (check-equal? (said (with-main test)) ""))))
+  ;; a function whose types inference leaves open is a C++ template; a call of it hands vectors over as any call does
+  (let ([library (lambda (v) (format (string-append "(define (put! v x y) (vector-set! v 0 2.0) (if (> x y) x y)) (define (make n) (make-vector n 1.0))"
+                                                    " (define (f n c x y) (let ((a (make n))) (put! ~a x y) (if (> (vector-ref a 0) 1.0) x y)))") v))])
+    (check-texts (library "a") "put(a,x,y)")
+    (check-texts (library "(make (+ n 1))") "put(scm2cpp::lv(make(std::int64_t((n+1)))),x,y)")
+    (check-texts (library "(if c a (make n))") "put(( (c) ? scm2cpp::span<double>(a) : scm2cpp::span<double>(scm2cpp::lv(make(n))) ),x,y)"))
   ;; ... and a local function that gives it another one has it by reference
   (check-texts (string-append "(define (f a b) (let ((h (make-hash)) (v a)) (define (next! k) (set! v b) (vector-set! v k 1.0) (hash-set! h k v) k)"
                               " (next! 0) (vector-set! (hash-ref h 0) 1 2.0) (vector-ref v 1)))"

@@ -45,18 +45,17 @@ scm2cpp-file.scm                          コマンドライン
         |     |-- type-infer-hm.scm         アルゴリズム W
         |     |-- type-infer-rel-bridge.scm SCM2CPP_RELATIONAL=1: relational 経路
         |     |     `-- type-infer-rel.scm    relational 推論器 (rkanren)
-        |     |-- depend-analysis.scm       各定義が使う大域変数/関数
         |     `-- (下記ユーティリティ)
         |-- scm2cpp-function.scm          定義の関数名、変数のテンプレート仮引数名
         |-- schlep-name.scm / schlep-base.scm   名前の変換と宣言 (Schlep 由来)
-        `-- alpha-conv.scm, type-symbols.scm, type-infer-util.scm, depend-analysis.scm,
-            onlisp.scm, slib-plt.scm, list-util.scm, cl-util.scm, alist-util.scm
+        `-- alpha-conv.scm, type-symbols.scm, type-infer-util.scm, onlisp.scm,
+            slib-plt.scm, list-util.scm, cl-util.scm, alist-util.scm
 ```
 
 | ファイル | 役割 | requires |
 |---|---|---|
 | `scm2cpp-file.scm` | コマンドライン。旗(`-t`, `-M`, `-I`, `-P`, `--derive`, `--blas`, `--cublas`, `--binding`, `--llm-hints`, `-S`, `-N`, `--inference`)を解釈して環境変数(`SCM2CPP_*`)に変え、`scm2cpp-match-list` を 1 回呼び、`<base>.hpp` / `<base>.cpp` を書き、`-M` なら `<base>_capi.cpp` と `<base>.py` も書く。`-I` の名前は空白区切りでもコンマ区切りでもよい。ここでは書き換えをしない: 最適化はすべて `scm2cpp-match-list` の中で走り、環境変数で選ばれる。 | `scm2cpp-match.scm`, `scm-include.rkt` |
-| `scm2cpp-match.scm` | パイプラインと出力器、1 つの大きなスコープ。`scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> マクロ展開 -> `rewrite-named-let`(pre-pass)-> `long-lived-closures`、`long-lived-vectors`(`closure-boxes.scm`)-> `assign-convert`(捕まえて代入する変数を箱に)-> lower-range-folds-maybe -> save-scm-maybe -> `scm2cpp-match-values`(推論、次にトップレベル形式ごとの C++ 化: `cdeffun`, `clambda`, `cstat`, `cexp`)。const 性のもとになる変更要約は `write-analysis.scm`、積分画像化(`-I`)は `integral-image.scm`、どのループを並列にしてよいかは `loop-dependence.scm` にある。並列バックエンド(`-P`、`--cuda`)、最小ランタイムの判定、`module+ test`(suite の `match-unit`)もここ。 | `alist-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `closure-boxes`, `write-analysis`, `vector-flow`, `loop-dependence`, `held-vectors`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt`, `integral-image`, `sexp-walk` |
+| `scm2cpp-match.scm` | パイプラインと出力器、1 つの大きなスコープ。`scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> マクロ展開 -> `rewrite-named-let`(pre-pass)-> `long-lived-closures`、`long-lived-vectors`(`closure-boxes.scm`)-> `assign-convert`(捕まえて代入する変数を箱に)-> lower-range-folds-maybe -> save-scm-maybe -> `scm2cpp-match-values`(推論、次にトップレベル形式ごとの C++ 化: `cdeffun`, `clambda`, `cstat`, `cexp`)。const 性のもとになる変更要約は `write-analysis.scm`、積分画像化(`-I`)は `integral-image.scm`、どのループを並列にしてよいかは `loop-dependence.scm` にある。並列バックエンド(`-P`、`--cuda`)、最小ランタイムの判定、`module+ test`(suite の `match-unit`)もここ。 | `alist-util`, `list-util`, `schlep-name`, `alpha-conv`, `type-infer-util`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `closure-boxes`, `write-analysis`, `vector-flow`, `loop-dependence`, `held-vectors`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `scm2cpp-function`, `scheme-macro-parser.rkt`, `integral-image`, `sexp-walk` |
 | `scm-include.rkt` | `read-source-forms` / `read-source-string`: ソースプログラムの唯一の読み手。トップレベルの `(include "file.scm")` を、書かれたファイルからの相対で、プログラムごとに 1 度だけ差し込む。プログラムの全消費者(翻訳器、oracle、relational の門、提案器、テスト)がここを通る。 | -- |
 | `scheme-macro-parser.rkt` | プログラム自身の `define-macro`(と組み込みの `array-macros.scm` 層)を、小さな Racket プログラムを(その実行だけの一時ファイルに)書いて走らせることで展開する。展開はテキストなので oracle と翻訳器が同じ形式を見る。展開器が受け付けない形(腕が 1 本の `if`)はエラー(`scm2cpp: macro expansion failed`)で、その形の手前で切れたプログラムにはしない。 | -- |
 | `array-macros.scm` | 配列と畳み込みの層: 4 つの `define-macro`(`range-for`, `range-fold`, `range-sum`, `with-arrays`)。最後のものが本体内の代数の全形式を展開する: `array-ref`/`array-set!`/`array-inc!`/`array-dec!`/`array-mul!`/`array-div!`(セル単位と要素ごと; `*=` と `/=` はスカラでも)、`array-sum`/`array-reduce`/`array-dot`、`box` と `sub`(prefix 和と超直方体和)、`row`, `slice`, `scale`, `row-inc!`/`row-dec!`, `array-gather!`/`array-permute!`、そして配列全体の積 `matmul`/`transpose`(Gram は上三角 + 鏡映に展開)。全展開と oracle に種として入る。先頭コメントが仕様。 | --(データ; マクロパーサが展開) |
@@ -69,14 +68,13 @@ scm2cpp-file.scm                          コマンドライン
 
 | ファイル | 役割 | requires |
 |---|---|---|
-| `type-infer-match.scm` | 前段: α 変換、依存解析、次に HM か relational 橋。結果を出力器が読む環境に変換(`var-env->type`, `type->ctype`)。 | `rel-util`, `type-infer-rel-bridge`, `alist-util`, `cl-util`, `list-util`, `onlisp`, `alpha-conv`, `type-symbols`, `type-infer-util`, `type-infer-hm`, `type-rel-util`, `depend-analysis` |
+| `type-infer-match.scm` | 前段: α 変換、次に HM か relational 橋。結果を出力器が読む環境に変換(`var-env->type`, `type->ctype`)。 | `rel-util`, `type-infer-rel-bridge`, `alist-util`, `cl-util`, `list-util`, `onlisp`, `alpha-conv`, `type-symbols`, `type-infer-util`, `type-infer-hm`, `type-rel-util` |
 | `type-infer-hm.scm` | Hindley-Milner(アルゴリズム W)、`derive-type-hm`: relational の `derive-type` と同じ契約、`--inference hm` 以降の既定。 | `type-symbols`, `custom-binding` |
 | `type-infer-rel-bridge.scm` | `SCM2CPP_RELATIONAL=1`: 読んだままのプログラムに `type-infer-rel.scm` を走らせ(ソースファイルを読み直す、だから `SCM2CPP_SOURCE_FILE`)、答えを出力器の語彙に変換。 | `type-infer-rel`, `type-symbols`, `scm-include.rkt` |
 | `type-infer-rel.scm` | relational 型推論器: rkanren 上の `conde` 節の山、前向き(項から型)にも後ろ向き(型から項)にも走る。数値塔は 1 つの `number` 型(先頭コメント参照)。 | rkanren (vendor) |
-| `type-infer-util.scm` | 両推論器が共有する環境機構: 未知型変数、環境更新、単一化の補助。 | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `type-rel-util`, `schlep-name`, `rel-util`, `onlisp`, `cl-util` |
-| `type-rel-util.scm` | 数値型順序上の relational 補助(`number-typeo`)。 | `type-symbols`, `rel-util` |
+| `type-infer-util.scm` | 両推論器が共有する環境機構: 未知型変数、環境更新、単一化の補助。 | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `schlep-name`, `rel-util`, `onlisp`, `cl-util` |
+| `type-rel-util.scm` | 数値型順序上の relational 補助(`number-typeo`)。 | `type-symbols` |
 | `type-symbols.scm` | 型の語彙: 型記号、数値順序、C 型名(`ctype-alist`)。 | -- |
-| `depend-analysis.scm` | 各トップレベル定義が使う大域変数と関数; 推論の順序付けと、型が開いたままの関数の発見。 | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `rel-util`, `type-infer-util` |
 | `alpha-conv.scm` | プログラムの α 変換、トップレベルの文を `main` に集める処理(`extract-main`)、基本演算子の署名(`op-num-num->num` など)、翻訳器が意味を与える名前の一覧(`translated-primitives`。ほかの組み込みも合わせた `scheme-primitive?` は、ラムダの自由変数にしない名前)。 | `list-util`, `cl-util` |
 | `custom-binding.scm` | C++ テンプレートのユーザ binding(`--binding`、および `--blas`/`--cublas` の `bindings/`): 推論用の型構成子、出力器用の演算表、演算ごとの Scheme モデル、テストプログラム。宣言はデータ。 | `type-symbols` |
 
@@ -118,10 +116,10 @@ scm2cpp-file.scm                          コマンドライン
 | ファイル | 役割 | requires |
 |---|---|---|
 | `list-util.scm` | 木とリストの補助(`map-tree`, `copy-tree`)と、スタック: 箱に入れたもの(`stack-push!`, `stack-top`)と変数に置くもの(`lstack-push!`)。 | -- |
-| `alist-util.scm` | 連想リストと小さな集合の更新(`alist-cons-update`, `vset-union` など)。 | -- |
+| `alist-util.scm` | 連想リストの更新(`alist-cons-update` など)。 | -- |
 | `cl-util.scm` | Common Lisp の `sublis`(`cl:sublis`)。 | -- |
 | `rel-util.scm` | rkanren 上の relational リスト補助(`listo`, `memo`, `foldlo` など)。 | `alist-util`, `list-util` |
-| `onlisp.scm` | `atom?` と前方照応の `aif`。Paul Graham の On Lisp による。 | -- |
+| `onlisp.scm` | `atom?`。Paul Graham の On Lisp による。 | -- |
 | `slib-plt.scm` | SLIB のファイル名パターン(`filename:match??`)と `substring?` の Racket 版(Aubrey Jaffer)。 | -- |
 
 ## 2. ランタイムヘッダ(生成コードが include するもの)
@@ -137,8 +135,8 @@ scm2cpp-file.scm                          コマンドライン
 
 ## 3. テスト
 
-`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=447 FAIL=0`;
-CUDA デバイスも `cblas.h` も numpy もない CI では 381。`--part 1` と `--part 2` はその半分ずつ、
+`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=448 FAIL=0`;
+CUDA デバイスも `cblas.h` も numpy もない CI では 382。`--part 1` と `--part 2` はその半分ずつ、
 `--only REGEX` は名前が合う検査だけ)。検査 1 つが `job` 1 つで、作業ディレクトリに自分の
 ファイルだけを書き、`-j N` 件ずつ並んで走る。他の検査の出力を読む `late` は最後に走る。
 スクリプトに並ぶ順に:
@@ -199,7 +197,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 381。`--part 1` �
 | `test-rel-infer.rkt` | relational 推論器の前向きと後ろ向き。 | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | 各 binding-test プログラムを、Scheme モデルの下と実ヘッダに対し翻訳して、2 回走らせ比較。 | `custom-binding.scm` |
 | `verify-tr.rkt` | 推論した型を Typed Racket の注釈に変えてそこで型検査: HM pass の独立な証人。 | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=381)。 | |
+| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=382)。 | |
 | `notebooks/compare-sklearn.ipynb` | README の「Open in Colab」バッジの先の Colab ノートブック。パッケージを入れ(CPU ランタイムなら wheel、GPU ランタイムなら CUDA 版つきの sdist)、scikit-learn と時間を比べる: ゼロから解く lasso の格子、LassoCV、L-BFGS ロジスティック回帰、RFE(Ridge)、LassoLarsIC、GridSearchCV と Pipeline の中に置いた推定器、デバイスがあれば DerivedLasso。どれも答えの一致も確かめる。 | |
 | `.github/workflows/wheels.yml` | wheel を手動で作る(`gh workflow run wheels.yml`): cibuildwheel で manylinux x86_64、macOS arm64、Windows AMD64 の `py3-none` wheel を 1 つずつ、OpenBLAS 同梱、CUDA なし。検査は `check-wheel.py`。wheel は実行の成果物として残る。 | |
 | `makefile` | 第 2 節の手書き C++ 例をビルド。 | |

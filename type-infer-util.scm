@@ -56,12 +56,9 @@
 
  ;number-typeo
 
- union-types-difference-correspond 
-
  type-env-match->type-env-rel-var-alist
  
  type-env->env-union-env-values
- type-env-match->type-env-rel-var--constraints--rel-var-alist
  type-env-match->type-env-rel-var-constraints
 
  type-env-rel->unknown-type-list
@@ -75,8 +72,6 @@
  optional-union-type?
 
  vars-typeenv-unknown->unknown-types
-
- env-type-match-partial-specialization
 )
 
 
@@ -87,8 +82,6 @@
 
 (require "alpha-conv.scm")
 (require "type-symbols.scm")
-
-(require "type-rel-util.scm")
 
 (require "schlep-name.scm")
 
@@ -583,7 +576,7 @@
 
 
 
-(define (type-env-match->type-env-rel-var--constraints--rel-var-alist env-match [unknown-typed-list null] [rel-constraints null])
+(define (type-env-match->type-env-rel-var-constraints env-match [unknown-typed-list null] [rel-constraints null])
   (define (add-rel-constraints p)(lstack-push! p rel-constraints))
   (define-values
     (env-rel-var
@@ -644,29 +637,10 @@
   (values
    env-rel
    rel-constraints
-   rel-var-alist
-   env-rel-var
    )
   )
 
 
-
-(define (type-env-match->type-env-rel-var-constraints env-match [unknown-typed-list null] [rel-constraints null])
-  (let-values(
-	      [
-	       (env-rel
-		rel-constraints
-		rel-var-alist
-		env-rel-var)
-	       (type-env-match->type-env-rel-var--constraints--rel-var-alist env-match unknown-typed-list rel-constraints)
-	       ]
-	      )
-    (values
-     env-rel
-     rel-constraints   
-     )
-))
-    
 
 ;; 
 
@@ -1439,252 +1413,3 @@
     (flatten (map (curryr var-env->direct-type env-type) vars))
     unknown-typed-list)
    ))
-
-
-
-
-
-;; ;(define (list-correspond lst1 lst2)
-(define (union-types-difference-correspond lst1 lst2 [unknown-typed-vars null])
-  (let ((result '()))
-    (let loop ((lst1 lst1)
-	       (lst2 lst2))
-      (cond 
-       ;;(type-unknown->number-any-union-type? t unknown-typed-vars)
-
-       [(null? lst1) '()]
-       [(eq? lst1 lst2) '()]
-       [(equal? lst1 lst2) '()]
-       [(atom? lst1) (list (cons lst1 lst2))]
-       [(atom? lst2) (list (cons lst1 lst2))]
-       [else
-	(match 
-	 (list lst1 lst2)       
-	 [`(,X ,X) '()]
-	 [`((,(? union-symbol? U) ,E1 ...)(,(? union-symbol? U) ,E2 ...))
-	  (let* ([u1 (lset-difference equal? E1 E2)]
-		 [u2 (lset-difference equal? E2 E1)])
-	    (cond 
-	     [(and (null? u1) (null? u2) ) '()]
-	     [( = (length u1) 1) 
-	      (if ( = (length u2) 1)
-		  (list (cons (car u1) (car u2)))
-		  (list (cons (car u1) (cons Union u2))))]
-	     [else
-	      (for*/list
-	       ([i u1]
-		[j u2]
-		;:when (pselect? i j)
-		)
-	       (loop i j)
-	       )]))]
-
-	 ;[`((,(? union-symbol? U) ,E1 ...)(,E2 ...))	  ]
-
-	 [else
-	  (append (loop (car lst1) (car lst2))
-		  (loop (cdr lst1) (cdr lst2)))]
-	 )
-	]
-))))
-		
-;; (union-types-difference-correspond `(1 2) `(1 3)) ;;'((2 . 3))
-;; (union-types-difference-correspond `(1 2 (a b))  `(1 3 (10 11)))
-;; (union-types-difference-correspond `(,Union 1 2 a c)  `(,Union b d 2 1))
-;; (union-types-difference-correspond `(,Union 1 2 a)  `(,Union b d 2 1))
-;; (union-types-difference-correspond `(list (,Union 1 2 a) x)  `(list (,Union b d 2 1) y) )
-
-
-
-(define (env-type-match-partial-specialization args-types args-specialization-types env-match [unknown-typed-list null] [rel-constraints-init null])
-  (let-values([
-	       (env-rel
-		rel-constraints1
-		rel-var-alist
-		env-rel-var
-		)
-	       (type-env-match->type-env-rel-var--constraints--rel-var-alist env-match unknown-typed-list rel-constraints-init)
-	       ])
-    (let* (
-	  ;[args-types (map (curryr var-env->direct-type env-match) args)]
-	  [args-rel-types (map (curryr var-env->direct-type env-rel) args-types)]
-	  ;[args-types
-	  ;)
-	  ;; [rel-constraints 
-      	  ;;   (cons
-      	  ;;    (
-	  ;;     ;== 
-	  ;;     +== 
-	  ;;     args-rel-types args-specialization-types
-	  ;;     )
-      	  ;;    rel-constraints1)]
-	  [rel-constraints 
-	   (append
-	    (type-list-+==->condition-list args-rel-types args-specialization-types)
-      	     rel-constraints1)]
-	  
-	  [ret-env-type-rel-result	 
-	   (run* (q)
-	    (for-kanren  (reverse rel-constraints))
-	    (== q (cons args-rel-types env-rel))
-	    ;(== q args-rel-types)
-	    )
-	   ]
-	  
-	  )
-
-      ;;ret-env-type-rel-result
-    ;; (values
-    ;;  env-rel
-    ;;  rel-constraints   
-    ;;  )
-    (let-values ([
-		  (env-union-match
-		   ret-union-match
-		   unknown-typed-list-total)
-		  (type-ret-env-rel-list->union-env--unon-ret--unknown-typed-list ret-env-type-rel-result)  
-		  ])
-      (values
-       (remove-duplicates (union-types-difference-correspond env-match env-union-match unknown-typed-list ))
-       env-union-match
-       unknown-typed-list-total)
-      )
-       
-    )
-))
-
-
-;; (env-type-match-partial-specialization
-;;  '() '() 
-;;  `( (y . (,Union x ,Number))  (x . (,Union x ,Int) ))
-;; )
-
-
-;; (env-type-match-partial-specialization
-;;  '(x) (list Char) 
-;;  `( (y . (,Union x ,Number))  (x . (,Union x ,Int) ))
-;; )
-
-;; > '((x . Char221))
-;; '((y Union217 Char221 Number201) (x Union217 Char221 Int203))
-;; '()
-
-
-
-;; (env-type-match-partial-specialization
-;;  '(x) (list Char) 
-;;  `( (y . (,Union y ,Number))  (x . (,Union x ,Int) ))
-;; )
-
-
-;; > '((x . Char221))
-;; '((y Union217 y Number201) (x Union217 Char221 Int203))
-;; '(y)
-;; > 
-
-
-;; (env-type-match-partial-specialization
-;;  '(x y) (list Char Int) 
-;;  `( (y . (,Union y ,Number))  (x . (,Union x ,Int) ))
-;; )
-
-;; > '((Number201 . Int203))
-;; '((y Union217 y Int203) (x Union217 Int203 x Char221))
-;; '(y x)
-;; > 
-
-
-
-
-;; (env-type-match-partial-specialization
-;;  '(x y) '(z Int) 
-;;  `( (y . y )  (x . x ))
-;; )
-
-;; > '((y . Int) (x . z))
-;; '((y . Int) (x . z))
-;; '()
-
-
-;; (env-type-match-partial-specialization
-;;  '(x y) '(z Int) 
-;;  `( (y . y )  (x . x ))
-;; )
-
-
-
-;; (env-type-match-partial-specialization
-;;  '(x) (list Char) 
-;;  `( (x . (,Union x ,Int) ))
-;; )
-
-
-;; (env-type-match-partial-specialization
-;;  '(x) (list Double) 
-;;  `( (x . (,Union x ,Int) ))
-;; )
-
-
-
-;; ;;;;; bug
-;; (env-type-match-partial-specialization
-;;  '(x y) (list 'z Int) 
-;;  `( (y ,Union y ,Int )  (x . x ))
-;; )
-
-;; ;;;;; bug
-;; (env-type-match-partial-specialization
-;;  '(x y) (list 'z 'Int) 
-;;  `( (y ,Union y ,Int )  (x . x ))
-;; )
-;; > '((y . Int) (x Union754 x z))
-;; '((y Union754 Int Int740) (x Union754 x z)) ;;!!!! bug should be (x  . z )
-;; '(x)
-;; > 
-
-;; 
-;; (env-type-match-partial-specialization 
-;;  `((Union965 guess2 Double954) (Union965 x3 Double954)) 
-;;  `(Double954 Double954) 
-;;  `((x5 . Double954) (y Union965 x3 guess2 Double954) (x4 Union965 guess2 Double954) (x3 Union965 x3 Double954) (guess2 Union965 guess2 Double954) (x2 . Double954) (guess1 . Double954) (x1 . Double954) (guess . Double954) (x . Double954) (main lambda () Int951) (square lambda (Double954) Double954) (average lambda ((Union965 guess2 Double954) (Union965 x3 guess2 Double954)) (Union965 guess2 x3 Double954)) (improve lambda ((Union965 guess2 Double954) (Union965 x3 Double954)) (Union965 guess2 x3 Double954)) (good-enough? lambda (Double954 Double954) Bool964) (sqrt-iter-double lambda (Double954 Double954) Double954) (sqrt-double lambda (Double954) Double954))
-;; )
-
-
-;; (env-type-match-partial-specialization 
-;;  `((Union965 guess2 Double954) (Union965 x3 Double954)) 
-;;  `(Double954 Double954) 
-;;  `((x5 . Double954) (y Union965 x3 guess2 Double954) (x4 Union965 guess2 Double954) (x3 Union965 x3 Double954) (guess2 Union965 guess2 Double954) (x2 . Double954) (guess1 . Double954) (x1 . Double954) (guess . Double954) (x . Double954) (main lambda () Int951) (square lambda (Double954) Double954) (average lambda ((Union965 guess2 Double954) (Union965 x3 guess2 Double954)) (Union965 guess2 x3 Double954)) (improve lambda ((Union965 guess2 Double954) (Union965 x3 Double954)) (Union965 guess2 x3 Double954)) (good-enough? lambda (Double954 Double954) Bool964) (sqrt-iter-double lambda (Double954 Double954) Double954) (sqrt-double lambda (Double954) Double954))
-;; )
-
-
-;; ;; f-free-type-variable-bind-free-alist
-
-
-;; (define (function-specialize-type fname
-;; 	 args-types 
-;; 	 args-specialization-types 
-
-;; 	 function-free-type-variable-bind-free-alist
-
-;; 	 env-match 
-;; 	 [unknown-typed-list null] 
-;; 	 [rel-constraints-init null])
-
-
-;;   (env-type-match-partial-specialization 
-;; 	 args-types 
-;; 	 args-specialization-types 
-;; 	 env-match 
-;; 	 unknown-typed-list
-;; 	 rel-constraints-init)
-
-
-;; ;; (define (env-type-match-partial-specialization 
-;; ;; 	 args-types 
-;; ;; 	 args-specialization-types 
-;; ;; 	 env-match 
-;; ;; 	 [unknown-typed-list null] 
-;; ;; 	 [rel-constraints-init null])
-
-
-
