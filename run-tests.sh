@@ -386,6 +386,26 @@ helpers_minimal() {
         failed helpers-minimal "a helper pulled in the full runtime"
     fi
 }
+# Functions whose types inference leaves open are templates in the header,
+# for a C++ program to call: here one that hands vectors to another, which
+# writes them -- a function's value, a choice between two.
+template_calls() {
+    local f=$work/template-calls
+    printf '%s\n' '(define (put! v x y) (vector-set! v 0 2.0) (if (> x y) x y))' \
+        '(define (make n) (make-vector n 1.0))' \
+        '(define (made n x y) (put! (make n) x y))' \
+        '(define (chosen n c x y)' \
+        '  (let* ((a (make n)) (m (put! (if c a (make n)) x y)))' \
+        '    (if (= (vector-ref a 0) 2.0) m y)))' >"$f.scm"
+    printf '%s\n' '#include "template-calls.hpp"' \
+        'int main(){ std::cout << made(3,5.5,4.5) << " " << chosen(3,true,8,7) << " " << chosen(3,false,5.5,4.5) << "\n"; }' >"$f-main.cpp"
+    if translate "$f.scm" "$f.log" && g++ $CXXFLAGS -o "$f.exe" "$f-main.cpp" >"$f.cc.log" 2>&1 \
+       && [ "$("$f.exe")" = "5.5 8 4.5" ]; then
+        passed "template-calls"
+    else
+        failed template-calls "$(grep -m1 error "$f.cc.log" 2>/dev/null | cut -c1-120)"
+    fi
+}
 # How many folds the default run made table reads, and the --plain run.
 range_folds() {   # range_folds LABEL PROGRAM NUMBER
     local n m
@@ -478,6 +498,7 @@ if [ "$PART" != 2 ]; then
     fi
     job number-truth-warning number_truth_warning
     job helpers-minimal helpers_minimal
+    job template-calls template_calls
 fi
 [ -z "$QUICK" ] || finish
 if [ "$PART" != 2 ]; then

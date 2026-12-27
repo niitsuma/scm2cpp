@@ -7,11 +7,6 @@
 
  alist-no-overwrite-update
  list-all-equal?
-
- vector-reverse
- vset-union
- vset-adjoin 
- alist-vset-union-equal-update
 )
 
 (require srfi/1)
@@ -90,63 +85,3 @@
 
 ;; (list-all-eq? '(a a a a))
 ;; (list-all-eq? '(a a b a))
-
-
-
-
-;;;vector-set-util
-
-(define (vector-reverse v) (list->vector (reverse (vector->list v))))
-;(vector-reverse #(1 2 3 4))
-
-(define (vset-union eq-fn . sets)
-  (list->vector
-   (apply lset-union `(,eq-fn ,@(map vector->list sets)))))
-
-;(lset-union eq? '(a b c d e) '(a e i o u))
-;(vset-union eq? #(a b c d e) #(a e i o u))
-;(vset-union eq? #(a b c d e) #())
-;(list->vector '())
-
-(define (vset-adjoin eq-fn v . els)
-  (list->vector
-   (apply lset-adjoin `(,eq-fn ,(vector->list v) . ,els))))
-
-;; (lset-adjoin eq? '(a b c d c e) 'a 'e 'i 'o 'u) ;=> (u o i a b c d c e)
-;; (vset-adjoin eq? #(a b c d c e) 'a 'e 'i 'o 'u) ;=> (u o i a b c d c e)
-
-(define (alist-vset-union-equal-update k v l)
-  (if (assoc k l)
-      (alist-fn-update k v l (lambda (x y) (vset-union equal? x y)))
-      `( (,k . ,(vector-reverse v)) .  ,l)
-      ))
-
-
-;; ;(assoc 'a '( (a . 2) ))
-
-
-;; ;;=> '((b 11 10 1 3) (c 2))
-
-;; (y s ((y . #(s))))
-;; (x v ((x . #(v)) (y . #(s))))
-;; (y t (((x . #(v))) (y . #(t s))))
-;; (x u ((x . #(u)) ((x . #(v))) (y . #(t s))))
-
-
-
-
-;; (y t (((x . #(v))) (y . #(t s))))
-;; (x u 
-
-;; (y s ((y . #(s))))
-;; (x v ((x . #(v)) (y . #(s))))
-;; (y t (((x . #(v))) (y . #(t s))))
-;; (x u ((x . #(u)) ((x . #(v))) (y . #(t s))))
-;; 1
-;; '((x . #(u)) ((x . #(v))) (y . #(t s)))
-;; '#()
-;; '#()
-;; '()
-
-
-

@@ -2,12 +2,10 @@
 
 (provide 
  number-typeo
- type-list-+==->condition-list
 )
 
 
 (require "type-symbols.scm")
-(require "rel-util.scm")
 
 
 (require rkanren)
@@ -53,30 +51,3 @@
 
 ;(define (not-list-typeo l)
 ;  (listo-
-
-
-
-(define (type-list-+==->condition-list l1 l2)
-  (map
-   (lambda (x y)
-     ;(+== x y) 
-     (conda
-      [(varo x)
-       (conde
-	;[succeed]
-	[(== x y )])]
-      [(== x y) ]
-      [succeed]
-      )
-     )
-   l1 l2))
-
-
-;; (run* (q)
-;;       (conde
-;; 	[succeed]
-;;        [(== q 1)]
-;;        [(== q 2)]))
-       
-
-

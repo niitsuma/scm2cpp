@@ -18,8 +18,6 @@
  stack-set-apply! 
 
  lstack-push!
-
- list-vset->vset-list
 )
 
 (require mzlib/defmacro)
@@ -156,49 +154,3 @@
 ;; (let ([l '(1 2 3)])
 ;;   (lstack-push! 4 l)
 ;;   l)
-
-(define (list-vset->vset-list lst)
-  (define set? vector?)
-  (define list->set list->vector)
-  ;(define for/set for/vector)
-  ;(define for*/set for*/vector)
-  ;(define set-add vector-add)
-  ;(define set-union vector-append)
-  ;(define result '())
-  (define (l2v l)
-    (if (null? l) (list->set (list '()))
-	(if (atom? l)
-	    (if (set? l) l (list->set (list l)))
-	    (begin
-	      (
-	      ;for*/set 
-	      for*/vector
-	      ([i (l2v (car l))]
-	      [j (l2v (cdr l))])	     
-	      ;(print (list i j))(newline)
-	      (cons i j)
-	      )))))
-  (l2v lst)
-  )
-
-;; (atom? '())
-;; (list-vset->vset-list #(1 2 4))
-;; (list-vset->vset-list (list #(5 6) #(1 2 4))) 
-;; (list-vset->vset-list '(11  #(5 6) ( #(1 2 4) ) )) 
-;; =>'#((11 5 (1)) (11 5 (2)) (11 5 (4)) (11 6 (1)) (11 6 (2)) (11 6 (4)))
-;; ;(atom? #(1 3))
-;; (for*/vector 
-;;  ([i #(1 2 4)]
-;;   [j #( ())])
-;;  (cons i j))
-
-;; (apply (lambda (x y) (values x y)) (list 1 2 ))
-
-;; (call-with-values  
-;;     (lambda () (apply (lambda (x y) (values x y)) (list 1 2 )))
-;;     ;(lambda (x . y) (list-ref (cons x y ) 1))
-;;   +
-;;     )
-
-
-

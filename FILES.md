@@ -46,18 +46,17 @@ scm2cpp-file.scm                          the command line
         |     |-- type-infer-hm.scm         algorithm W
         |     |-- type-infer-rel-bridge.scm SCM2CPP_RELATIONAL=1: the relational route
         |     |     `-- type-infer-rel.scm    the relational inferencer (rkanren)
-        |     |-- depend-analysis.scm       which globals/functions each definition uses
         |     `-- (utilities below)
         |-- scm2cpp-function.scm          a definition's name, a variable's template parameter name
         |-- schlep-name.scm / schlep-base.scm   name mangling and declarations (from Schlep)
-        `-- alpha-conv.scm, type-symbols.scm, type-infer-util.scm, depend-analysis.scm,
-            onlisp.scm, slib-plt.scm, list-util.scm, cl-util.scm, alist-util.scm
+        `-- alpha-conv.scm, type-symbols.scm, type-infer-util.scm, onlisp.scm,
+            slib-plt.scm, list-util.scm, cl-util.scm, alist-util.scm
 ```
 
 | file | role | requires |
 |---|---|---|
 | `scm2cpp-file.scm` | The command line.  Parses the flags (`-t`, `-M`, `-I`, `-P`, `--derive`, `--blas`, `--cublas`, `--binding`, `--llm-hints`, `-S`, `-N`, `--inference`), turns each into an environment variable (`SCM2CPP_*`), calls `scm2cpp-match-list` once, writes `<base>.hpp` / `<base>.cpp`, and with `-M` also `<base>_capi.cpp` and `<base>.py`.  `-I` takes its names separated by spaces or by commas.  No rewriting happens here: every optimisation runs inside `scm2cpp-match-list` and is selected by the variables. | `scm2cpp-match.scm`, `scm-include.rkt` |
-| `scm2cpp-match.scm` | The pipeline and the emitter, one large scope.  `scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> macro expansion -> `same-in-cxx` (`rewrite-cxx.scm`) -> `rewrite-named-let` (the pre-pass) -> `long-lived-closures`, `long-lived-vectors` (`closure-boxes.scm`) -> `assign-convert` (boxes for captured, assigned variables) -> lower-range-folds-maybe -> save-scm-maybe -> `scm2cpp-match-values` (inference, then C++ per top-level form: `cdeffun`, `clambda`, `cstat`, `cexp`).  The mutation summaries behind constness are `write-analysis.scm`'s; the integral images of `-I` are `integral-image.scm`'s; which loop may run in parallel is `loop-dependence.scm`'s answer.  Also holds the parallel back ends (`-P`, `--cuda`), the minimal-runtime decision, and a `module+ test` (the suite's `match-unit`). | `alist-util`, `list-util`, `onlisp`, `schlep-name`, `alpha-conv`, `type-infer-util`, `depend-analysis`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `closure-boxes`, `write-analysis`, `vector-flow`, `loop-dependence`, `held-vectors`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `type-infer-hm`, `scm2cpp-function`, `scheme-macro-parser.rkt`, `integral-image`, `sexp-walk` |
+| `scm2cpp-match.scm` | The pipeline and the emitter, one large scope.  `scm2cpp-match-list` = derive-source-maybe -> lower-blas-maybe -> macro expansion -> `same-in-cxx` (`rewrite-cxx.scm`) -> `rewrite-named-let` (the pre-pass) -> `long-lived-closures`, `long-lived-vectors` (`closure-boxes.scm`) -> `assign-convert` (boxes for captured, assigned variables) -> lower-range-folds-maybe -> save-scm-maybe -> `scm2cpp-match-values` (inference, then C++ per top-level form: `cdeffun`, `clambda`, `cstat`, `cexp`).  The mutation summaries behind constness are `write-analysis.scm`'s; the integral images of `-I` are `integral-image.scm`'s; which loop may run in parallel is `loop-dependence.scm`'s answer.  Also holds the parallel back ends (`-P`, `--cuda`), the minimal-runtime decision, and a `module+ test` (the suite's `match-unit`). | `alist-util`, `list-util`, `schlep-name`, `alpha-conv`, `type-infer-util`, `rewrite-derive`, `rewrite-blas`, `rewrite-rangefold`, `rewrite-cxx`, `rewrite-forms`, `closure-boxes`, `write-analysis`, `vector-flow`, `loop-dependence`, `held-vectors`, `shape-templates`, `scope`, `custom-binding`, `type-symbols`, `type-infer-match`, `scm2cpp-function`, `scheme-macro-parser.rkt`, `integral-image`, `sexp-walk` |
 | `scm-include.rkt` | `read-source-forms` / `read-source-string`: the one reader of a source program.  Splices a top-level `(include "file.scm")` in place, relative to the including file, once per program.  Every consumer of a program (translator, oracle, relational gate, proposers, tests) goes through it. | -- |
 | `scheme-macro-parser.rkt` | Expands a program's own `define-macro`s (and the built-in `array-macros.scm` layer) by writing a small Racket program (to a temporary file of the process's own) and running it; the expansion is textual so the oracle and the translator see the same forms.  A form the expander refuses (a one-armed `if`) is an error, `scm2cpp: macro expansion failed`, not a program cut short at that form. | -- |
 | `array-macros.scm` | The array-and-fold layer: four `define-macro`s (`range-for`, `range-fold`, `range-sum`, `with-arrays`), the last of which expands every form of the algebra inside its body: `array-ref`/`array-set!`/`array-inc!`/`array-dec!`/`array-mul!`/`array-div!` (cell and elementwise; `*=` and `/=` also by a scalar), `array-sum`/`array-reduce`/`array-dot`, `box` and `sub` (prefix and hyperrectangle sums), `row`, `slice`, `scale`, `row-inc!`/`row-dec!`, `array-gather!`/`array-permute!`, and the whole-array products `matmul`/`transpose` (the Gram expands to the upper triangle plus mirror).  Seeded into every expansion and into the oracle; the head comment is the reference. | -- (data; the macro parser expands it) |
@@ -70,14 +69,13 @@ scm2cpp-file.scm                          the command line
 
 | file | role | requires |
 |---|---|---|
-| `type-infer-match.scm` | The front end: alpha-conversion, dependency analysis, then either HM or the relational bridge; converts the result into the environment the emitter reads (`var-env->type`, `type->ctype`). | `rel-util`, `type-infer-rel-bridge`, `alist-util`, `cl-util`, `list-util`, `onlisp`, `alpha-conv`, `type-symbols`, `type-infer-util`, `type-infer-hm`, `type-rel-util`, `depend-analysis` |
+| `type-infer-match.scm` | The front end: alpha-conversion, then either HM or the relational bridge; converts the result into the environment the emitter reads (`var-env->type`, `type->ctype`). | `rel-util`, `type-infer-rel-bridge`, `alist-util`, `cl-util`, `list-util`, `onlisp`, `alpha-conv`, `type-symbols`, `type-infer-util`, `type-infer-hm`, `type-rel-util` |
 | `type-infer-hm.scm` | Hindley-Milner (algorithm W), `derive-type-hm`: same contract as the relational `derive-type`, the default since `--inference hm`. | `type-symbols`, `custom-binding` |
 | `type-infer-rel-bridge.scm` | `SCM2CPP_RELATIONAL=1`: runs `type-infer-rel.scm` on the program as read (re-reads the source file, hence `SCM2CPP_SOURCE_FILE`) and converts its answer into the emitter's vocabulary. | `type-infer-rel`, `type-symbols`, `scm-include.rkt` |
 | `type-infer-rel.scm` | The relational type inferencer: a pile of `conde` clauses over rkanren, runs forwards (types from terms) and backwards (terms from types).  Its numeric tower is one `number` type (see its head comment). | rkanren (vendor) |
-| `type-infer-util.scm` | The environment machinery both inferencers share: unknown-type variables, environment update, type unification helpers. | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `type-rel-util`, `schlep-name`, `rel-util`, `onlisp`, `cl-util` |
-| `type-rel-util.scm` | Relational helpers over the numeric type order (`number-typeo`). | `type-symbols`, `rel-util` |
+| `type-infer-util.scm` | The environment machinery both inferencers share: unknown-type variables, environment update, type unification helpers. | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `schlep-name`, `rel-util`, `onlisp`, `cl-util` |
+| `type-rel-util.scm` | Relational helpers over the numeric type order (`number-typeo`). | `type-symbols` |
 | `type-symbols.scm` | The type vocabulary: type symbols, the numeric order, C type names (`ctype-alist`). | -- |
-| `depend-analysis.scm` | Which globals and functions each top-level definition uses; orders inference and finds the functions whose types stay open. | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `rel-util`, `type-infer-util` |
 | `alpha-conv.scm` | Alpha-conversion of a program, the statements of the top level gathered into `main` (`extract-main`), the primitive operator signatures (`op-num-num->num`, ...), and the names the translator gives a meaning of its own (`translated-primitives`; with the other builtins `scheme-primitive?`: never a free variable of a lambda). | `list-util`, `cl-util` |
 | `custom-binding.scm` | User bindings for C++ templates (`--binding`, and the `bindings/` files under `--blas`/`--cublas`): a type constructor for the inference, an operation table for the emitter, a Scheme model per operation, test programs.  Declarations are data. | `type-symbols` |
 
@@ -119,10 +117,10 @@ scm2cpp-file.scm                          the command line
 | file | role | requires |
 |---|---|---|
 | `list-util.scm` | Tree and list helpers (`map-tree`, `copy-tree`), and stacks: boxed (`stack-push!`, `stack-top`) and in a variable (`lstack-push!`). | -- |
-| `alist-util.scm` | Association-list and small-set updates (`alist-cons-update`, `vset-union`, ...). | -- |
+| `alist-util.scm` | Association-list updates (`alist-cons-update`, ...). | -- |
 | `cl-util.scm` | Common Lisp's `sublis` (`cl:sublis`). | -- |
 | `rel-util.scm` | Relational list helpers over rkanren (`listo`, `memo`, `foldlo`, ...). | `alist-util`, `list-util` |
-| `onlisp.scm` | `atom?` and the anaphoric `aif`, after Paul Graham's On Lisp. | -- |
+| `onlisp.scm` | `atom?`, after Paul Graham's On Lisp. | -- |
 | `slib-plt.scm` | SLIB's filename patterns (`filename:match??`) and `substring?` for Racket (Aubrey Jaffer). | -- |
 
 ## 2. Runtime headers (what the generated code includes)
@@ -138,8 +136,8 @@ scm2cpp-file.scm                          the command line
 
 ## 3. Tests
 
-`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=447 FAIL=0`;
-381 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
+`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=448 FAIL=0`;
+382 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
 `--part 2` are its two halves, `--only REGEX` the checks whose names match).
 Each check is a `job` with files of its own under the work directory, `-j N` of
 them at a time; `late` checks read what others wrote and run at the end.  In the
@@ -207,7 +205,7 @@ script's order:
 | `test-rel-infer.rkt` | The relational inferencer forwards and backwards. | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | Runs each binding-test program twice, under the Scheme models and translated against the real header, and compares. | `custom-binding.scm` |
 | `verify-tr.rkt` | Turns the inferred types into Typed Racket annotations and type-checks the program there: an independent witness for the HM pass. | `type-infer-match`, `scheme-macro-parser.rkt`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=381 in all). | |
+| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=382 in all). | |
 | `notebooks/compare-sklearn.ipynb` | The Colab notebook behind the README's "Open in Colab" badge: installs the package (the wheel on a CPU runtime, the sdist with its CUDA builds on a GPU runtime) and times it against scikit-learn -- the lasso grid from zero, LassoCV, L-BFGS logistic regression, RFE(Ridge), LassoLarsIC, the estimators inside GridSearchCV and a Pipeline and, on a device, DerivedLasso -- each checked for agreement. | |
 | `.github/workflows/wheels.yml` | The wheels, by hand (`gh workflow run wheels.yml`): cibuildwheel, manylinux x86_64, macOS arm64 and Windows AMD64, one `py3-none` wheel each, OpenBLAS bundled, no CUDA; `check-wheel.py` is the test; the wheels are the run's artifacts. | |
 | `makefile` | Builds the hand-written C++ examples of section 2. | |
