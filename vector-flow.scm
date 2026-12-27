@@ -1,0 +1,450 @@
+#lang racket
+;;;; Which names may be one vector.
+;;;;
+;;;; A loop may run on threads if no round of it reads what another writes
+;;;; (loop-dependence.scm), and (vector-set! v i (vector-ref u (- i 1))) does
+;;;; just that if u and v are one vector.  They may be by a let, an
+;;;; assignment, a call, the variables of a loop, a table both came out of,
+;;;; and by any of those in another function: (define (one!) (set! a b)).
+;;;;
+;;;; follow-vectors! finds for a whole program where every vector goes, and
+;;;; one-vector says which names of a function may be the vector of one name.
+;;;; It does so without types: a name that is no vector has a class as well,
+;;;; which nobody asks for.  What it finds is over two tables.
+;;;;
+;;;;   same-vector   names that may be one vector: a let's name, or a row's
+;;;;                 (row-alias-root), and what it is given; a variable and
+;;;;                 what it is assigned; two parameters that one call may
+;;;;                 give one vector
+;;;;   given         what a call may give a parameter, or a loop its variable.
+;;;;                 The parameters of a function, the variables of a loop, are
+;;;;                 a group: they get their vectors at the same moment, so two
+;;;;                 of them are not one because each has, at some time, what
+;;;;                 the variable a has.  If the two may be one at such a
+;;;;                 moment, that is a pair of same-vector.
+;;;;
+;;;; What is said of two variables of the top level holds in every function.
+;;;; What tables, lists, promises and arrays of boxes have, and what functions
+;;;; hand back in a box, goes by one name, in-holders: any two of those vectors
+;;;; may be one.  It counts as a variable of the top level.
+;;;;
+;;;;   fn-globals-read / -written   the top-level variables a function
+;;;;                 mentions, and those it assigns or may write into, the
+;;;;                 functions it calls included
+;;;;   fn-acts-unseen   the functions that do what no table tells: they
+;;;;                 print, force a promise, or call a function value that
+;;;;                 may be anything, or name a function that does
+;;;;
+;;;; The statements of the top level, and the values of its definitions, are
+;;;; main's in all of these.  The tables of write-analysis.scm come first
+;;;; (compute-param-liveness!).
+
+(require (only-in "rewrite-cxx.scm" vref-root sexp-has? flatten-symbols value-tails map-subexprs program-forms names-bound-in))
+(require (only-in "write-analysis.scm" row-alias-root alias-roots value-names value-roots non-mutating-heads kind-by-type))
+(require (only-in "alpha-conv.scm" translated-primitive?))
+
+(provide follow-vectors! one-vector in-holders fn-globals-read fn-globals-written fn-acts-unseen output-heads calling-heads)
+
+(define in-holders '|what a holder has|)
+(define same-vector (make-hasheq))      ; function, or #t for every function -> name -> names
+(define given (make-hasheq))            ; function -> name -> (group . name) ..
+(define fn-globals-read (make-hasheq))
+(define fn-globals-written (make-hasheq))
+(define fn-acts-unseen (make-hasheq))   ; function -> #t
+(define classes (make-hash))            ; (function . name) -> what ONE-VECTOR found
+(define (near table f x) (hash-ref (hash-ref table f #hasheq()) x '()))
+(define output-heads '(display write newline write-string print))
+(define calling-heads '(map for-each vector-map vector-for-each)) ; they call their first argument
+
+;; The names in the function F that may be the vector X at some time, X
+;; included: along the pairs, and through one group once.
+(define (one-vector f x) (hash-ref! classes (cons f x) (lambda () (names-beside f x '()))))
+;; ... through none of the groups of THROUGH
+(define (names-beside f x through)
+  (define seen (make-hasheq))           ; name -> the lists of groups it was reached through
+  (define found '())
+  (let reach ([x x] [through through])
+    (define before (hash-ref seen x '()))
+    (unless (ormap (lambda (gs) (andmap (lambda (g) (memq g through)) gs)) before)
+      (when (null? before) (set! found (cons x found)))
+      ;; a name reached in many ways may be reached in any
+      (let ([through (if (> (length before) 3) '() through)])
+        (hash-set! seen x (cons through before))
+        (for* ([t (list f #t)] [y (near same-vector t x)]) (reach y through))
+        (for ([g (near given f x)] #:unless (memq (car g) through)) (reach (cdr g) (cons (car g) through))))))
+  (reverse found))
+
+;; The variables that take each other's vectors in E, (let ((t a)) (set! a b)
+;; (set! b t) REST ..), and REST, which has no t; or #f.  No two of them are
+;; one vector for that, but what else had the vector of one has that of
+;; another then.
+(define (exchanged e)
+  (match e
+    [`(let ((,(? symbol? ts) ,(? symbol? vs)) ...) (set! ,(? symbol? xs) ,(? symbol? ys)) ..1 ,rest ...)
+     (define (had x has) (cond [(assq x has) => cdr] [else x]))
+     (define has (for/fold ([has (map cons ts vs)]) ([x xs] [y ys]) (cons (cons x (had y has)) has)))
+     (define all (remove* ts (remove-duplicates xs)))
+     (define now (map (lambda (x) (had x has)) all))
+     (and (pair? all) (not (sexp-has? rest ts)) (not (check-duplicates now)) (andmap (lambda (x) (memq x all)) now) (cons all rest))]
+    [_ #f]))
+
+;; E with (scm2cpp-keep B), a box that only lives longer for it, as B
+(define (without-keeps e)
+  (match e [`(scm2cpp-keep ,b) (without-keeps b)] [(cons a b) (cons (without-keeps a) (without-keeps b))] [_ e]))
+
+;; Fills the tables for the program PROG.
+(define (follow-vectors! prog)
+  (define forms (map without-keeps (program-forms prog)))
+  (for ([t (list same-vector given fn-globals-read fn-globals-written fn-acts-unseen classes)]) (hash-clear! t))
+  (define (note! t f xs) (hash-update! t f (lambda (l) (remove-duplicates (append xs l))) '()))
+
+  ;;;; ---- the names ----
+  (define globals (make-hasheq))        ; the variables of the top level
+  (define boxes (make-hasheq))          ; variable -> is it a box
+  (define callable (make-hasheq))       ; the name of a function, or loop -> what it stands for: (function . parameters), or a name
+  (define assigned (make-hasheq))       ; the variables given something later
+  (define handed (make-hasheq))         ; the names that stand elsewhere than at the head of a call
+  (define (global? x) (hash-ref globals x #f))
+  (define (top? x) (or (eq? x in-holders) (global? x)))
+  (define (box? x) (hash-ref! boxes x (lambda () (eq? (kind-by-type x) 'box))))
+  (define (stands-for! name what) (hash-update! callable name (lambda (l) (cons what l)) '()))
+  (for ([d forms])
+    (match d
+      [`(define (,(? symbol? f) . ,ps) ,_ ...) (stands-for! f (cons f ps))]
+      [`(define ,(? symbol? x) ,_) (hash-set! globals x #t)]
+      [_ (void)]))
+  (define functions (cons 'main (remq 'main (hash-keys callable))))
+  (define (function? f) (memq f functions))
+  (let find ([e forms])
+    (match e
+      [`(scm2cpp-unbox ,(? symbol? b)) (hash-set! boxes b #t)]
+      [(cons a b) (find a) (find b)]
+      [_ (void)]))
+  ;; The vectors that E may be, given to X: the variables that have them, an
+  ;; array for its row, and IN-HOLDERS where a box is from somewhere else.
+  (define (from-holder x e)
+    (define (elsewhere? e boxed?)       ; e is a box, or a vector
+      (ormap (match-lambda
+               [`(scm2cpp-unbox ,b) (elsewhere? b #t)]
+               [`(scm2cpp-box ,_) #f]
+               [`(vector-ref ,v ,_) (or boxed? (elsewhere? v #f))]
+               [t (and boxed? (pair? t))])
+             (value-tails (list e))))
+    (if (elsewhere? e (and x (box? x))) (list in-holders) '()))
+  (define (argument-names x e) (append (value-roots e) (from-holder x e)))
+  ;; ... for a variable; a row that is no reference is a copy
+  (define (value-variables x e) (remq x (remove-duplicates (append (filter symbol? (value-names e)) (from-holder x e)))))
+
+  ;;;; ---- what happens to vectors ----
+  (define calls '())                    ; (function callee . its arguments for the parameters PS)
+  (define kept '())                     ; (function variable . names): what a variable, or a holder, gets
+  (define exchanges '())                ; (function . variables)
+  (define touched '())                  ; (function . names): what a call may write
+  (define lambdas '())                  ; (function . parameters)
+  (define uses (make-hasheq))           ; function -> the functions it names
+  (define (near! t f x e)
+    (define names (hash-ref! t f make-hasheq))
+    (define l (hash-ref names x '()))
+    (unless (member e l) (hash-set! names x (cons e l)) (set! changed? #t)))
+  (define changed? #f)
+  (define (one! f a b)
+    (define where (if (and (top? a) (top? b)) #t f))
+    (unless (eq? a b) (near! same-vector where a b) (near! same-vector where b a)))
+  (define (give! f group p x) (near! given f p (cons group x)) (near! given f x (cons group p)))
+  (for* ([(x l) row-alias-root] [e l]) (one! (car e) x (cdr e)))
+  ;; X has the value of V, in the function F: a lambda's name, perhaps
+  (define (name-function! x f v)
+    (define ts (map (match-lambda [`(lambda ,ps . ,_) (cons f ps)] [(? symbol? y) y] [_ #f]) (value-tails (list v))))
+    (when (and (pair? ts) (andmap values ts)) (for ([t ts]) (stands-for! x t))))
+
+  (define (read-form! f body local?)
+    (define (call! h args-for) (set! calls (cons (list* f h args-for) calls)))
+    (define (keep! x names) (unless (null? names) (set! kept (cons (list* f x names) kept))))
+    ;; the value of E goes into a holder, or back to whoever called
+    (define (put! e) (keep! in-holders (filter (lambda (t) (and (symbol? t) (box? t))) (value-tails (list e)))))
+    (define (start! x v)
+      (name-function! x f v)
+      (for ([y (value-variables x v)]) (one! f x y)))
+    ;; the variables XS of a loop get the values of ES at once
+    (define (start-loop! xs es) (call! (cons f xs) (lambda (ps) es)))
+    ;; variables of the top level that change places, or local ones; of the
+    ;; two kinds together each is taken to get the other's
+    (define (turned e)
+      (define x (exchanged e))
+      (and x (let ([tops (filter global? (car x))]) (or (null? tops) (= (length tops) (length (car x))))) x))
+    (define (walk e)
+      (match e
+        [(app turned (cons xs rest))
+         (set! exchanges (cons (cons f xs) exchanges))
+         (note! fn-globals-written f (filter global? xs))
+         (for-each walk rest)]
+        [_ (look! e) (map-subexprs (lambda (x) (walk x) x) e) (void)]))
+    (define (look! e)
+      (match e
+        [(? symbol?) (hash-set! handed e #t)]
+        [`(quote ,_) (void)]
+        [`(let ,(? symbol? loop) ((,(? symbol? xs) ,inits) ...) ,_ ...)
+         (stands-for! loop (cons f xs))
+         (start-loop! xs inits)]
+        [`(do ((,(? symbol? xs) ,inits ,steps ...) ...) ,_ ...)
+         (start-loop! xs inits)
+         (start-loop! xs (for/list ([x xs] [s steps]) (if (pair? s) (car s) x)))]
+        [`(,(or 'let 'let* 'letrec) ((,(? symbol? xs) ,vs) ...) ,_ ...) (for-each start! xs vs)]
+        [`(define ,(? symbol? x) ,v) (start! x v)]
+        [(or `(lambda ,ps ,_ ... ,v) `(define (,(? symbol?) . ,ps) ,_ ... ,v))
+         (set! lambdas (cons (cons f ps) lambdas))
+         (when (eq? (car e) 'define) (stands-for! (caadr e) (cons f ps)))
+         (put! v)]
+        [`(,(or 'set! 'scm2cpp-set-box!) ,(? symbol? x) ,v)
+         (hash-set! assigned x #t)
+         (keep! x (value-variables x v))
+         (when (global? x) (note! fn-globals-written f (list x)))]
+        [`(,(? symbol? h) ,args ...)
+         (cond [(or (hash-has-key? callable h) (local? h) (global? h)) (call! h (lambda (ps) args))]
+               ;; it calls what it is handed, as a binding's op may, with the
+               ;; other arguments, or with what is in them
+               [(or (memq h calling-heads) (not (translated-primitive? h)))
+                (define any `(cond ,@(map (lambda (a) `(else ,a)) args) (else (scm2cpp-unbox (an element)))))
+                (for* ([a (if (memq h calling-heads) (take args 1) args)] [t (value-tails (list a))] #:when t)
+                  (call! t (lambda (ps) (map (lambda (p) any) ps))))]
+               [(memq h (cons 'force output-heads)) (hash-set! fn-acts-unseen f #t)])
+         ;; a call that may write an argument, or a write form
+         (unless (memq h non-mutating-heads)
+           (set! touched (cons (cons f (append-map (lambda (a) (argument-names #f a)) args)) touched))
+           (note! fn-globals-written f (filter global? (append-map (lambda (a) (alias-roots a f)) args))))
+         (match e
+           [(or `(hash-set! ,_ ,_ ,v) `(hash-ref ,_ ,_ ,v) `(vector-set! ,_ ,_ ,v) `(memo-call ,_ ,v ,_ ...) `(cons ,v ,_)
+                `(make-list ,_ ,v) `(make-vector ,_ ,v) `(vector-fill! ,_ ,v))
+            (put! v)]
+           [`(,(or 'list 'vector) ,vs ...) (for-each put! vs)]
+           [`(scm2cpp-unbox ,(? pair?)) (note! fn-globals-read f (list in-holders))]
+           [_ (void)])]
+        [`(,(? pair? h) ,args ...)
+         (for ([t (value-tails (list h))]) (call! t (lambda (ps) args)))]
+        [_ (void)]))
+    (let ([syms (remove-duplicates (flatten-symbols body))])
+      (note! uses f (filter function? syms))
+      (note! fn-globals-read f (filter global? syms)))
+    (for-each walk body)
+    (put! (last body)))
+  (for ([d forms])
+    (define locals (names-bound-in d))
+    (define (local? x) (memq x locals))
+    (match d
+      [`(define (,(? symbol? f) . ,_) ,body ..1) (read-form! f body local?)]
+      [`(define ,(? symbol? x) ,v)
+       ;; a box, or the name of what is in one; anything else is a copy
+       (define names (value-variables x v))
+       (when (or (box? x) (memq in-holders names) (ormap box? names)) (set! kept (cons (list* 'main x names) kept)))
+       (name-function! x 'main v)
+       (read-form! 'main (list v) local?)]
+      [_ (read-form! 'main (list d) local?)]))
+
+  ;;;; ---- where it goes ----
+  ;; The functions that the name H stands for, (function . parameters) each;
+  ;; #f for a function value that may be anything: any function, or lambda,
+  ;; that is not only called by its name.
+  (define (meant h [through '()])
+    (define ts (hash-ref callable h #f))
+    (cond [(memq h through) '()]
+          [(or (not ts) (hash-ref assigned h #f)) #f]
+          [else (define all (map (lambda (t) (if (symbol? t) (meant t (cons h through)) (list t))) ts))
+                (and (andmap values all) (append* all))]))
+  (define (functions-of ts) (filter pair? ts))
+  (define named (list->seteq (map cdr (functions-of (append* (hash-values callable))))))
+  (define anyone
+    (append (filter (lambda (l) (not (set-member? named (cdr l)))) lambdas)
+            (append* (for/list ([(name ts) callable] #:when (or (hash-ref handed name #f) (hash-ref assigned name #f))) (functions-of ts)))))
+  ;; those that a call of H may reach: a name, a lambda, a loop
+  (define (reached h)
+    (match h
+      [(? symbol?) (or (meant h) anyone)]
+      [`(lambda ,ps . ,_) (filter (lambda (l) (eq? (cdr l) ps)) lambdas)]
+      [(cons (? symbol?) (? list?)) #:when (memq (car h) functions) (list h)]
+      [_ anyone]))
+  ;; one of the program's functions, not a loop or a lambda in it
+  (define (program-function? t) (ormap (lambda (c) (eq? (cdr c) (cdr t))) (functions-of (hash-ref callable (car t) '()))))
+  ;; Is what H does, called in F, in F's text, or a function's named there?
+  (define (shown? f h)
+    (match h
+      [(? symbol?) (define ts (meant h))
+                   (and ts (andmap (lambda (t) (or (eq? (car t) f) (and (program-function? t) (memq (car t) (hash-ref uses f '()))))) ts))]
+      [`(lambda . ,_) #t]
+      [(cons g _) (eq? g f)]
+      [_ #f]))
+  (for ([c calls] #:unless (shown? (car c) (cadr c))) (hash-set! fn-acts-unseen (car c) #t))
+  ;; each call as (function targets . the names of each argument)
+  (define sites
+    (append*
+     (for/list ([c calls])
+       (match-define (list* f h args-for) c)
+       (define targets (filter (lambda (t) (and (list? (cdr t)) (= (length (cdr t)) (length (args-for (cdr t)))))) (reached h)))
+       (for/list ([ts (group-by (lambda (t) (map box? (cdr t))) targets)])
+         (define ps (cdar ts))
+         (list* f ts (map argument-names ps (args-for ps)))))))
+  (define (class-of f names) (remove-duplicates (append-map (lambda (x) (one-vector f x)) names) eq?))
+  ;; one name of the top level for those that may be one vector
+  (define heads (make-hasheq))
+  (define (head? x)
+    (eq? x (hash-ref! heads x (lambda () (first (sort (one-vector #t x) symbol<?))))))
+  ;; the variables of the top level, and holders, that G puts the vector of its parameter P into
+  (define places (make-hash))
+  (define (put-into g ps p)
+    (hash-ref! places (cons g p) (lambda () (filter (lambda (x) (and (top? x) (head? x))) (names-beside g p (list ps))))))
+  ;; what the variable X of a loop had when another was given its vector
+  (define (had f x) (append (near same-vector f x) (map cdr (near given f x))))
+  ;; the lambdas that another function calls, and what each function hands to others
+  (define called-elsewhere
+    (remove-duplicates (for*/list ([s sites] [t (cadr s)] #:when (and (not (eq? (car s) (car t))) (memf (lambda (l) (eq? (cdr l) (cdr t))) lambdas))) t)))
+  (define (handed-out f)
+    (append* (for/list ([s sites] #:when (and (eq? (car s) f) (ormap (lambda (t) (not (eq? (car t) f))) (cadr s)))) (append* (cddr s)))))
+  (for* ([k kept] [y (cddr k)]) (one! (car k) (cadr k) y))
+  (let fix ()
+    (set! changed? #f)
+    (for ([t (list classes heads places)]) (hash-clear! t))
+    (for ([s sites])
+      (match-define (list* f targets args) s)
+      (define cs (map (lambda (names) (class-of f names)) args))
+      ;; the arguments that may be one vector
+      (define twins
+        (for*/list ([(c i) (in-indexed cs)] [(names j) (in-indexed args)] #:when (and (< i j) (ormap (lambda (x) (memq x c)) names)))
+          (cons i j)))
+      (for ([t targets])
+        (match-define (cons g ps) t)
+        (cond
+          ;; a loop, or a lambda, of F itself: F's names are names there
+          [(and (eq? f g) (not (program-function? t)))
+           (for* ([(p names) (in-parallel ps args)] [n names] [x (if (memq n ps) (had f n) (list n))] #:unless (memq x ps))
+             (give! g ps p x))]
+          ;; another function knows the variables of the top level alone; where
+          ;; it puts what it is given, it is for F, too
+          [else
+           (for ([p ps] [c cs] [names args])
+             (for ([x (in-list c)] #:when (and (top? x) (head? x))) (give! g ps p x))
+             (for* ([x (put-into g ps p)] [y names]) (one! f x y)))])
+        (for ([ij twins]) (one! g (list-ref ps (car ij)) (list-ref ps (cdr ij))))))
+    ;; a lambda that another function calls may be given what F hands out
+    (for* ([l called-elsewhere] [x (handed-out (car l))] #:unless (memq x (cdr l)) [p (cdr l)]) (give! (car l) (cdr l) p x))
+    ;; what a variable of the top level, or a holder, is given it has in every function
+    (for* ([k kept] #:when (top? (cadr k)) [y (class-of (car k) (cddr k))] #:when (and (top? y) (head? y)))
+      (one! #t (cadr k) y))
+    ;; variables that change places: what is said of one is said of the others
+    (for* ([e exchanges] [f (if (global? (cadr e)) (cons #t functions) (list (car e)))] [x (cdr e)] [y (cdr e)] #:unless (eq? x y))
+      (for ([z (near same-vector f x)]) (one! f y z))
+      (for ([g (near given f x)])
+        (if (memq x (car g)) (one! f y (cdr g)) (give! f (car g) (cdr g) y))))
+    (when changed? (fix)))
+
+  ;;;; ---- what a call of a function does ----
+  (for ([f functions] #:when (or (pair? (near same-vector f in-holders)) (pair? (near given f in-holders))))
+    (note! fn-globals-read f (list in-holders)))
+  (for ([t touched] #:when (memq in-holders (class-of (car t) (cdr t))))
+    (note! fn-globals-written (car t) (list in-holders)))
+  (let fix ()
+    (define more? #f)
+    (for* ([(f gs) uses] [g gs])
+      (for ([t (list fn-globals-read fn-globals-written)])
+        (define old (hash-ref t f '()))
+        (note! t f (hash-ref t g '()))
+        (unless (= (length old) (length (hash-ref t f '()))) (set! more? #t)))
+      (when (and (hash-ref fn-acts-unseen g #f) (not (hash-ref fn-acts-unseen f #f)))
+        (hash-set! fn-acts-unseen f #t)
+        (set! more? #t)))
+    (when more? (fix))))
+
+(module+ test
+  (require rackunit (only-in "write-analysis.scm" compute-param-liveness! types-by!))
+  (define (follow! . forms)
+    (define prog `(begin ,@forms))
+    (compute-param-liveness! prog)
+    (follow-vectors! prog))
+  (define (one? f x y) (and (memq y (one-vector f x)) #t))
+  (define new '(make-vector 9 0.0))
+  (define new-box `(scm2cpp-box ,new))
+  ;; a let's name, a row, a choice, an assignment; not a copy
+  (follow! '(define (f m a b c k)
+              (let ((d a) (r (vector-ref m 1)) (e (vector-copy a)) (g (if (< k 3) b c)))
+                (vector-set! d 0 (vector-ref r 0)) (vector-set! e 0 (vector-ref g 0)) (set! k a))))
+  (check-equal? (map (lambda (x y) (one? 'f x y)) '(d r e g g b k d) '(a m a b c c d k)) '(#t #t #f #t #t #t #t #t))
+  (check-false (one? 'f 'a 'm))
+  ;; two parameters: one vector if a call gives them one, not because each has
+  ;; A at some time; a name of the caller's is none here
+  (define (calls . cs)
+    (follow! `(define a ,new) `(define b ,new) '(define (g u v) (h v u)) '(define (h x y) (vector-set! x 0 (vector-ref y 0)))
+             `(define (main) (let ((c ,new)) ,@cs 0))))
+  (calls '(g a b) '(g b a) '(g a c))
+  (check-equal? (map (lambda (x y) (one? 'g x y)) '(u u u v u) '(v a b b c)) '(#f #t #t #t #f))
+  (check-equal? (list (one? 'h 'x 'y) (one? 'h 'x 'a)) '(#f #t))
+  (calls '(g a b) '(let ((d c)) (g c d)))
+  (check-equal? (list (one? 'g 'u 'v) (one? 'h 'x 'y)) '(#t #t))
+  ;; the variables of a loop, likewise: X and Y take turns, Z and W; but V
+  ;; has what U had when that is B's for the second time
+  (follow! '(define (f a b n)
+              (do ((k 0 (+ k 1)) (x a y) (y b x)) ((= k n)) (vector-set! x 0 1.0))
+              (let turn ((k 0) (z a) (w b)) (if (< k n) (begin (vector-set! w 0 1.0) (turn (+ k 1) w z)) 0))
+              (do ((k 0 (+ k 1)) (u a b) (v b u)) ((= k n)) (vector-set! u 0 1.0))))
+  (check-equal? (map (lambda (x y) (one? 'f x y)) '(x x x y x z z u) '(y a b a z w b v)) '(#f #t #t #t #t #f #t #t))
+  (follow! '(define (f a b n) (do ((k 0 (+ k 1)) (x a b) (y b)) ((= k n)) (vector-set! x 0 1.0))))
+  (check-true (one? 'f 'x 'y))
+  ;; two variables of the top level by what one function does; variables
+  ;; that change places are as many vectors, but D has what A had
+  (define (elsewhere way . more)
+    (apply follow! `(define a ,new-box) `(define b ,new-box) `(define c ,new-box) '(define h (make-hash))
+           `(define (way!) ,way) '(define (g u) (vector-set! u 0 1.0)) '(define (main) (way!) (g (scm2cpp-unbox a)) (g (scm2cpp-unbox b)) 0) more))
+  (for ([way '((set! a b) (begin (set! a c) (set! b c)) (begin (hash-set! h 0 b) (set! a (hash-ref h 0))) (let ((t a)) (set! b t)))])
+    (elsewhere way)
+    (check-equal? (list (one? 'main 'a 'b) (one? 'g 'u 'b)) '(#t #t)))
+  (for ([way '((set! a (scm2cpp-box (vector-copy (scm2cpp-unbox b)))) (let ((t a)) (set! a b) (set! b t)) (let ((t a)) (set! a b) (set! b c) (set! c t) 0))])
+    (elsewhere way)
+    (check-false (one? 'main 'a 'b)))
+  (elsewhere '(let ((t a)) (set! a b) (set! b t)) '(define (keep!) (let ((d a)) (way!) (vector-set! (scm2cpp-unbox d) 0 1.0))))
+  (check-equal? (list (one? 'keep! 'd 'a) (one? 'keep! 'd 'b) (one? 'keep! 'd 'c)) '(#t #t #f))
+  ;; ... a let whose own variable is given another vector exchanges nothing
+  (follow! '(define (f a b) (let ((t a)) (set! t b) (vector-set! a 0 1.0))))
+  (check-equal? (map (lambda (x) (one? 'f 't x)) '(a b)) '(#t #t))
+  ;; what is done with a parameter is done with the caller's vector, a
+  ;; caller's of that, and one of the caller's names for it
+  (types-by! (lambda (e) (and (memq e '(x y)) 'box)))
+  (elsewhere '0 '(define (put! v) (set! a v)) '(define (two! w) (put! w)) '(define (pick x y) (if (> 1 0) x y))
+             `(define (f) (let ((p ,new-box) (q ,new-box) (r ,new-box)) (let ((s p)) (two! p) (let ((z (pick q r))) (g (scm2cpp-unbox z)))))))
+  (check-equal? (map (lambda (x y) (one? 'f x y)) '(p s p z z q) '(a a q q r a)) '(#t #t #f #t #t #f))
+  (types-by! (lambda (e) #f))
+  ;; a lambda gets what it is called with: here, by another function, by a
+  ;; builtin; one that is called by its name alone gets nothing else
+  (follow! '(define (call fn v) (fn v)) '(define b (make-vector 9 0.0))
+           '(define (f a c l)
+              (let ((g (lambda (x y) (vector-set! x 0 (vector-ref y 0)))) (k (lambda (z) (vector-set! z 0 1.0))) (e (lambda (u w) (vector-set! u 0 (vector-ref w 0)))))
+                (g a c) (call k a) (call (lambda (o) 0) b) (for-each e l l))))
+  (check-equal? (map (lambda (x y) (one? 'f x y)) '(x y x z o u x) '(a c y a b w z)) '(#t #t #f #t #t #t #t))
+  (check-equal? (list (one? 'f 'x 'b) (one? 'f 'z 'b) (one? 'f 'u in-holders)) '(#f #t #t))
+  ;; tables, lists, promises, results in a box: of two vectors from there
+  ;; nobody knows that they are not one; who reads one, or writes one, does so
+  ;; for all of them
+  (follow! '(define (f h l) (let ((a-box (hash-ref h 0)) (b-box (car l))) (let ((a (scm2cpp-unbox a-box)) (b (scm2cpp-unbox b-box))) (g a b))))
+           '(define (g a b) (vector-set! a 0 (vector-ref b 1)))
+           `(define (k n) (let ((c ,new) (d ,new)) (g c c) (g c d)))
+           '(define (get h i) (vector-ref (scm2cpp-unbox (hash-ref h 0)) i))
+           '(define (size h) (hash-count h)) '(define (main) 0))
+  (check-equal? (list (one? 'f 'a 'b) (one? 'f 'a-box in-holders) (one? 'g 'b in-holders) (one? 'g 'a 'b) (one? 'k 'c 'd)) '(#t #t #t #t #f))
+  (check-equal? (map (lambda (f) (hash-ref fn-globals-read f '())) '(f g get size)) `((,in-holders) (,in-holders) (,in-holders) ()))
+  (check-equal? (map (lambda (f) (hash-ref fn-globals-written f '())) '(f g get size)) `((,in-holders) (,in-holders) () ()))
+  ;; the variables of the top level that a function touches, and the
+  ;; functions it calls
+  (follow! '(define t (make-vector 9 0)) '(define s 0) '(define (put! i) (vector-set! t i 1) s) '(define (both i) (put! i)) '(define (count!) (set! s (+ s 1))))
+  (check-equal? (map (lambda (f) (list (sort (hash-ref fn-globals-read f '()) symbol<?) (hash-ref fn-globals-written f '()))) '(put! both count!)) '(((s t) (t)) ((s t) (t)) ((s) (s))))
+  ;; what no table tells: output, promises, a function value that may be
+  ;; anything, and those who name one that does such a thing; not a lambda
+  ;; of the function's own, or one of the program's functions, by any name
+  (follow! '(define g (make)) '(define (make) (lambda () 0)) '(define (sq x) (* x x))
+           '(define (prints) (newline)) '(define (forces p) (force p)) '(define (calls k) (k)) '(define (calls-row v) ((vector-ref v 0))) '(define (calls-global) (g))
+           '(define (maps k l) (map k l)) '(define (changed) (let ((c (lambda () 0))) (set! c g) (c))) '(define (through l) (maps sq l)) '(define (hands l) (for-each prints l))
+           '(define (own l) (let ((k (lambda (x) (sq x)))) (let ((m (if (> 1 0) k sq))) (map m l) (map (let ((n (lambda (x) x))) n) l) (+ (k 1) (m 2) ((lambda (x) x) 3)))))
+           '(define (loops n) (let turn ((k 0)) (if (< k n) (+ 1 (turn (+ k 1))) 0))))
+  (check-equal? (sort (hash-keys fn-acts-unseen) symbol<?) '(calls calls-global calls-row changed forces hands maps prints through))
+  ;; many loops over the same vectors: an answer in time, too many names
+  ;; rather than too few
+  (follow! `(define (f a b)
+              ,(for/fold ([e '(vector-set! x0 0 1.0)]) ([i 16])
+                 (define (v s j) (string->symbol (format "~a~a" s j)))
+                 `(do ((,(v 'k i) 0 (+ ,(v 'k i) 1)) (,(v 'x i) ,(if (= i 15) 'a (v 'x (+ i 1))) ,(v 'y i)) (,(v 'y i) ,(if (= i 15) 'b (v 'y (+ i 1))) ,(v 'x i))) ((= ,(v 'k i) 3)) ,e))))
+  (check-equal? (list (one? 'f 'x0 'a) (one? 'f 'x0 'b)) '(#t #t)))

@@ -16,11 +16,15 @@
 ;;;;                         makes it is a variable
 ;;;;   long-lived-vectors    what it reads is in a box, a heap cell that
 ;;;;                         every copy of the closure holds
+;;;;
+;;;; The second writes the boxes that held-vectors.scm asks for as well: of
+;;;; vectors that tables, lists, promises and arrays hold, or two names share.
 
 (require "rewrite-cxx.scm")
 (require (only-in "rewrite-forms.scm" body-defined assigned-names))
 (require (only-in "alpha-conv.scm" translated-primitive?))
 (require (only-in "scope.scm" resolve-scopes unresolve-scopes scope-local? scope-spelling scope-respell))
+(require "held-vectors.scm")
 
 (provide long-lived-closures long-lived-vectors)
 
@@ -43,7 +47,7 @@
 
 (define (name-set l) (let ([h (make-hasheq)]) (for ([x l]) (hash-set! h x #t)) h))
 ;; the builtins whose value holds what their arguments hold
-(define carriers '(vector list cons append make-vector make-list vector-copy vector-ref
+(define carriers '(vector list cons append make-vector make-list vector-copy scm2cpp-kept vector-ref
 		   list-ref list-tail car cdr hash-ref make-promise))
 ;; the variable the statement E gives something, and what: (x . v), or #f
 (define (put e)
@@ -58,24 +62,26 @@
   (define (of v) (choices v boxed?))
   (match v
     [`(if ,_ ,a ,b) (append (of a) (of b))]
+    [`(hash-ref ,h ,k ,d) (cons `(hash-ref ,h ,k) (of d))]
     [(list 'cond (list _ ..1 es) ... (list 'else _ ... e)) (append (append-map of es) (of e))]
-    [(list 'begin _ ... e) (of e)]
+    [(or (list 'begin _ ... e) (list 'scm2cpp-kept e)) (of e)]
     [(or (list 'let (? list?) _ ... e) (list* 'do _ (list _ _ ... e) _)) (let ([l (of e)]) (if (ormap boxed? l) l (list v)))]
+    [(list 'let (? symbol? f) _ _ ... e)	; not the loop's next round
+     (let ([l (filter (lambda (t) (not (and (pair? t) (eq? (car t) f)))) (of e))]) (if (ormap boxed? l) l (list v)))]
     [_ (list v)]))
 ;; Of FORMS, which are between resolve-scopes and unresolve-scopes:
 ;;   BOXED  the variables to box, a table;
 ;;   GIVES  the functions whose value is then a box, a table;
 ;;   KEPT   the local functions that live on, a table;
 ;;   CALLS  the calls to replace, each with the function's (params . body);
-;;   NOTES  (x . how), what is read after it is gone and cannot be helped.
-(define (long-lived forms)
+;;   NOTES  (x . how), what is read after it is gone and cannot be helped;
+;;   LATER  the parameters that a closure reads when the function is left.
+;; H: the boxes that what holds vectors asks for (held-vectors).
+(define (long-lived forms [H no-held-vectors])
   (define (add! table x v) (hash-update! table x (lambda (l) (cons v l)) '()))
   (define functions (make-hasheq))	; name, or lambda expression -> (params . body)
   (define bound (make-hasheq))		; variable -> what it is bound to: a loop's to the next ones, too, a parameter to the arguments
   (define given (make-hasheq))		; variable, no parameter -> that, what it is set to, what is put into it
-  (define sets (make-hasheq))		; variable -> what it is set to
-  (define stored (make-hasheq))		; variable -> what is put into its vector
-  (define rows-written (make-hasheq))	; a variable, into a row of which something is put -> #t
   (define loops (make-hasheq))		; a named let -> #t
   (define turning (make-hasheq))	; a variable of a loop -> #t
   (define (bind! x vs turns?)
@@ -95,10 +101,7 @@
          (for ([x xs] [v vs]) (bind! x (list v) #t))]
         [(list* (and h (or 'let 'let* 'letrec 'letrec* 'do)) (list (list* xs vss) ...) _)
          (for ([x xs] [vs vss]) (bind! x vs (eq? h 'do)))]
-        [(app put (cons x v))
-	 (add! given x v)
-	 (add! (if (eq? (car e) 'set!) sets stored) x v)
-	 (when (pair? (cadr e)) (hash-set! rows-written x #t))]
+        [(app put (cons x v)) (add! given x v)]
         [_ (void)])))
   (define heads (make-hasheq))		; how often a name is called
   (walk-forms forms
@@ -222,10 +225,11 @@
 			  (list vector-operators list-operators table-operators)
 			  (list fresh-vector? made-list? made-table?))))
   (define (container? x) (hash-ref containers x #f))
-  ;; is V's value a vector of its own, not one that has another name?
+  ;; is V's value a vector of its own, not one that has another name?  What
+  ;; a table or a list holds without a box is a copy
   (define (made? v)
     (define inside (names-bound-in v))
-    (andmap (lambda (t) (match t [(? symbol?) (memq t inside)] [(list* (or 'vector-ref 'list-ref 'car 'hash-ref 'quote) _) #f] [_ (pair? t)]))
+    (andmap (lambda (t) (match t [(? symbol?) (memq t inside)] [(list* (or 'vector-ref 'quote) _) #f] [_ (pair? t)]))
 	    (value-tails (list v))))
   ;; The variables of a scope in E, or in a function E calls, whose very
   ;; vector E's value is.
@@ -332,13 +336,15 @@
   ;; A variable that is wanted has a box if each vector it is given has one,
   ;; or is made on the spot; given vectors by set!, it has one of its own.
   (define boxed (hash-copy wanted))
+  (for ([x (in-hash-keys (held-variables H))]) (hash-set! boxed x #t))
   (define (boxed? x) (hash-ref boxed x #f))
   (define (box-for? x)
     (define f (hash-ref parameters x #f))
-    (and (or (not f) (and (only-called? f) (pair? (of bound x))))
-	 (or (scope-local? x) (not (hash-ref again x #f)))
-	 (for*/and ([v (of bound x)] [c (if (hash-ref again x #f) (list v) (choices v boxed?))])
-	   (if (symbol? c) (and (boxed? c) (not (hash-ref again x #f)) (not (hash-ref again c #f))) (made? c)))))
+    (or (held-variable? H x)
+	(and (or (not f) (and (only-called? f) (pair? (of bound x))))
+	     (or (scope-local? x) (not (hash-ref again x #f)))
+	     (for*/and ([v (of bound x)] [c (if (hash-ref again x #f) (list v) (choices v boxed?))])
+	       (if (symbol? c) (and (boxed? c) (not (hash-ref again x #f)) (not (hash-ref again c #f))) (made? c))))))
   (let narrow ()
     (define out (filter (lambda (x) (not (box-for? x))) (hash-keys boxed)))
     (for ([x out]) (hash-remove! boxed x))
@@ -356,7 +362,9 @@
 		    "it may be one of several vectors; let the closure read a copy")))))
   ;; A function whose value is a vector that has a box gives the box.
   (define gives (make-hasheq))
-  (define (box? c) (if (symbol? c) (boxed? c) (match c [(cons (? symbol? f) _) (hash-ref gives f #f)] [_ #f])))
+  (define (box? c)
+    (or (held-fetch? H c) (held-call? H c)
+	(if (symbol? c) (boxed? c) (match c [(cons (? symbol? f) _) (hash-ref gives f #f)] [_ #f]))))
   (let more ()
     (define new
       (for/list ([(f d) functions]
@@ -367,28 +375,7 @@
     (for ([f new]) (hash-set! gives f #t))
     (when (pair? new) (more)))
   ;; ... and where it cannot, or no box can take it, there are two vectors:
-  ;; that is the same unless one of them is written
-  (define F (vector-flow forms))
-  (define (row-written? x) (or (hash-ref rows-written x #f) (ormap (lambda (y) (written? F y)) (hash-ref (flow-flows F) x '()))))
-  (define (closure-writes? x)
-    (for/or ([(f d) functions] #:when (and (not (hash-ref loops f #f)) (memq x (of free f))))
-      (let/ec return
-	(walk-forms (cdr d)
-	  (lambda (e)
-	    (match e
-	      [(app put (cons (? (lambda (y) (eq? y x))) _)) (return #t)]
-	      [(cons (? function?) args) #:when (memq x args) (return #t)]
-	      [_ (void)])))
-	#f)))
-  (define (copied! t x written?)
-    (when (or written? (closure-writes? x))
-      (note! t "~a has a copy of a vector that a closure reads: what is written to the one does not reach the other")))
-  (for* ([(x ts) takers] #:when (boxed? x) [t ts])
-    (unless (and (boxed? t)
-		 (for*/and ([v (of bound t)] [c (choices v box?)]) (or (box? c) (not (memq x (brought c))))))
-      (copied! t x (written? F t))))
-  (for* ([(t vs) sets] [v vs] [x (brought v)] #:when (boxed? x)) (copied! t x (written? F t)))
-  (for* ([(t vs) stored] [v vs] [x (brought v)] #:when (boxed? x)) (copied! t x (row-written? t)))
+  ;; held-vectors has asked whether that is the same
 
   ;; A call that hands such a vector to the function whose closure reads
   ;; it, unless what it gives back is called on the spot.
@@ -409,7 +396,9 @@
         [(cons (? symbol? h) (? list? args)) #:when (not (hash-ref on-the-spot e #f))
 	 (match (functions-of h) [(list (? values f)) (call! e f args)] [_ (void)])]
         [_ (void)])))
-  (values boxed gives kept calls (reverse notes)))
+  (define later
+    (for*/list ([(f d) functions] #:unless (hash-ref loops f #f) [l (in-value (later-of f))] [p (car d)] #:when (and (memq p l) (container? p))) p))
+  (values boxed gives kept calls (reverse notes) later))
 
 ;; E with a symbol of its own for each of the names OWN
 (define (renewed own e)
@@ -434,7 +423,7 @@
 		   [else (map-subexprs walk e)])))
 	 forms))
   (define (settled forms)
-    (let-values ([(boxed gives kept calls notes) (long-lived forms)])
+    (let-values ([(boxed gives kept calls notes later) (long-lived forms)])
       (cond [(positive? (hash-count calls)) (settled (first-call calls forms))]
 	    [(positive? (hash-count kept)) (settled (as-lambdas forms kept))]
 	    [else forms])))
@@ -518,56 +507,157 @@
 ;;;; use of it (scm2cpp-unbox a).  A function whose value is the vector
 ;;;; gives the box, so that what the caller writes reaches the closure.
 (define (long-lived-vectors prog)
-  (define resolved (if (closures? prog) (resolve-scopes prog) prog))
-  (define-values (boxed gives kept calls notes)
-    (if (eq? resolved prog) (values (make-hasheq) #f #f #f '()) (long-lived (program-forms resolved))))
+  (define resolved (resolve-scopes prog))
+  (define forms (program-forms resolved))
+  (define no-vectors			; a variable that is assigned is the closures' cell, no vector's; and the functions
+    (let ([h (name-set (assigned-names forms))])
+      (walk-forms forms (lambda (e) (match e [(list* 'define (cons f _) _) (hash-set! h f #t)] [_ (void)])))
+      h))
+  (define H				; ... the boxes that closures ask for among them
+    (if (closures? prog)
+	(let-values ([(boxed gives kept calls notes later) (long-lived forms)])
+	  (held-vectors forms (filter (lambda (x) (not (hash-ref no-vectors x #f))) (append (hash-keys boxed) (map car notes))) later))
+	(held-vectors forms)))
+  (define-values (boxed gives kept calls notes later)
+    (if (or (held-any? H) (closures? prog)) (long-lived forms H) (values (make-hasheq) (make-hasheq) #f #f '() '())))
+  (define (said e)			; as it was written; which row of an array a builtin hands on is not known
+    (let row ([e (with-names scope-spelling e)])
+      (match e [(list 'vector-ref v #f) `(vector-ref ,(row v) ..)] [(cons a b) (cons (row a) (row b))] [_ e])))
+  (for ([n (held-notes H)])
+    (define v (said (note-vector n)))
+    (match* ((said (note-form n)) (said (note-lost n)))
+      [(_ (? pair? call))
+       (error 'scm2cpp
+	      "~s returns ~s, a vector that was there before the call; C++ returns a copy of it, which a write does not go beyond. Name the vector itself there, or write (vector-copy ~s) if a copy is meant."
+	      call v call)]
+      [((and e (list 'set! x _)) _)
+       (error 'scm2cpp
+	      "~s makes ~a the vector ~s in Scheme, and a write through either name reaches both; C++ assigns a copy. Write (set! ~a (vector-copy ~s)) if a copy is meant, or bind the name with let where it is to be the same vector."
+	      e x v x v)]
+      [(e _) (eprintf "warning: ~s has a copy of ~s, one vector in Scheme: one of the two is written afterwards~a, and the results can differ~n"
+		      e v (if (sexp-has? prog '(eq? eqv?)) ", or compared with the other by eq?" ""))]))
   (for ([n notes])
     (eprintf (string-append "warning: " (cdr n) "~n") (scope-spelling (car n))))
-  (if (zero? (hash-count boxed))
+  (if (and (zero? (hash-count boxed)) (not (held-any? H)) (zero? (hash-count (held-copied H))) (not (sexp-has? prog '(scm2cpp-kept))))
       prog
-      (unresolve-scopes (with-forms resolved (with-boxes boxed gives (program-forms resolved))))))
-(define (with-boxes boxed gives forms)
+      (unresolve-scopes (with-forms resolved (with-boxes boxed gives H forms)))))
+(define (with-boxes boxed gives H forms)
   (define again (name-set (assigned-names forms)))
   (define boxes (make-hasheq))		; variable -> its box: itself, or one that stands beside it
   (define taking (make-hasheq))		; loops and functions that are given boxes -> their parameters
+  (define loops (make-hasheq))		; a named let -> #t
+  (define box-loops (make-hasheq))	; ... whose value is a box -> #t
   (define (boxed? x) (hash-ref boxed x #f))
   (define (box x) (hash-ref! boxes x (lambda () (if (hash-ref again x #f) x (scope-respell x (format "~a-box" (scope-spelling x)))))))
   (define (alone? x) (and (boxed? x) (eq? x (box x))))
   (define (beside? x) (and (boxed? x) (not (alone? x))))
+  (define (takes! f ps) (when (ormap (lambda (p) (or (boxed? p) (held-copied? H p))) ps) (hash-set! taking f ps)))
   ;; ((define x v) f ..) becomes ((let ((x v)) f ..)), unless a form before
   ;; it reads x, or what is defined after
   (walk-forms forms
     (lambda (e)
       (match e
         [(or (list* 'let (? symbol? f) (list (list ps _) ...) _) (list* 'define (cons (? symbol? f) (? list? ps)) _))
-	 (when (ormap boxed? ps) (hash-set! taking f ps))]
+	 (takes! f ps)]
+	[(or (list 'define (? symbol? f) (list* 'lambda (? list? ps) _)))
+	 (takes! f ps)]
+	[(list* (or 'let 'let* 'letrec 'letrec*) (list (list xs vs) ...) _)
+	 (for ([x xs] [v vs]) (match v [(list* 'lambda (? list? ps) _) (takes! x ps)] [_ (void)]))]
         [_ (void)])
+      (match e [(list* 'let (? symbol? f) _) (hash-set! loops f #t)] [_ (void)])
       (when (list? e)
 	(for ([f e] [k (in-naturals)])
 	  (match f
 	    [(list 'define (? boxed? x) _) #:when (sexp-has? (take e k) (body-defined (drop e k))) (hash-set! boxes x x)]
 	    [_ (void)])))))
-  ;; BODY with the plain names of those of XS that have a box beside them
+  ;; BODY with the plain names, those it uses, of the XS that have a box beside them
   (define (named xs body)
-    (define ys (filter beside? xs))
+    (define ys (filter (lambda (x) (and (beside? x) (sexp-has? body (list x)))) xs))
     (if (null? ys) body `((let ,(map (lambda (y) `(,y (scm2cpp-unbox ,(box y)))) ys) ,@body))))
   (define (unnamed xs e) (with-names (lambda (s) (and (memq s xs) (beside? s) `(scm2cpp-unbox ,(box s)))) e))
   (define (binding x) (if (boxed? x) (box x) x))
-  (define (given x v) (if (boxed? x) (box-of v) (conv v)))
-  (define (gives? e) (match e [(cons (? symbol? f) _) (hash-ref gives f #f)] [_ #f]))
-  (define (box? e) (if (symbol? e) (boxed? e) (gives? e)))
+  (define (given x v) (cond [(boxed? x) (box-of v)] [(held-copied? H x) (copied v)] [else (conv v)]))
+  (define (gives? e) (or (held-call? H e) (match e [(cons (? symbol? f) _) (hash-ref gives f #f)] [_ #f])))
+  (define (box? e) (if (symbol? e) (boxed? e) (or (gives? e) (held-fetch? H e))))
+  (define (next-round? e) (match e [(cons (? symbol? f) _) (hash-ref loops f #f)] [_ #f]))
+  (define (box-or-round? e) (or (box? e) (next-round? e)))
   (define (box-of v)			; the box of the vector V gives
     (match v
       [(? symbol?) #:when (boxed? v) (box v)]
       [(? gives?) (call v)]
-      [_ #:when (not (ormap box? (choices v box?))) `(scm2cpp-box ,(conv (open-extent v)))]
-      [`(if ,c ,a ,b) `(if ,(conv c) ,(box-of a) ,(box-of b))]
-      [(list* 'cond cs) `(cond ,@(map (lambda (c) (append (map conv (drop-right c 1)) (list (box-of (last c))))) cs))]
-      [(list 'begin ss ... e) `(begin ,@(map conv ss) ,(box-of e))]
-      [(list* (or 'let 'do) _) (conv v box-of)]))
+      [(? fetch?) (fetch v)]
+      [(? next-round?) (call v)]
+      [(list 'scm2cpp-kept v) (box-of v)]
+      [(or (? symbol?) (list 'vector-ref _ _)) `(scm2cpp-box (vector-copy ,(conv v)))]
+      [_ #:when (not (ormap box-or-round? (choices v box-or-round?))) `(scm2cpp-box ,(open-extent (conv v)))]
+      [_ (by-arms v box-of)]))
+  (define (by-arms v of)		; V with (OF e) for each expression E its value may come from
+    (match v
+      [`(if ,c ,a ,b) `(if ,(conv c) ,(of a) ,(of b))]
+      [(list* 'cond cs) `(cond ,@(map (lambda (c) (append (map conv (drop-right c 1)) (list (of (last c))))) cs))]
+      [(list 'begin ss ... e) `(begin ,@(map conv ss) ,(of e))]
+      [(list* (or 'let 'do) _) (conv v of)]))
+  (define (copied v)			; a vector of its own with what V gives
+    (match v
+      [(or (? symbol?) (list 'vector-ref _ _)) `(vector-copy ,(conv v))]
+      [(list* (or 'if 'cond 'begin 'let 'do) _) (by-arms v copied)]
+      [_ (conv v)]))
   (define (call e)			; a function may take boxes
     (match-define (cons f args) e)
-    (cons f (match (hash-ref taking f #f) [#f (map conv args)] [ps (map given ps args)])))
+    (cons (if (pair? f) (conv f) f)
+	  (for/list ([a args] [c (match (hash-ref taking f #f) [#f (map conv args)] [ps (map given ps args)])])
+	    (case (held-replaced? H e a) [(box) (keep c)] [(vector) `(vector-copy ,c)] [else c]))))
+  ;; C stands for a box in a table that the function called may give
+  ;; another one: this one stays until the call is done
+  (define (keep c)
+    (match c
+      [(list 'scm2cpp-unbox b) `(scm2cpp-unbox (scm2cpp-keep ,b))]
+      [(list 'vector-ref v i) `(vector-ref ,(keep v) ,i)]
+      [_ `(scm2cpp-keep ,c)]))
+  (define (keeps? e) (and (list? e) (pair? e) (ormap (lambda (a) (held-replaced? H e a)) (cdr e))))
+  ;; the function F of the builtin call E, which gives it what is INSIDE?
+  ;; a box, or not, for each argument: one named takes no box, and it may
+  ;; give one where the builtin takes the vector itself
+  (define (handed e f inside?)
+    (define xs (map (lambda (_) (gensym 'x)) inside?))
+    (define out? (and (gives? (cons f xs)) (not (held-put? H e))))
+    (define call (cons f (map (lambda (x in?) (if in? `(scm2cpp-unbox ,x) x)) xs inside?)))
+    (if (and (symbol? f) (or out? (ormap values inside?)))
+	`(lambda ,xs ,(if out? `(scm2cpp-unbox ,call) call))
+	(conv f)))
+  ;; (let (.. (x (vector-ref E i)) ..) body), E a box's vector, x a row of
+  ;; it: E has a name first, and x is a reference to the row
+  (define (row-of-box? x v)
+    (and (not (boxed? x)) (held-vector? H x)
+	 (match v [(list 'vector-ref _ _) (let ([r (vref-root v)]) (and (pair? r) (or (gives? r) (fetch? r))))] [_ #f])))
+  (define (array-named xs vs body)
+    (define k (index-where (map cons xs vs) (lambda (b) (row-of-box? (car b) (cdr b)))))
+    (define x (list-ref xs k))
+    (define v (list-ref vs k))
+    (define a (scope-respell x (format "~a-array" (scope-spelling x))))
+    (hash-set! boxed a #t)
+    (define bs (map list xs (list-set vs k (let in ([v v]) (match v [(list 'vector-ref w i) `(vector-ref ,(in w) ,i)] [_ a])))))
+    (define named `(let ((,a ,(vref-root v))) (let ,(drop bs k) ,@body)))
+    (if (zero? k) named `(let ,(take bs k) ,named)))
+  ;; the box that a table, a list or a promise has for a vector, and what puts one there
+  (define (fetch? e) (held-fetch? H e))
+  (define (fetch e)
+    (match e
+      [(list 'hash-ref h k d) `(hash-ref ,(conv h) ,(conv k) ,(box-of d))]
+      [(list 'memo-call h v ks ...) `(memo-call ,(conv h) ,(box-of v) ,@ks)]
+      [_ (map-subexprs conv e)]))
+  (define (put? e)
+    (match e [(list* (or 'hash-set! 'list 'make-list 'cons 'vector-set! 'vector-fill! 'make-vector 'vector) _) (held-put? H e)] [_ #f]))
+  (define (put e)
+    (match e
+      [(list 'vector-set! a i v) `(vector-set! ,(conv a) ,(conv i) ,(box-of v))]
+      [(list 'vector-fill! a v) `(vector-fill! ,(conv a) ,(box-of v))]
+      [(list 'make-vector n v) `(make-vector ,(conv n) ,(box-of v))]
+      [(list* 'vector vs) (cons 'vector (map box-of vs))]
+      [(list 'hash-set! h k v) `(hash-set! ,(conv h) ,(conv k) ,(box-of v))]
+      [(list* 'list vs) (cons 'list (map box-of vs))]
+      [(list 'make-list n v) `(make-list ,(conv n) ,(box-of v))]
+      [(list 'cons v l) `(cons ,(box-of v) ,(conv l))]))
   ;; two boxes that one parameter takes are of one type: std::vector
   (define (open-extent v)
     (match v [(list 'make-vector (? number? n) x) #:when (positive? (hash-count taking)) `(make-vector (+ ,n 0) ,x)] [_ v]))
@@ -581,8 +671,8 @@
 	     (cons `(define ,x ,(box-of v)) (next rest))
 	     `((let ((,(box x) ,(box-of v))) ,@(named (list x) (next rest)))))]
 	[(cons f rest) (cons (conv f) (next rest))])))
-  (define (reads-here body)		; the variables with boxes that a lambda with this BODY reads itself
-    (define inside (name-set (names-bound-in (cons 'begin body))))
+  (define (reads-here ps body)		; the variables with boxes that a lambda with these parameters and this BODY reads itself
+    (define inside (name-set (append ps (names-bound-in (cons 'begin body)))))
     (define out '())
     (let walk ([e body])
       (match e
@@ -594,28 +684,45 @@
   (define (conv e [result conv])
     (match e
       [(? symbol?) (if (alone? e) `(scm2cpp-unbox ,e) e)]
-      [(list 'set! (? symbol? x) v) (if (alone? x) `(scm2cpp-set-box! ,x ,(conv v)) `(set! ,x ,(conv v)))]
+      ;; what a table holds may have two names: the variable gets that very box
+      [(list 'set! (? symbol? x) v)
+       (cond [(not (alone? x)) `(set! ,x ,(conv v))]
+	     [(held-variable? H x) `(set! ,x ,(box-of v))]
+	     [else `(scm2cpp-set-box! ,x ,(conv v))])]
       [(list* 'lambda ps body)
-       (define xs (reads-here body))
-       (match-define (cons ys body2) (renewed xs (cons xs body)))
-       (for ([x xs] [y ys]) (hash-set! boxed y #t) (hash-set! boxes y (box x)))
-       `(lambda ,ps ,@(named ys (body-of body2)))]
+       (define xs (reads-here (param-names ps) body))
+       (define new (named xs (named (param-names ps) (body-of body (if (held-gives? H e) box-of conv)))))
+       `(lambda ,(if (list? ps) (map binding ps) ps) ,@(cdr (renewed xs (cons 'begin new))))]
       [(list* 'define (cons f (? list? ps)) body)
-       `(define (,f ,@(map binding ps)) ,@(named ps (body-of body (if (hash-ref gives f #f) box-of conv))))]
+       `(define (,f ,@(map binding ps)) ,@(named ps (body-of body (if (or (hash-ref gives f #f) (held-gives? H f)) box-of conv))))]
       [(list* 'let (? symbol? f) (list (list xs vs) ...) body)
-       `(let ,f ,(map (lambda (x v) (list (binding x) (given x v))) xs vs) ,@(named xs (body-of body)))]
+       (when (eq? result box-of) (hash-set! box-loops f #t))
+       `(let ,f ,(map (lambda (x v) (list (binding x) (given x v))) xs vs) ,@(named xs (body-of body result)))]
+      [(list* 'let (list (list xs vs) ...) body)
+       #:when (ormap row-of-box? xs vs)
+       (conv (array-named xs vs body) result)]
       [(list* 'let (list (list xs vs) ...) body)
        `(let ,(map (lambda (x v) (list (binding x) (given x v))) xs vs) ,@(named xs (body-of body result)))]
       [(list* 'do (list (list* xs vss) ...) (cons test rs) body)
        `(do ,(map (lambda (x vs) (cons (binding x) (unnamed xs (map (lambda (v) (given x v)) vs)))) xs vss)
 	    ,(unnamed xs (cons (conv test) (body-of rs result)))
 	  ,@(named xs (map conv body)))]
-      [(? gives?) `(scm2cpp-unbox ,(call e))]
-      [(cons (? symbol? f) (? list? _)) #:when (hash-ref taking f #f) (call e)]
+      [(list 'scm2cpp-kept v)		; the place may be given another vector while this one is in use
+       (if (ormap box? (choices v box?)) `(scm2cpp-unbox (scm2cpp-keep ,(box-of v))) `(vector-copy ,(conv v)))]
+      [(or (? gives?) (cons (? (lambda (f) (and (symbol? f) (hash-ref box-loops f #f)))) (? list?))) `(scm2cpp-unbox ,(call e))]
+      [(? fetch?) `(scm2cpp-unbox ,(fetch e))]
+      [(? put?) (put e)]
+      [(cons (? symbol? f) (? list? _)) #:when (hash-ref taking f #f) (call e)]	; (a loop's next round, too)
+      [(? keeps?) (call e)]
+      [(list (and h (or 'map 'for-each 'vector-map 'vector-for-each)) f vs ...)
+       `(,h ,(handed e f (map (lambda (v) (held-inside? H v)) vs)) ,@(map conv vs))]
+      [(list 'dynamic-wind a b c) `(dynamic-wind ,(conv a) ,(handed e b '()) ,(conv c))]
       [_ (map-subexprs conv e)]))
   (append-map (lambda (f)		; a variable of the top level: its box before it
 		(match f
-		  [(list 'define (? symbol? x) v) #:when (boxed? x) `((define ,(box x) ,(box-of v)) (define ,x (scm2cpp-unbox ,(box x))))]
+		  [(list 'define (? symbol? x) v)
+		   #:when (boxed? x)
+		   (if (alone? x) `((define ,x ,(box-of v))) `((define ,(box x) ,(box-of v)) (define ,x (scm2cpp-unbox ,(box x)))))]
 		  [_ (list (conv f))]))
 	      forms))
 
@@ -636,9 +743,8 @@
 				   (define (start) (let ((h (make-hash))) (set! hook (lambda (k) (hash-ref h k))) 0))))
                 '(begin (define hook (lambda (k) 0))
 			(define (start) (let ((h-box (scm2cpp-box (make-hash))))
-					  (let ((h (scm2cpp-unbox h-box)))
-					    (set! hook (lambda (k) (let ((h (scm2cpp-unbox h-box))) (hash-ref h k))))
-					    0)))))
+					  (set! hook (lambda (k) (let ((h (scm2cpp-unbox h-box))) (hash-ref h k))))
+					  0))))
   (check-true (sexp-has? (converted '(define (add! t n) (let ((a (make-vector n 1.0))) (vector-set! t 0 (lambda (i) (vector-ref a i))) 0)))
 			 '(scm2cpp-box)))
   ;; given another vector by set!: the variable is the box
@@ -648,17 +754,14 @@
   ;; a second name has the same box; of two by a test, that one's
   (check-equal? (converted '(define (mk n) (let ((a (make-vector n 0.0))) (let ((d a)) (lambda (i) (vector-ref d i))))))
                 '(define (mk n) (let ((a-box (scm2cpp-box (make-vector n 0.0))))
-				  (let ((a (scm2cpp-unbox a-box)))
-				    (let ((d-box a-box))
-				      (let ((d (scm2cpp-unbox d-box)))
-					(lambda (i) (let ((d (scm2cpp-unbox d-box))) (vector-ref d i)))))))))
+				  (let ((d-box a-box))
+				    (lambda (i) (let ((d (scm2cpp-unbox d-box))) (vector-ref d i)))))))
   (check-true (sexp-has? (converted '(define (mk c a) (let ((a (vector-copy a)) (b (vector 1.0))) (let ((d (if c a b))) (lambda (i) (+ (vector-ref a i) (vector-ref b i) (vector-ref d i)))))))
 			 '(d-box)))
   ;; a closure in a closure: each has the box; and a definition in a body
   (check-equal? (converted '(define (mk) (define a (vector 1.0 2.0)) (lambda (i) (lambda (x) (vector-set! a i x) (vector-ref a 0)))))
                 '(define (mk) (let ((a-box (scm2cpp-box (vector 1.0 2.0))))
-				(let ((a (scm2cpp-unbox a-box)))
-				  (lambda (i) (lambda (x) (let ((a (scm2cpp-unbox a-box))) (vector-set! a i x) (vector-ref a 0))))))))
+				(lambda (i) (lambda (x) (let ((a (scm2cpp-unbox a-box))) (vector-set! a i x) (vector-ref a 0)))))))
   ;; the vector is an argument: the function's body in place of the call
   (check-equal? (long-lived-closures '(begin (define (getter v) (lambda (i) (vector-ref v i)))
 					     (define (main) (let ((get (getter (make-vector 4 2.0)))) (get 1)))))
@@ -671,9 +774,8 @@
   (check-equal? (converted '(begin (define (nest k v) (if (= k 0) (lambda (i) (vector-ref v i)) (nest (- k 1) v)))
 				   (define (mk n) (let ((a (make-vector n 3.0))) (nest 2 a)))))
                 '(begin (define (nest k v-box)
-			  (let ((v (scm2cpp-unbox v-box)))
-			    (if (= k 0) (lambda (i) (let ((v (scm2cpp-unbox v-box))) (vector-ref v i))) (nest (- k 1) v-box))))
-			(define (mk n) (let ((a-box (scm2cpp-box (make-vector n 3.0)))) (let ((a (scm2cpp-unbox a-box))) (nest 2 a-box))))))
+			  (if (= k 0) (lambda (i) (let ((v (scm2cpp-unbox v-box))) (vector-ref v i))) (nest (- k 1) v-box)))
+			(define (mk n) (let ((a-box (scm2cpp-box (make-vector n 3.0)))) (nest 2 a-box)))))
   (check-equal? (converted '(define (mk n) (do ((k 0 (+ k 1)) (v (make-vector n 1.0) (step v))) ((= k 3) (lambda (i) (vector-ref v i))) (fill! v))))
                 '(define (mk n) (do ((k 0 (+ k 1)) (v-box (scm2cpp-box (make-vector n 1.0)) (scm2cpp-box (step (scm2cpp-unbox v-box)))))
 				    ((= k 3) (lambda (i) (let ((v (scm2cpp-unbox v-box))) (vector-ref v i))))
@@ -696,15 +798,14 @@
   (check-equal? (converted (of-hook '(define (run) (let ((b (mk 4))) (vector-set! b 1 3.0) (hook 1)))))
 		'(begin (define hook (lambda (i) 0.0))
 			(define (mk n) (let ((a-box (scm2cpp-box (make-vector n 1.5))))
-					 (let ((a (scm2cpp-unbox a-box)))
-					   (set! hook (lambda (i) (let ((a (scm2cpp-unbox a-box))) (vector-ref a i))))
-					   a-box)))
+					 (set! hook (lambda (i) (let ((a (scm2cpp-unbox a-box))) (vector-ref a i))))
+					 a-box))
 			(define (run) (let ((b-box (mk 4))) (let ((b (scm2cpp-unbox b-box))) (vector-set! b 1 3.0) (hook 1))))))
   (check-match (converted '(begin (define hook (lambda (i) 0.0))
 				  (define (mk c) (if c (let ((a (vector 1.5))) (set! hook (lambda (i) (vector-ref a i))) a) (vector 0.5)))
 				  (define b (mk #t))
 				  (define (main) (vector-set! b 0 3.0) (hook 0))))
-	       `(begin ,_ (define (mk c) (if c (let ((a-box ,_)) ,_) (scm2cpp-box (vector 0.5))))
+	       `(begin ,_ (define (mk c) (if c (let ((a-box ,_)) ,_ a-box) (scm2cpp-box (vector 0.5))))
 		       (define b-box (mk #t)) (define b (scm2cpp-unbox b-box)) (define (main) (vector-set! b 0 3.0) (hook 0))))
   ;; ... unless the vector only goes to a variable that stays as long as the
   ;; closures; and a table whose closures stay in the function has none
@@ -723,16 +824,123 @@
 						(let ((u t) (b (make-vector n 1.0))) (put! u (lambda (i) (vector-ref b i))))
 						((vector-ref t 0) 1)))))
 			 '(b-box)))
-  ;; what cannot be kept
-  (let ([w "b has a copy of a vector that a closure reads"]
-	[run (lambda (write) (of-hook `(define (run) (let ((b (make-vector 4 0.0))) (set! b (mk 4)) ,@write (hook 1)))))])
-    (check-regexp-match w (warned (run '((vector-set! b 1 3.0)))))
-    (check-equal? (warned (run '())) ""))
-  (check-regexp-match "reads v after it is gone.*several vectors"
-    (warned '(begin (define g (vector 1.0 2.0))
-		    (define (nest k v) (if (= k 0) (lambda (i) (vector-ref v i)) (nest (- k 1) v)))
-		    (define (main) (let ((f (nest 1 g)) (h (nest 1 (make-vector 2 0.5)))) (+ (f 0) (h 0)))))))
+  ;; ... to one that has another vector first
+  (check-equal? (last (converted (of-hook '(define (run) (let ((b (make-vector 4 0.0))) (set! b (mk 4)) (vector-set! b 1 3.0) (hook 1))))))
+		'(define (run) (let ((b (scm2cpp-box (make-vector 4 0.0)))) (set! b (mk 4)) (vector-set! (scm2cpp-unbox b) 1 3.0) (hook 1))))
+  ;; ... by a function whose closure reads several vectors: each has a box
+  (check-equal? (converted '(begin (define g (vector 1.0 2.0))
+				   (define (nest k v) (if (= k 0) (lambda (i) (vector-ref v i)) (nest (- k 1) v)))
+				   (define (main) (let ((f (nest 1 g)) (h (nest 1 (make-vector 2 0.5)))) (+ (f 0) (h 0))))))
+		'(begin (define g-box (scm2cpp-box (vector 1.0 2.0)))
+			(define g (scm2cpp-unbox g-box))
+			(define (nest k v-box)
+			  (if (= k 0) (lambda (i) (let ((v (scm2cpp-unbox v-box))) (vector-ref v i))) (nest (- k 1) v-box)))
+			(define (main) (let ((f (nest 1 g-box)) (h (nest 1 (scm2cpp-box (make-vector (+ 2 0) 0.5))))) (+ (f 0) (h 0))))))
+  ;; ... unless the function is a value, whose parameters are as they are
+  (check-regexp-match "reads v after it is gone.*nest is handed on"
+    (warned '(begin (define (nest k v) (if (= k 0) (lambda (i) (vector-ref v i)) (nest (- k 1) v)))
+		    (define (use f) ((f 1 (vector 1.0)) 0))
+		    (define (main) (let ((h (nest 1 (make-vector 2 0.5)))) (use nest) (h 0))))))
   (check-equal? (warned '(begin (define g (vector 1.0 2.0))
 				(define (nest k v) (if (= k 0) (lambda (i) (vector-ref v i)) (nest (- k 1) v)))
 				(define (main) (let ((f (nest 1 g))) (f 0)))))
-		""))
+		"")
+
+  ;; what a table, a list, a promise or an array has in it (held-vectors.scm says which)
+  (define-syntax-rule (check-boxes from to) (check-equal? (converted 'from) 'to))
+  (check-boxes (begin (define (f h k) (let ((row (hash-ref h k))) (vector-set! row 0 1.0) 0))
+		      (define (main) (let ((h (make-hash)) (a (make-vector 3 0.0))) (hash-set! h 1 a) (f h 1) (vector-ref a 0))))
+	       (begin (define (f h k) (let ((row-box (hash-ref h k))) (let ((row (scm2cpp-unbox row-box))) (vector-set! row 0 1.0) 0)))
+		      (define (main)
+			(let ((h (make-hash)) (a-box (scm2cpp-box (make-vector 3 0.0))))
+			  (let ((a (scm2cpp-unbox a-box))) (hash-set! h 1 a-box) (f h 1) (vector-ref a 0))))))
+  (check-boxes (define (main)
+		 (let ((a (vector 1.0)))
+		   (let ((l (list a (vector 3.0)))) (vector-set! (car l) 0 5.0) (for-each (lambda (v) (vector-set! v 0 0.0)) l) (vector-ref a 0))))
+	       (define (main)
+		 (let ((a-box (scm2cpp-box (vector 1.0))))
+		   (let ((a (scm2cpp-unbox a-box)))
+		     (let ((l (list a-box (scm2cpp-box (vector 3.0)))))
+		       (vector-set! (scm2cpp-unbox (car l)) 0 5.0)
+		       (for-each (lambda (v-box) (let ((v (scm2cpp-unbox v-box))) (vector-set! v 0 0.0))) l)
+		       (vector-ref a 0))))))
+  (check-boxes (define (main) (let ((a (vector 1.0))) (let ((p (make-promise (lambda () a)))) (vector-set! (force p) 0 5.0) (vector-ref a 0))))
+	       (define (main)
+		 (let ((a-box (scm2cpp-box (vector 1.0))))
+		   (let ((a (scm2cpp-unbox a-box)))
+		     (let ((p (make-promise (lambda () a-box)))) (vector-set! (scm2cpp-unbox (force p)) 0 5.0) (vector-ref a 0))))))
+  (check-boxes (define (main n) (let ((m (make-vector n (make-vector 2 0.0)))) (vector-set! (vector-ref m 0) 1 2.0) (vector-ref (vector-ref m 1) 1)))
+	       (define (main n)
+		 (let ((m (make-vector n (scm2cpp-box (make-vector 2 0.0)))))
+		   (vector-set! (scm2cpp-unbox (vector-ref m 0)) 1 2.0)
+		   (vector-ref (scm2cpp-unbox (vector-ref m 1)) 1))))
+  ;; given another vector by set!, a variable has another box, and the table keeps the old one
+  (check-boxes (define (main)
+		 (let ((h (make-hash)) (a (vector 1.0)))
+		   (hash-set! h 0 a) (set! a (vector 2.0)) (hash-set! h 1 a) (vector-set! a 0 3.0) (vector-ref (hash-ref h 1) 0)))
+	       (define (main)
+		 (let ((h (make-hash)) (a (scm2cpp-box (vector 1.0))))
+		   (hash-set! h 0 a) (set! a (scm2cpp-box (vector 2.0))) (hash-set! h 1 a) (vector-set! (scm2cpp-unbox a) 0 3.0)
+		   (vector-ref (scm2cpp-unbox (hash-ref h 1)) 0))))
+  ;; an entry replaced by the function it is given to stays until the call is done
+  (check-match (converted '(begin (define h (make-hash))
+				  (define (renew! v k) (hash-set! h k (vector 9.0)) (vector-set! v 0 1.0) (vector-ref v 0))
+				  (define (main) (hash-set! h 0 (vector 1.0)) (renew! (hash-ref h 0) 0))))
+	       `(begin ,_ ,_ (define (main) ,_ (renew! (scm2cpp-unbox (scm2cpp-keep (hash-ref h 0))) 0))))
+  ;; so does a row that keep-replaced-vectors has marked: the box, or a copy where that is as good
+  (define (marked . body)
+    (last (converted `(begin (define m (vector (vector 1.0) (vector 2.0)))
+			     (define (put! k) (vector-set! m k (vector 9.0)) 0)
+			     (define (f k) (let ((r (scm2cpp-kept (vector-ref m k)))) ,@body (vector-ref r 0)))))))
+  (check-equal? (marked '(put! k)) '(define (f k) (let ((r (vector-copy (vector-ref m k)))) (put! k) (vector-ref r 0))))
+  (check-equal? (marked '(put! k) '(vector-set! r 0 3.0))
+		'(define (f k) (let ((r-box (vector-ref m k))) (let ((r (scm2cpp-unbox r-box))) (put! k) (vector-set! r 0 3.0) (vector-ref r 0)))))
+  ;; a local function has a box for a parameter, too, and one that is not in
+  ;; use when it is given a closure's vector; a loop gives the one of its variable
+  (check-boxes (define (main)
+		 (let ((h (make-hash)) (a (vector 1.0)))
+		   (let ((put! (lambda (v) (hash-set! h 0 v) 0))) (put! a) (vector-set! (hash-ref h 0) 0 2.0) (vector-ref a 0))))
+	       (define (main)
+		 (let ((h (make-hash)) (a-box (scm2cpp-box (vector 1.0))))
+		   (let ((a (scm2cpp-unbox a-box)))
+		     (let ((put! (lambda (v-box) (hash-set! h 0 v-box) 0)))
+		       (put! a-box) (vector-set! (scm2cpp-unbox (hash-ref h 0)) 0 2.0) (vector-ref a 0))))))
+  (check-boxes (define (f n)
+		 (let ((a (vector 1.0)) (b (vector 2.0)))
+		   (let ((d (let loop ((k 0) (x a) (y b)) (if (= k n) x (let ((r (loop (+ k 1) y x))) (vector-set! r 0 3.0) r)))))
+		     (vector-set! d 0 4.0)
+		     (+ (vector-ref a 0) (vector-ref b 0)))))
+	       (define (f n)
+		 (let ((a-box (scm2cpp-box (vector 1.0))) (b-box (scm2cpp-box (vector 2.0))))
+		   (let ((a (scm2cpp-unbox a-box)) (b (scm2cpp-unbox b-box)))
+		     (let ((d-box (let loop ((k 0) (x-box a-box) (y-box b-box))
+				    (if (= k n)
+					x-box
+					(let ((r-box (loop (+ k 1) y-box x-box))) (let ((r (scm2cpp-unbox r-box))) (vector-set! r 0 3.0) r-box))))))
+		       (let ((d (scm2cpp-unbox d-box))) (vector-set! d 0 4.0) (+ (vector-ref a 0) (vector-ref b 0))))))))
+  ;; a closure goes on with the entry that it was given when the table has another one: a copy, as nothing writes it
+  (check-boxes (begin (define h (make-hash))
+		      (define (reader v) (lambda (i) (vector-ref v i)))
+		      (define (main) (hash-set! h 0 (vector 1.0)) (let ((r (reader (hash-ref h 0)))) (hash-set! h 0 (vector 2.0)) (r 0))))
+	       (begin (define h (make-hash))
+		      (define (main)
+			(hash-set! h 0 (vector 1.0))
+			(let ((r (let ((v-box (scm2cpp-box (hash-ref h 0)))) (lambda (i) (let ((v (scm2cpp-unbox v-box))) (vector-ref v i))))))
+			  (hash-set! h 0 (vector 2.0))
+			  (r 0)))))
+  ;; a local function that its closures call has no box: that is said
+  (check-regexp-match "a closure calls next after it is gone"
+    (warned '(define (mk n) (let ((a (make-vector n 1.5))) (define (next k) (lambda (i) (if (< i 1) (vector-ref a k) ((next (+ k 1)) (- i 1))))) (next 0)))))
+  ;; ... and what stays a copy is said
+  (check-regexp-match "[(]list a [(]vector 3.0[)][)] has a copy of a, one vector in Scheme"
+    (warned '(define (f a) (let ((l (list a (vector 3.0)))) (vector-set! (car l) 0 1.0) (vector-ref a 0)))))
+  ;; ... and stops the translation where a write to it would be lost
+  (define (picked . body) (converted `(begin (define (pick a b k) (if (= k 1) a b)) (define (f v w k) ,@body))))
+  (define-syntax-rule (check-stops e ...) (check-exn #rx"[(]pick v w k[)] returns v, a vector that was there before the call" (lambda () (picked 'e ...))))
+  (check-stops (vector-set! (pick v w k) 0 1.0) (vector-ref w 0))
+  (check-stops (let ((d (pick v w k))) (vector-set! d 0 1.0)) 0)
+  (check-equal? (last (picked '(vector-ref (pick v w k) 0))) '(define (f v w k) (vector-ref (pick v w k) 0)))
+  ;; ... as by a variable that is given one: if a write could tell
+  (define (given-by-c++ use) `(define (f v) (let ((w (vector 0.0))) (vector-set! w 0 2.0) (set! w v) ,use)))
+  (check-exn #rx"[(]set! w v[)] makes w the vector v in Scheme" (lambda () (converted (given-by-c++ '(begin (vector-set! w 0 5.0) (vector-ref v 0))))))
+  (check-equal? (warned (given-by-c++ '(+ (vector-ref w 0) (vector-ref v 0)))) ""))

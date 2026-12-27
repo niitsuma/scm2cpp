@@ -266,6 +266,38 @@
 (define (pw-min-max-mix-f a b) (+ (min a b) (max a b 1)))
 (define (pw-min-max-mix-main) (display (pw-min-max-mix-f 3 2.5)) (newline) (display (min 4 2 8)) (newline) (display (max 1.5 -2.0)) (newline) 0)
 
+;; pw-i-loop-from-index: a loop's variable that starts from an index and turns real
+(define (pw-i-loop-from-index-f v n) (let ((s (vector-ref v n))) (let loop ((n n) (k 0)) (if (= k 3) (+ s n) (loop (/ n 2.0) (+ k 1))))))
+(define (pw-i-loop-from-index-g v n) (let ((r (let loop ((m n) (k 0)) (if (= k 3) m (loop (/ m 2.0) (+ k 1)))))) (+ r (vector-ref v n))))
+(define (pw-i-loop-from-index-h v n) (let ((s (vector-ref v n))) (do ((m n (* m 0.5)) (k 0 (+ k 1))) ((= k 2) (+ s m)))))
+(define (pw-i-loop-from-index-in-a-loop v n) (let loop ((i 0) (s 0.0)) (if (= i n) s (loop (+ i 1) (+ s (let inner ((i i) (k 0)) (if (= k 2) (+ i (vector-ref v k)) (inner (/ i 4.0) (+ k 1)))))))))
+(define (pw-i-loop-from-index-sums v n) (let ((w (make-vector n 1.5))) (let loop ((x n) (i 0)) (if (= i n) (+ x (vector-ref w 0)) (loop (- x (vector-ref v i)) (+ i 1))))))
+(define (pw-i-loop-from-index-main) (let ((v (vector 1.5 2.5 3.5 4.5)))
+  (display (pw-i-loop-from-index-f v 2)) (newline) (display (pw-i-loop-from-index-g v 3)) (newline) (display (pw-i-loop-from-index-h v 1)) (newline) (display (pw-i-loop-from-index-in-a-loop v 4)) (newline) (display (pw-i-loop-from-index-sums v 4)) (newline)) 0)
+
+;; pw-i-index-handed-on: an index handed to a function that takes a real
+(define (pw-i-index-handed-on-half x) (* x 0.5))
+(define (pw-i-index-handed-on-f v n) (let ((a (pw-i-index-handed-on-half n))) (+ a (vector-ref v n))))
+(define (pw-i-index-handed-on-g v n k) (let ((a (pw-i-index-handed-on-third (+ n k)))) (+ a (vector-ref v (+ n k)))))
+(define (pw-i-index-handed-on-third x) (/ x 4.0))
+(define (pw-i-index-handed-on-h v n) (let ((k (quotient n 2))) (+ (pw-i-index-handed-on-half k) (pw-i-index-handed-on-half n) (vector-ref v k) (vector-ref v (- n k)))))
+(define pw-i-index-handed-on-top 3)
+(define (pw-i-index-handed-on-t v) (let ((m pw-i-index-handed-on-top)) (set! m (pw-i-index-handed-on-half m)) (+ m (vector-ref v pw-i-index-handed-on-top))))
+(define (pw-i-index-handed-on-main) (let ((v (vector 1.5 2.5 3.5 4.5)))
+  (display (pw-i-index-handed-on-f v 2)) (newline) (display (pw-i-index-handed-on-g v 2 1)) (newline) (display (pw-i-index-handed-on-h v 3)) (newline) (display (pw-i-index-handed-on-t v)) (newline)) 0)
+
+;; pw-i-index-then-real: a variable that starts from an index and is given reals
+(define (pw-i-index-then-real-f v n) (let ((s (vector-ref v n)) (m n)) (set! m (* m 0.5)) (+ s m)))
+(define (pw-i-index-then-real-g v n) (let ((m n) (s 0.0)) (do ((i 0 (+ i 1))) ((= i 2)) (set! s (+ s m)) (set! m (* m 0.5))) (+ s (vector-ref v n))))
+(define (pw-i-index-then-real-h v n) (let* ((d (/ n 2.0)) (m n)) (set! m (+ m d)) (+ m (vector-ref v (- n 1)))))
+(define (pw-i-index-then-real-main) (let ((v (vector 1.5 2.5 3.5 4.5)))
+  (display (pw-i-index-then-real-f v 2)) (newline) (display (pw-i-index-then-real-g v 3)) (newline) (display (pw-i-index-then-real-h v 3)) (newline)) 0)
+
+;; pw-i-loop-named-like-real: a loop's variable that has the name of the real it starts from
+(define (pw-i-loop-named-like-real-f x) (let loop ((x x) (k 0)) (if (= k 2) x (loop (+ x 1) (+ k 1)))))
+(define (pw-i-loop-named-like-real-g x n) (do ((x x (+ x 2)) (n n (- n 1))) ((= n 0) x)))
+(define (pw-i-loop-named-like-real-main) (display (pw-i-loop-named-like-real-f 1.5)) (newline) (display (pw-i-loop-named-like-real-g 0.25 3)) (newline) 0)
+
 (define (main)
   (display "pw-w-acc-lambda") (newline)
   (pw-w-acc-lambda-main)
@@ -397,4 +429,12 @@
   (pw-do-int-init-real-main)
   (display "pw-min-max-mix") (newline)
   (pw-min-max-mix-main)
+  (display "pw-i-loop-from-index") (newline)
+  (pw-i-loop-from-index-main)
+  (display "pw-i-index-handed-on") (newline)
+  (pw-i-index-handed-on-main)
+  (display "pw-i-index-then-real") (newline)
+  (pw-i-index-then-real-main)
+  (display "pw-i-loop-named-like-real") (newline)
+  (pw-i-loop-named-like-real-main)
   0)

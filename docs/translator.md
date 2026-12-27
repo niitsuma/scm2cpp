@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=407 FAIL=0 (342 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=447 FAIL=0 (381 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -113,7 +113,13 @@ What counts as provable:
   not mention `i` and `S` is the extent an inner loop runs to, which is what
   makes the rows disjoint;
 - an array the loop writes is not read at some other index, which would be
-  another iteration's element;
+  another iteration's element.  Two names count as one array wherever the
+  program may have made them so: by an assignment or a call, by the rounds
+  of a loop, by a table, a list or an array that both came out of, in
+  whatever function that happens;
+- the functions the loop calls do nothing that the loop does not show: one
+  that prints, forces a promise, counts in a top-level variable, or calls
+  a function it was given and that may be any, keeps the loop serial;
 - a scalar assigned in the loop is either bound inside it, and so private, or
   is only ever updated as `(set! acc (+ acc E))`, in which case the directive
   carries `reduction(+:acc)` instead of the loop being rejected.
@@ -326,7 +332,15 @@ one called, be it top-level, an inner one, a parameter or a named let;
 the C++ calls it `max_scm` (`probe/own-builtins.scm`).  A symbol
 is `scm2cpp::symbol`, its name's 64-bit hash computed at compile time
 for a literal, so `eq?` on symbols and a `case` over them compare
-integers.  `string->number` yields a double, NaN where Scheme yields
+integers.  `eq?`, `eqv?` and `equal?` compare numbers by their values: an
+integer is an `std::int64_t` as a variable and an `int` as an element of an
+array.  `equal?` goes through vectors, lists, tables and strings, element
+by element; `eq?` of two vectors asks whether they are one, out of whatever
+table, list or array they come (`probe/patterns-equal.scm`).  Two
+questions C++ cannot answer, and a warning says so: whether a variable
+that is a double was a real in Scheme (`(eqv? n x)` is true of 2 and
+2.0), and whether two lists are one (a list is a value, a copy wherever
+it is put).  `string->number` yields a double, NaN where Scheme yields
 `#f`.  Strings are values -- a function receives a copy -- so
 `string-set!` is not provided.  `error` throws `std::runtime_error`
 with the message and irritants; `dynamic-wind` runs its after thunk
@@ -383,11 +397,9 @@ hands the box on, and so does a function that calls itself.  A function
 that returns the vector returns the box: what its caller writes, the
 closure reads.  Where the vector is an argument, `(getter (make-vector 4
 2.0))`, the call is replaced by the function's body.  A vector that is
-there in any case, a global or the caller's, is read where it is.  Where a
-test or a loop chooses between such a vector and one made there, no box
-can take both, and a warning says that the closure reads the vector after
-it is gone: let it read a copy, `(let ((v (vector-copy v))) (lambda (i)
-(vector-ref v i)))` (`probe/patterns-closures.scm`,
+there in any case, a global or the caller's, is read where it is, and
+where a test or a loop chooses between such a vector and one made there,
+both are in boxes (`probe/patterns-closures.scm`,
 `probe/patterns-closures-2.scm`).
 
 A table of closures or promises that read the table itself needs no box as
@@ -452,18 +464,46 @@ consequence is worth stating. A second name for a vector is no copy: with
 name is a reference, or a view -- `scm2cpp::span`, `cspan` or `ref`, which
 can be given another vector at the next step of a loop.
 
-The mapping runs out where a name that shares its vector is given another
-one. After `(set! v w)`, Scheme writes through `v` into `w`'s vector, where
-C++ would write into a copy: if `v` or `w` is written afterwards, the
-translation stops and names the two. Write `(set! v (vector-copy w))` if a
-copy is meant, bind the name with `let` if it is to be the same vector, or
-assign through the elements. Where only one of several names loses its
-vector -- a lambda or a function called assigns the variable, or puts
-another row in its place, while `d` or a parameter still stands for the old
-one -- that name is a copy, and a warning says so if either is written. If
-it cannot be told whether the row replaced is the one named, and the row is
-written, the name stays with its place, and the warning says that a
-function called may put another vector there.
+The same goes for a vector that a table, a list, a promise, a closure or
+an array of vectors holds. A C++ container would have a copy of it, so
+where the vector is written, what the container has are boxes, the handles
+that closures use, and so do the names that put a vector in or take one
+out:
+
+```scheme
+(define (count! h k)
+  (let ((row (hash-ref h k)))
+    (vector-set! row 0 (+ (vector-ref row 0) 1.0))))
+```
+
+```cpp
+void count( const std::unordered_map< std::int64_t,scm2cpp::box< std::vector<double> > > & h, std::int64_t k )
+{
+    scm2cpp::box< std::vector<double> > row_box = h.at(k);
+    std::vector<double> & row = scm2cpp::unbox (row_box);
+    row[ 0 ] = (row[0]+1.0)   ;
+}
+```
+
+Boxes cost an allocation and an indirection, and are there only where a
+copy would give another answer. A table whose vectors are only read holds
+the vectors. An array of vectors holds them too, and a name for a row is a
+reference, unless a row is in two places -- `(make-vector n row)` puts one
+vector everywhere, `(vector v w)` two that have names already -- or has a
+name when another one takes its place. After
+`(set! v w)` the two names are one vector: they are boxes if one of them is
+written while the other is still read, else `v` gets a copy
+(`probe/patterns-held-1.scm` to `-4.scm`, `probe/patterns-handed-1.scm`,
+`probe/patterns-assigned.scm`).
+
+A function that is itself a value, handed on or chosen by a test, takes
+and gives plain vectors, and so does one that nothing in the program calls:
+with `-M`, Python does. A vector that such a function puts into a table is
+copied, and a warning says so if one of the two is written afterwards. A
+write that would be lost, through what such a call gives back, stops the
+translation; the message names the call and the vector. Write
+`(vector-copy ..)` if a copy is meant. A function that takes a box gets no
+C entry under `-M`.
 
 ### The array and fold layer
 
@@ -541,7 +581,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=407 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=447 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs
@@ -644,6 +684,11 @@ rather than silently. On the
 worked example the kernel called this way agrees with scikit-learn's
 Lasso to 5e-11.
 
+With `-P omp` the arrays of one call are taken to be different ones,
+unless the program itself calls the function with one array for two
+parameters: a loop that writes the one and reads the other runs on
+threads. Do not pass one numpy array for both, or two that overlap.
+
 ## Verifying the inference against Typed Racket
 
 The Hindley-Milner pass and the emitter are one implementation; a bug
@@ -689,11 +734,16 @@ Lisp operators over the usual C++ containers, so that `car`, `cdr`, `cons` and
     std::vector    std::list    std::array    boost::fusion::list
 
 with `std::pair` treated as a cons cell. `eq?`, `eqv?`, `equal?`, `quote` and
-the symbol operations are provided as well. `eq?` is address comparison,
+the symbol operations are provided as well. `eq?` compares numbers by their
+values, whatever their types, and other things by where they are; a vector
+is where its elements are, so that a view of it is the same vector:
 
 ```cpp
-template<typename T>
-bool is_eq(T & x, T & y) { return (&x)==(&y); }
+template<typename A, typename B> bool one_thing(const A & x, const B & y){
+  if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
+  else if constexpr (vector_type<A>::value && vector_type<B>::value)
+    return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+  else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
 ```
 
 `cons` and `cdr` over a uniform sequence answer with a `std::list` copy,

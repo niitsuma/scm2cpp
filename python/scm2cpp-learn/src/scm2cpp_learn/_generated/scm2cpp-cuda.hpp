@@ -42,6 +42,7 @@
 #include <utility>
 
 namespace scm2cpp {
+template <class T> struct box;	// scm2cpp.hpp
 namespace cu {
 
 inline void check(cudaError_t e, const char* what) {
@@ -83,9 +84,9 @@ inline std::unordered_map<const void*, mirror>& registry() {
 }
 
 // The arrays that have a mirror are those of numbers.  An array, list or
-// hash table of arrays has none of its own: what the host needs of it, it
-// needs of every array in it (one handed to a function is a device array
-// there).  Anything else a statement mentions is passed over.
+// hash table of arrays, or a box with one in it, has none of its own: what
+// the host needs of it, it needs of every array in it (one handed to a
+// function is a device array there).  Anything else a statement mentions is passed over.
 template <class V, class = void>
 struct is_array : std::false_type {};
 template <class V>
@@ -108,6 +109,10 @@ template <class K, class T, class F>  // an entry of a hash table
 inline void each_array(std::pair<K, T>& entry, F f) { each_array(entry.second, f); }
 template <class K, class T, class F>
 inline void each_array(const std::pair<K, T>& entry, F f) { each_array(entry.second, f); }
+template <class T, class F>  // what a box has in it
+inline void each_array(scm2cpp::box<T>& b, F f) { each_array(*b.p, f); }
+template <class T, class F>
+inline void each_array(const scm2cpp::box<T>& b, F f) { each_array(*b.p, f); }
 
 template <class V>
 inline mirror& entry(V& v) {
@@ -157,25 +162,42 @@ inline void need_host(V& v) {
   });
 }
 
-template <class V>
-inline void wrote_host(V& v) {
-  each_array(v, [](auto& a) {
+// An array in a box of which the device has the newest values has not been
+// written: the host would have asked for it.  Its box has been put there.
+struct written {
+  bool in_box;
+  template <class A>
+  void operator()(A& a) const {
     auto it = registry().find((const void*)a.data());
-    if (it == registry().end()) return;
+    if (it == registry().end() || (in_box && !it->second.host_ok)) return;
     it->second.dev_ok = false;
     it->second.host_ok = true;
-  });
-}
-
+  }
+};
+template <class T>
+inline void each_array(scm2cpp::box<T>& b, written) { each_array(*b.p, written{true}); }
+template <class T>
+inline void each_array(const scm2cpp::box<T>& b, written) { each_array(*b.p, written{true}); }
 template <class V>
-inline void fresh(V& v) {
-  each_array(v, [](auto& a) {
+inline void wrote_host(V& v) { each_array(v, written{false}); }
+
+// An array in a box is new when the box is made, and only then: a variable,
+// a list or a table that is given the box has an old one.
+struct forget {
+  template <class A>
+  void operator()(A& a) const {
     auto it = registry().find((const void*)a.data());
     if (it == registry().end()) return;
     cudaFree(it->second.d);
     registry().erase(it);
-  });
-}
+  }
+};
+template <class T>
+inline void each_array(scm2cpp::box<T>&, forget) {}
+template <class T>
+inline void each_array(const scm2cpp::box<T>&, forget) {}
+template <class V>
+inline void fresh(V& v) { each_array(v, forget()); }
 
 // An argument, handed on as it came: an array made in the argument list
 // (it lives to the end of the call's expression) is a fresh one.
@@ -184,6 +206,10 @@ inline T&& argument(T&& t) {
   if constexpr (!std::is_lvalue_reference<T>::value) fresh(t);
   return static_cast<T&&>(t);
 }
+// An array that a statement of the host uses, or writes, and has no name
+// for: one that a promise or a function gives.
+template <class T>
+inline T& on_host(T& v) { need_host(v); wrote_host(v); return v; }
 // The value of a device function, handed on once sync() has brought back
 // the arrays the rest of the expression uses.
 template <class T, class F>
@@ -315,6 +341,10 @@ inline void blas_syrk(Y& y, A& a, double alpha, double beta, int ta, int m, int 
 }
 
 }  // namespace cu
+
+// a box has just been given an array (scm2cpp.hpp)
+template <class T>
+inline void box_made(const box<T>& b, int) { cu::fresh(*b.p); }
 }  // namespace scm2cpp
 
 #endif

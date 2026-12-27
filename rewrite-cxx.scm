@@ -15,12 +15,11 @@
 ;;;;                           level, a main that the program calls
 ;;;;   dynamic-when-resized    a constant-length vector assigned another length
 ;;;;   rows-from-the-start     a vector of numbers given rows later
+;;;;   idle-sets-out           (set! x x), or a second (set! x a): no other vector for x
 ;;;;   returned-parameters     a function handing back its own argument
-;;;;   check-written-results   what is left of that, and a vector assigned
-;;;;                           to a second name and written: an error
 ;;;;   names-by-let            a name for a vector that is there already
 ;;;;   keep-replaced-vectors   ... where a function called puts another one
-;;;;   check-assigned-parameters  a vector parameter that is assigned: an error
+;;;;   assigned-parameters     a vector parameter that is assigned: a variable
 ;;;;   value-or                (or A B) used for its value
 ;;;;   do-results              several result expressions of a do
 ;;;;   order-arguments         arguments whose effects touch one another
@@ -40,13 +39,12 @@
 
 (provide same-in-cxx note-big-elements
          ;; the passes one by one, for tests
-         own-functions-apart fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters names-by-let keep-replaced-vectors check-assigned-parameters check-written-results value-or do-results
+         list-elements tables-by-name idle-sets-out own-functions-apart fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters names-by-let keep-replaced-vectors assigned-parameters moving-assignments value-or do-results
          order-arguments distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
-         vref-root vref-depth fresh-vector? sexp-has? flatten-symbols param-names names-bound-in
-         walk-forms map-subexprs program-forms with-forms with-names value-tails vector-variables vector-operators
-         list-operators made-list? table-operators made-table?
-         vector-flow flow-flows written?)
+         vref-root vref-depth may-be-same? puts-another? fresh-vector? sexp-has? flatten-symbols param-names names-bound-in
+         walk-forms walk-in-order map-subexprs program-forms with-forms with-names value-tails vector-variables vector-operators
+         list-operators made-list? table-operators made-table?)
 
 ;; (vector-set! (vector-ref m i) j x) writes m: the root of the chain,
 ;; and how many levels down
@@ -54,6 +52,17 @@
   (match x [(or `(vector-ref ,y ,_) `(scm2cpp-unbox ,y)) (vref-root y)] [_ x]))	; a box goes by its name
 (define (vref-depth x)
   (match x [`(vector-ref ,y ,_) (+ 1 (vref-depth y))] [_ 0]))
+(define (vref-path x)			; the indexes on the way
+  (match x [`(vector-ref ,y ,i) (append (vref-path y) (list i))] [`(scm2cpp-unbox ,y) (vref-path y)] [_ '()]))
+(define (may-be-same? i j) (not (and (number? i) (number? j) (not (= i j)))))	; two indexes
+;; Does the statement S, (vector-set! A I V) or (vector-fill! A V), put
+;; another vector at the place P of the same root, or at one above it?
+;; (vector-set! m 1 v) leaves (vector-ref m 0) where it is.
+(define (puts-another? s p)
+  (match-define (list* head a rest) s)
+  (and (<= (+ 1 (vref-depth a)) (vref-depth p))
+       (for/and ([i (append (vref-path a) (if (eq? head 'vector-set!) (list (car rest)) '()))] [j (vref-path p)])
+	 (may-be-same? i j))))
 ;; a vector made on the spot
 (define (fresh-vector? v)
   (match v [`(,(or 'vector 'make-vector 'vector-copy) ,_ ...) #t] [_ #f]))
@@ -175,6 +184,33 @@
     (map-subexprs (lambda (x) (walk x) x) e)
     (void))
   (respelled prog (lambda (x) (hash-ref apart x #f)) (lambda (x) (format "~a_scm" (schlep-symbol-str (scope-spelling x))))))
+
+;; (cadr l) is (list-ref l 1), and so on, unless the program has a function
+;; of that name; a list spelled out by cons, (cons a (cons b '())), is
+;; (list a b); and (eq? l '()) asks (null? l).
+(define (list-elements e)
+  (define (as op k) (lambda (l) `(,op ,l ,k)))
+  (define short (hash 'cadr (as 'list-ref 1) 'caddr (as 'list-ref 2) 'cadddr (as 'list-ref 3) 'cddr (as 'list-tail 2) 'cdddr (as 'list-tail 3)))
+  (let walk ([e e])
+    (match (map-subexprs walk e)
+      [(list (? symbol? h) l) #:when (and (hash-ref short h #f) (not (scope-global h))) ((hash-ref short h) l)]
+      [(list 'cons a ''()) (list 'list a)]
+      [(list 'cons a (list* 'list bs)) (list* 'list a bs)]
+      [(or (list (or 'eq? 'eqv? 'equal?) l ''()) (list (or 'eq? 'eqv? 'equal?) ''() l)) (list 'null? l)]
+      [e e])))
+
+;; A table has no type of its own in C++: one that is made in the middle of
+;; an expression gets a name, for inference to type.
+(define (tables-by-name e)
+  (define (init e) (if (equal? e '(make-hash)) e (walk e)))
+  (define (binds bs) (map (lambda (b) (if (and (list? b) (= (length b) 2)) (list (car b) (init (cadr b))) (map walk b))) bs))
+  (define (walk e)
+    (match e
+      ['(make-hash) (let ([t (gensym 'table)]) `(let ((,t (make-hash))) ,t))]
+      [(list (and h (or 'define 'set!)) (? symbol? x) v) (list h x (init v))]
+      [(list* (and h (or 'let 'let* 'letrec 'letrec*)) (? list? bs) body) #:when (list? body) `(,h ,(binds bs) ,@(map walk body))]
+      [_ (map-subexprs walk e)]))
+  (walk e))
 
 ;; Constant arithmetic that leaves 32 bits is done here: two literals are
 ;; ints to C++, and their product wrapped.
@@ -421,6 +457,7 @@
 	  [(list* (or 'let 'let* 'letrec) (? list? _) (? pair? b)) #:when (list? b) (t (last b))]
 	  [(list* 'do (? list? _) (list _ rs ..1) _) (t (last rs))]
 	  [(list* (or 'when 'unless 'case 'set! 'vector-set! 'display 'newline) _) (list #f)]
+	  [(list 'scm2cpp-kept v) (t v)]	; a word of keep-replaced-vectors
 	  [_ (list e)])))
 
 ;; A function that gives back one of its parameters gives back that
@@ -430,7 +467,8 @@
 ;; knows (references, mutation summaries, the parallel-loop test):
 ;;   - an accessor, whose body is a parameter or a row of one,
 ;;       (define (row m i) (vector-ref m i))
-;;     is replaced by that expression: (row m 1) -> (vector-ref m 1);
+;;     is replaced by that expression: (row m 1) -> (vector-ref m 1), and so
+;;     is a local one, whose path may start at any variable that it reads;
 ;;   - a function that works on a parameter and then returns it,
 ;;       (define (fill! v x) (do ..) v)
 ;;     returns 0 instead, and a call whose value is used names the
@@ -453,7 +491,10 @@
   (define forms (program-forms prog))
   (define defs (program-functions forms))
   (define vectors (vector-variables forms defs))
-  (define accessors (accessors-of-vectors forms defs vectors))
+  (define local (local-functions forms))
+  (define all (hash-copy defs))
+  (for ([(f d) local]) (hash-set! all f d))
+  (define accessors (accessors-of-vectors forms all vectors))
   (define places (returned-places forms defs vectors))
   (define called (make-hasheq))
   (define R (returns defs accessors places called))
@@ -461,30 +502,75 @@
   ;; called is an entry point, and keeps what it returns
   (for ([f forms]) (by-name R f #f))
   (for ([f (hash-keys places)]) (unless (hash-ref called f #f) (hash-remove! places f)))
+  (define (local-accessor? f) (and (hash-ref accessors f #f) (hash-ref local f #f) #t))
   (if (and (zero? (hash-count places)) (zero? (hash-count accessors)))
       prog
       (with-forms prog
-        (for/list ([f forms])
-          (match (by-name R f #f)
-            [(list* 'define (cons (? symbol? n) ps) body)
-             #:when (hash-ref places n #f)
-             `(define (,n . ,ps)
-                ,@(zero-tails body (match (hash-ref places n)
-                                     [(cons 'param k) (list-ref ps k)]
-                                     [(cons 'global g) g])))]
-            [g g])))))
+        (without-unused local-accessor?
+          (for/list ([f forms])
+            (match (by-name R f #f)
+              [(list* 'define (cons (? symbol? n) ps) body)
+               #:when (hash-ref places n #f)
+               `(define (,n . ,ps)
+                  ,@(zero-tails body (match (hash-ref places n)
+                                       [(cons 'param k) (list-ref ps k)]
+                                       [(cons 'global g) g])))]
+              [g g]))))))
+
+;; The functions defined inside others, by a define, a let or a letrec,
+;; and never assigned: name -> (params . body).
+(define (local-functions forms)
+  (define found (make-hasheq))
+  (define assigned (assigned-names forms))
+  (define (found! f ps body)
+    (when (and (scope-local? f) (list? ps) (andmap symbol? ps) (pair? body) (not (hash-ref assigned f #f)))
+      (hash-set! found f (cons ps body))))
+  (walk-forms forms
+    (lambda (e)
+      (match e
+        [(list* 'define (cons (? symbol? f) ps) body) (found! f ps body)]
+        [(list 'define (? symbol? f) (list* 'lambda ps body)) (found! f ps body)]
+        [(list* (or 'let 'let* 'letrec 'letrec*) (? list? bs) _)
+         (for ([b bs]) (match b [(list (? symbol? f) (list* 'lambda ps body)) (found! f ps body)] [_ (void)]))]
+        [_ (void)])))
+  found)
+;; FORMS without the definitions of the local functions for which GOES? holds and that
+;; nothing calls any more: they have no types
+(define (without-unused goes? forms)
+  (define times (make-hasheq))
+  (for ([s (flatten-symbols forms)]) (hash-update! times s add1 0))
+  (define (unused? f) (and (goes? f) (= 1 (hash-ref times f 0))))
+  (define (stays? e)
+    (match e
+      [(or (list* 'define (cons (? symbol? f) _) _) (list 'define (? symbol? f) _) (list (? symbol? f) (list* 'lambda _))) (not (unused? f))]
+      [_ #t]))
+  (if (for/or ([(f _) times]) (unused? f))
+      (let walk ([e forms])
+        (match e
+          [(list* 'quote _) e]
+          [(list* (and h (or 'let 'let* 'letrec 'letrec*)) (? list? bs) body)
+           (list* h (map walk (filter stays? bs)) (map walk (filter stays? body)))]
+          [(? list?) (map walk (filter stays? e))]
+          [_ e]))
+      forms))
 
 ;; The variables that hold vectors, as far as the forms around them
 ;; tell: name -> #t.  It only decides whether to rewrite.  An expression
 ;; is as good as any it may come from: (vector-set! (if c a b) i x) says
-;; that a and b are vectors.
+;; that a and b are vectors, (vector-ref (f v) i) that what f gives is one.
 (define vector-operators '(vector-ref vector-set! vector-length vector-fill! vector-copy))
 ;; (or lists, by their OPERATORS and what makes one)
 (define (vector-variables forms defs [operators vector-operators] [fresh? fresh-vector?])
   (define vectors (make-hasheq))
   (define (v? x) (and (symbol? x) (hash-ref vectors x #f)))
   (define (v! x) (when (symbol? x) (hash-set! vectors x #t)))
-  (define (tails e) (if (pair? e) (value-tails (list e)) (list e)))
+  (define (tails e [inside '()])        ; of a function of DEFS what it gives
+    (append-map (lambda (t)
+                  (match t
+                    [(cons (? symbol? g) (? list? _)) #:when (and (hash-ref defs g #f) (not (memq g inside)))
+                     (tails (cons 'begin (cdr (hash-ref defs g))) (cons g inside))]
+                    [_ (list t)]))
+                (if (pair? e) (value-tails (list e)) (list e))))
   (define (bound-to! x v)               ; X is bound or set to V's value
     (for ([v (tails v)])
       (cond [(fresh? v) (v! x)]
@@ -509,19 +595,20 @@
     (unless (= n (hash-count vectors)) (loop)))
   vectors)
 
-;; An accessor's body is a path: a parameter or a top-level variable, or
-;; a row of one.
+;; An accessor's body is a path: a parameter or another variable, or a row
+;; of one.
 (define index-operators '(+ - * quotient remainder modulo min max))
 (define (global-var? x) (and (symbol? x) (eq? (scope-global x) 'global)))
 (define (path? e ps)
+  (define (variable? x) (or (and (memq x ps) #t) (global-var? x) (scope-local? x)))
   (define (index? i)
     (match i
       [(? exact-integer?) #t]
-      [(? symbol?) (or (and (memq i ps) #t) (global-var? i))]
+      [(? symbol?) (variable? i)]
       [(list (? (lambda (o) (memq o index-operators)) _) xs ...) (andmap index? xs)]
       [_ #f]))
   (match e
-    [(? symbol?) (or (and (memq e ps) #t) (global-var? e))]
+    [(? symbol?) (variable? e)]
     [(list 'vector-ref p i) (and (path? p ps) (index? i))]
     [_ #f]))
 (define (accessor f defs)               ; (params . path) or #f
@@ -539,7 +626,7 @@
   (for ([(f d) defs])
     (when (accessor f defs)
       (let ([root (vref-root (cadr d))])
-        (when (and (v? root) (or (symbol? (cadr d)) (global-var? root))) (found! f)))))
+        (when (and (v? root) (or (symbol? (cadr d)) (global-var? root))) (found! f)))))	; a path of one vector is a vector, or so it may be
   (let walk ([e forms])
     (match e
       [(list* 'quote _) (void)]
@@ -629,6 +716,49 @@
       [(list* 'do bs (list c rs ..1) b) `(do ,bs (,c ,@(at-end rs)) ,@b)]
       [_ (if (eq? e p) 0 e)]))
   (at-end body))
+
+;; (set! x E) where E comes to x itself changes nothing: E is evaluated,
+;; and that is all.  Taken for a variable that is given another vector, x
+;; would be a copy of what it names.  So with (let ((x a)) .. (set! x a) ..),
+;; where nothing but a, which is never assigned, is given to x.
+(define (idle-sets-out prog)
+  (define forms (program-forms prog))
+  (define assigned (assigned-names forms))
+  (define given (make-hasheq))          ; a variable of a let or a define -> the values that this and every set! give it
+  (when (positive? (hash-count assigned))
+    (define (give! x v) (when (hash-ref assigned x #f) (hash-update! given x (lambda (l) (cons v l)) '())))
+    (walk-forms forms
+      (lambda (e)
+        (match e
+          [(list 'define (? symbol? x) v) (give! x v)]
+          [(list* (or 'let 'let* 'letrec 'letrec*) (list (list xs vs) ...) _) (for-each give! xs vs)]
+          [_ (void)])))
+    (walk-forms forms
+      (lambda (e)
+        (match e
+          [(list 'set! (? symbol? x) v) #:when (hash-ref given x #f) (give! x v)]
+          [_ (void)]))))
+  (define only                          ; a variable -> the one that it is a name for all the time, or #f
+    (for/hasheq ([(x vs) given])
+      (define others (remq* (list x) (append-map (lambda (v) (value-tails (list v))) vs)))
+      (values x (and (pair? others) (symbol? (car others)) (andmap (lambda (y) (eq? y (car others))) others)
+                     (not (hash-ref assigned (car others) #f)) (car others)))))
+  (define (idle x v)                    ; the names that E comes to, if they are x's vector, or number, already
+    (define loops (loop-names v))
+    (define tails (filter (lambda (t) (not (and (pair? t) (memq (car t) loops)))) (value-tails (list v))))
+    (define names (remove-duplicates tails eq?))
+    (and (andmap (lambda (t) (or (eq? t x) (and t (eq? t (hash-ref only x #f))))) names) names))
+  (define (statements es) (append (filter pair? (drop-right es 1)) (take-right es 1))) ; without those that do nothing
+  (define (walk e)
+    (match (map-subexprs walk e)
+      [(list 'set! (? symbol? x) v)
+       #:when (idle x v)
+       (for/fold ([v v]) ([y (idle x v)]) (car (zero-tails (list v) y)))]
+      [(list* 'let (? symbol? n) bs (? pair? body)) `(let ,n ,bs ,@(statements body))]
+      [(list* (and h (or 'let 'let* 'letrec 'lambda 'define)) bs (? pair? body)) `(,h ,bs ,@(statements body))]
+      [(list* 'begin (? pair? body)) `(begin ,@(statements body))]
+      [w w]))
+  (with-forms prog (map walk forms)))
 
 ;; The rewriting: E with every such call naming its vector.  STMT?: the
 ;; value of E is not used.
@@ -786,17 +916,25 @@
 ;;   (define a w) B ..               ->  (let ((a w)) B ..)
 ;;   (let ((a (begin S .. w))) B ..) ->  (begin S .. (let ((a w)) B ..))
 ;;   (f x (begin S .. w))            ->  (begin S .. (f x w))
-;; W a variable, a row or a choice of them.  What was evaluated before the
-;; statements still is.  A name is one variable here, so nothing is
-;; captured by what moves.
+;; W a variable, a row, what a table, a list, a promise or a function gives,
+;; or a choice of them.  What was evaluated before the statements still is.
+;; A name is one variable here, so nothing is captured by what moves.
 (define (names-by-let prog)
   (define forms (program-forms prog))
   (define defs (program-functions forms))
   (define vectors (vector-variables forms defs))
   (define assigned (assigned-names forms))
   (define (vector-name? x) (hash-ref vectors x #f))
+  (define bound (make-hasheq))
+  (for ([x (names-bound-in (cons 'begin forms))]) (hash-set! bound x #t))
+  (walk-forms forms (lambda (e) (match e [(list* 'let (? symbol? n) _) (hash-remove! bound n)] [_ (void)])))
   (define (names-vector? v)             ; is V's value one that is there, at least by one arm?
-    (ormap (lambda (t) (match t [(or (? symbol?) (list 'vector-ref _ _)) #t] [_ #f])) (value-tails (list v))))
+    (ormap (lambda (t)
+             (match t
+               [(or (? symbol?) (list* (or 'vector-ref 'hash-ref 'memo-call 'car 'list-ref 'force) _)) #t]
+               [(cons f _) (or (pair? f) (hash-ref bound f #f))]        ; a function may hand on what is there; a loop's next round is no value
+               [_ #f]))
+           (value-tails (list v))))
   ;; E as (WRAP . VALUE): WRAP puts a form where its value stands, after
   ;; the statements E runs first; #f where it runs none.  What a loop comes
   ;; to stands after the loop; where that is a name of the loop's own, the
@@ -898,10 +1036,12 @@
 ;;   (define (f v) (set! g (make-vector 5 2.0)) (vector-ref v 0)) .. (f g)
 ;; has given g another one, v is the old one in Scheme; C++ has that no
 ;; more, and v shows the new one or nothing.  The same goes for a row where
-;; a function called puts another row, for a list and a hash table.  The
-;; name gets a
-;; copy: (f (vector-copy g)).  Where the vector is written as well while the
-;; name is in use a copy is not the same, and a warning says so.
+;; a function called puts another row, for a list and a hash table.  The name
+;; gets a copy: (f (vector-copy g)).  Where the vector is written as well
+;; while the name is in use a copy is not the same, and there (scm2cpp-kept V)
+;; says that V's place may be given another vector while the name is in use:
+;; long-lived-vectors (closure-boxes.scm) makes that a box's handle, or a
+;; copy where that is as good after all.
 ;;   A place is (X . PATH): X's vector at (x), m's row i at (m i), element j
 ;; of that at (m i j); an index is a number or a name nobody assigns, else
 ;; #f.  What a function does is a list of the places it puts something at.
@@ -998,7 +1138,6 @@
     (and (eq? (car a) (car p))
          (let loop ([a (cdr a)] [p (cdr p)])
            (or (null? a) (and (pair? p) (same? (car a) (car p)) (loop (cdr a) (cdr p)))))))
-  (define (may-be-same? i j) (not (and (number? i) (number? j) (not (= i j)))))
   (define (surely-same? i j) (and i (eqv? i j)))
   (define (below? p a same?) (and (> (length p) (length a)) (above? a p same?)))
 
@@ -1103,36 +1242,23 @@
 
   (define copied? #f)
   (define found? #f)
-  ;; V, the value the name X gets: BEFORE is done while X is still to be used,
-  ;; DURING in all of X's life.  HOW a round goes: 'exact at the first name of
-  ;; a vector, 'later at any, 'changed a copy with a warning, 'left a warning
-  (define (kept how x v before during)
-    (define at ((places #t) v '()))
-    (define done (if copied? '() (before)))
-    (define (replaced? same?) (for*/or ([p at] [d done]) (above? d p same?)))
-    (define (copy) (set! copied? #t) `(vector-copy ,v))
+  ;; V, the value that a name gets: BEFORE is done while the name is still to
+  ;; be used, DURING in all of its life.  HOW a round goes: 'exact at the first
+  ;; name of a vector, 'later at any, 'boxes where a copy is not the same.
+  ;; AT: where V's vector is
+  (define (kept how v before during [at ((places #t) v '())])
+    (define done (match v [(list 'scm2cpp-kept _) '()] [_ (if copied? '() (before))]))
+    (define (now as) (set! copied? #t) (list as v))
     (cond
-      [(not (replaced? may-be-same?)) v]
+      [(not (for*/or ([p at] [d done]) (above? d p may-be-same?))) v]
       [else
        (set! found? #t)
        (define first? (let ([own (map car (spelled v '()))]) (andmap (lambda (p) (memq (car p) own)) at)))
        (define written? (for*/or ([p at] [d (during)]) (below? d p may-be-same?)))
        (case how
-         [(exact) (if (and first? (not written?)) (copy) v)]
-         [(later) (if written? v (copy))]
-         [(changed)
-          (cond [(and first? (replaced? surely-same?))
-                 (eprintf "warning: ~a is a copy of ~a, one vector in Scheme: a function called puts another vector there meanwhile, and one of them is written: the results can differ~n" x (said v))
-                 (copy)]
-                [else v])]
-         [else
-          (eprintf "warning: ~a stands for ~a, where a function called may put another vector meanwhile: Scheme goes on with the old one, C++ has it no more, and the results can differ~n" x (said v))
-          v])]))
-  (define (said v)
-    (match v
-      [(? symbol?) (~a (scope-spelling v))]
-      [(list 'vector-ref _ _) (format "a row of ~a" (scope-spelling (vref-root v)))]
-      [_ (string-join (map said (filter names-vector? (value-tails (list v)))) " or ")]))
+         [(exact) (if (and first? (not written?)) (now 'vector-copy) v)]
+         [(later) (if written? v (now 'vector-copy))]
+         [else (now 'scm2cpp-kept)])]))
   (define (names-vector? v) (ormap (lambda (t) (match t [(or (? symbol?) (list 'vector-ref _ _)) #t] [_ #f])) (value-tails (list v))))
   (define (vector-name? x) (or (hash-ref vectors x #f) (hash-ref lists x #f) (hash-ref tables x #f)))
   (define (blurred done xs) (map (lambda (d) (cons (car d) (map (lambda (i) (if (memq i xs) #f i)) (cdr d)))) done))
@@ -1140,7 +1266,7 @@
   ;; LATER: the values of the other names, SCOPE: the forms that see X
   (define (bound how x v later scope [xs '()])
     (if (and (vector-name? x) (names-vector? v))
-        (kept how (scope-spelling x) v
+        (kept how v
               (lambda ()
                 (define all (blurred (done-in (append later scope) #t) xs))
                 (define at ((places #t) v '()))
@@ -1156,7 +1282,7 @@
       (define ps (filter-map (lambda (c) (and (< k (length (params (car c)))) (cons (car c) (list-ref (params (car c)) k)))) cs))
       (define later (lambda () (done-in (drop args (+ k 1)) #t)))
       (if (and (ormap (lambda (p) (vector-name? (cdr p))) ps) (names-vector? a))
-          (kept how (format "~a of ~a" (scope-spelling (cdar ps)) (scope-spelling (caar ps))) a
+          (kept how a
                 (lambda () (append (later) (if (for*/or ([p ((places #t) a '())] [d (by-each effect)]) (above? d p may-be-same?))
                                                (by-each (lambda (f) (risk f (list-ref (params f) k))))
                                                '())))
@@ -1180,14 +1306,17 @@
         [(list* (and h (or 'vector-ref 'vector-set! 'vector-fill!)) (? names-vector? a) rest)
          (define (then) (done-in rest #t))
          (define (itself) (append (done-by e (places #t) effect) (then)))
-         (list* h (kept how (format "what a ~a is given" h) a then itself) rest)]
+         (match (kept how a then itself (if (symbol? a) (spelled a '()) ((places #t) a '()))) ; (a name of its own has been asked about)
+           [(and v (list 'scm2cpp-kept _)) #:when (not (eq? h 'vector-ref)) ; C++ works the value out first
+            (let ([old (gensym 'old)]) `(let ((,old ,v)) (,h ,old ,@rest)))]
+           [v (list* h v rest)])]
         [(list* (and h (or 'vector-map 'vector-for-each)) f as)
          (define (then) (done-by e (places #t) effect))
-         (list* h f (map (lambda (a) (if (names-vector? a) (kept how (format "what a ~a is given" h) a then then) a)) as))]
+         (list* h f (map (lambda (a) (if (names-vector? a) (kept how a then then) a)) as))]
         [(list* h (? list? args)) #:when (and (not (eq? h 'force)) (pair? (calls h args))) (cons h (arguments how h args))]
         [_ e]))
     (map (lambda (f) (let walk ([e f]) (if copied? e (map-subexprs walk (here e))))) forms))
-  (let round ([hows '(exact later changed left)])
+  (let round ([hows '(exact later boxes)])
     (define kept (with-names-kept (car hows)))
     (cond [copied? (values (with-forms prog kept) #t)]
           [(or (not found?) (null? (cdr hows))) (values prog #f)]
@@ -1197,190 +1326,36 @@
 (define table-operators '(hash-ref hash-set! hash-has-key? hash-count))
 (define (made-table? v) (equal? v '(make-hash)))
 
-;; What the rewriting above leaves: a call that hands back a vector
-;; that was there before it -- one of two arguments, a row picked by a
-;; test -- is a copy in C++, and a write through it would be lost
-;; without a word.  The translation stops there instead.  A variable
-;; counts as written when a vector-set! or vector-fill! reaches it,
-;; under its own name, a row's, an alias's, or a parameter's it is
-;; handed to; that is exact because a name is one variable here.
-(define (check-written-results prog)
-  (define forms (program-forms prog))
-  (define F (vector-flow forms))
-  (check-written-calls forms F)
-  (check-shared-assignments forms F)
-  (warn-row-in-two-places forms F)
-  (warn-vector-twice forms F)
-  prog)
-
-;; How vectors pass between the variables of the program:
-;;   init     a variable bound once -> its expression
-;;   varying  the variables assigned, or a loop's
-;;   flows    a variable -> those its vector, or a row of it, is handed on to
-;;   sources  a variable -> those whose vector it may be
-;;   written  the variables some vector-set! or vector-fill! names
-;;   indexed  the variables some vector-ref or vector-length names
-(struct flow (init varying flows sources written indexed))
-(define (vector-flow forms)
-  (define F (flow (make-hasheq) (make-hasheq) (make-hasheq) (make-hasheq) (make-hasheq) (make-hasheq)))
-  (define (also! table x y) (hash-update! table x (lambda (l) (cons y l)) '()))
-  (define (hand! e to)                  ; the vector E is TO's too
-    (when (symbol? to)
-      (let ([x (row-root e)]) (when x (also! (flow-flows F) x to)))
-      (when (symbol? e) (also! (flow-sources F) to e))))
-  (define (varying! x) (hash-set! (flow-varying F) x #t))
-  (define (init! x v) (hash-set! (flow-init F) x v))
-  (walk-forms forms
-    (lambda (e)
-      (match e
-        [(list* (or 'vector-set! 'vector-fill!) p _)
-         (let ([x (row-root p)]) (when x (hash-set! (flow-written F) x #t)))]
-        [(list* (or 'vector-ref 'vector-length) (? symbol? x) _) (hash-set! (flow-indexed F) x #t)]
-        [(list 'set! (? symbol? x) v) (varying! x) (hand! v x)]
-        [(list 'define (? symbol? x) v) (init! x v) (hand! v x)]
-        [(or (list* 'let (? symbol? _) (? list? bs) _) (list* 'do (? list? bs) _))
-         (for ([b bs])
-           (match b
-             [(list* (? symbol? x) v steps) (varying! x) (for ([s (cons v steps)]) (hand! s x))]
-             [_ (void)]))]
-        [(list* (or 'let 'let* 'letrec 'letrec*) (? list? bs) _)
-         (for ([b bs]) (match b [(list (? symbol? x) v) (init! x v) (hand! v x)] [_ (void)]))]
-        [(list* (? symbol? h) (? list? args)) (for ([p (params-for h args)] [a args]) (hand! a p))]
-        [_ (void)])))
-  F)
 ;; SEE! every expression of the program, an outer one first
 (define (walk-forms forms see!)
   (let walk ([e (cons 'begin forms)])
     (see! e)
     (map-subexprs (lambda (x) (walk x) x) e)
     (void)))
-(define (row-root e) (match (vref-root e) [(? symbol? x) x] [_ #f]))
-;; the parameters ARGS are handed to by a call of H, a function of the
-;; program; none otherwise
-(define (params-for h args)
-  (let ([ps (scope-function-params h)])
-    (if (and ps (= (length ps) (length args))) ps '())))
-(define (reaches? F table x)            ; X, or what its vector is handed on to, is in TABLE
-  (let loop ([x x] [seen '()])
-    (or (hash-ref table x #f)
-        (and (not (memq x seen))
-             (ormap (lambda (y) (loop y (cons x seen))) (hash-ref (flow-flows F) x '()))))))
-(define (written? F x) (reaches? F (flow-written F) x))
-(define (written-above? F y)            ; Y, or a variable its vector came from, is written
-  (let loop ([todo (list y)] [seen '()])
-    (cond [(null? todo) #f]
-          [(memq (car todo) seen) (loop (cdr todo) seen)]
-          [(written? F (car todo)) #t]
-          [else (loop (append (hash-ref (flow-sources F) (car todo) '()) (cdr todo)) (cons (car todo) seen))])))
-
-;; The places the vector of a call may be when it was there before the
-;; call, as a function of the call and the parameters PS of the function
-;; it is written in; () when the call makes its vector.
-(define (old-place-finder forms F)
-  (define defs (program-functions forms))
-  ;; What the vector of E is: fresh (made by E), (old . PLACE) (there
-  ;; before, PLACE the expression naming it or #f), (param . K) inside
-  ;; the function being summed up, or #f when E does not tell.
-  (define summaries (make-hasheq))
-  (define (summary f)
-    (hash-ref! summaries f
-               (lambda ()
-                 (hash-set! summaries f '())    ; a call of itself adds nothing
-                 (let ([d (hash-ref defs f)])
-                   (remove-duplicates
-                    (append-map (lambda (t) (if t (items t (car d) #t) (list #f))) (value-tails (cdr d))))))))
-  (define (given-from x)		; every variable whose vector X may be
-    (let loop ([todo (list x)] [seen '()])
-      (cond [(null? todo) (remq x seen)]
-            [(memq (car todo) seen) (loop (cdr todo) seen)]
-            [else (loop (append (hash-ref (flow-sources F) (car todo) '()) (cdr todo)) (cons (car todo) seen))])))
-  ;; PS: the parameters of the function E is in.  RESULT?: E is what
-  ;; that function returns, where a local it made is a fresh vector;
-  ;; anywhere else a variable is a vector that is there already.
-  (define (items e ps result?)
-    (match e
-      [(? symbol?)
-       (cond [(index-of ps e) => (lambda (k) (list (cons 'param k)))]
-             [(eq? (scope-global e) 'global) (list (cons 'old e))]
-             [(not result?) (list (cons 'old e))]
-             ;; assigned, or a loop's: any of those it is given
-             [(hash-ref (flow-varying F) e #f)
-              (cons #f (append-map (lambda (y) (if (or (index-of ps y) (eq? (scope-global y) 'global)) (items y ps #t) '()))
-                                   (given-from e)))]
-             [(hash-ref (flow-init F) e #f) => (lambda (v) (items v ps #t))]
-             [else (list #f)])]
-      [(list 'vector-ref _ _) (list (cons 'old e))]
-      [(? fresh-vector?) (list 'fresh)]
-      [(list* (? symbol? g) (? list? args))
-       #:when (let ([d (hash-ref defs g #f)]) (and d (= (length (car d)) (length args))))
-       (append-map (lambda (it)
-                     (match it
-                       [(cons 'param k) (items (list-ref args k) ps result?)]
-                       [_ (list it)]))
-                   (summary g))]
-      [(list* (or 'if 'cond 'begin 'let 'let* 'letrec 'do) _)
-       (append-map (lambda (t) (if t (items t ps result?) (list #f))) (value-tails (list e)))]
-      [_ (list #f)]))
-  (lambda (e ps)
-    (match e
-      [(list* (? symbol? g) _)
-       #:when (hash-ref defs g #f)
-       (filter-map (lambda (it)
-                     (match it
-                       [(cons 'param k) (list-ref ps k)]
-                       [(cons 'old place) (or place #t)]
-                       [_ #f]))
-                   (items e ps #f))]
-      [_ '()])))
-
-;; Stops where a call's vector was there before the call and is written
-;; through what the call gave back.
-(define (check-written-calls forms F)
-  (define old-places (old-place-finder forms F))
-  (define (stop! call what)
-    (error 'scm2cpp
-           "~a returns a vector that was there before the call (an argument, a top-level vector or a row); C++ returns a copy of it, and ~a would not reach the vector. Name the vector itself there, or write (vector-copy (~a ..)) if a copy is meant."
-           (car call) what (car call)))
-  (define (check e ps)
-    (define (old? e) (pair? (old-places e ps)))
-    (match e
-      [(list* (and op (or 'vector-set! 'vector-fill!)) p _)
-       (let ([root (vref-root p)]) (when (old? root) (stop! root (format "the ~a into ~s" op root))))]
-      [(or (list 'define (? symbol? x) v) (list 'set! (? symbol? x) v))
-       (when (and (old? v) (written? F x)
-                  ;; (set! v (f v)) with f handing v back is v
-                  (not (and (eq? (car e) 'set!) (andmap (lambda (pl) (eq? pl x)) (old-places v ps)))))
-         (stop! v (format "the writes through ~a" x)))]
-      [(list* (or 'let 'let* 'letrec 'letrec*) (? list? bs) _)
-       (for ([b bs])
-         (match b
-           [(list (? symbol? x) v)
-            (when (and (old? v) (written? F x)) (stop! v (format "the writes through ~a" x)))]
-           [_ (void)]))]
-      [(list* (? symbol? h) (? list? args))
-       (for ([p (params-for h args)] [a args])
-         (when (and (old? a) (written? F p)) (stop! a (format "what ~a writes into its ~a" h p))))]
-      [_ (void)])
-    (map-subexprs (lambda (x) (check x ps) x) e)
-    (void))
-  (for ([f forms])
-    (match f
-      [(list* 'define (cons (? symbol? n) (? list? ps)) body) (check `(begin ,@body) (filter symbol? ps))]
-      [_ (check f '())])))
-
-;; (set! w v), v a vector that is there already: one vector under two
-;; names in Scheme, and C++ assigns a copy.  It stops the translation
-;; when a write could tell the two apart: W or V is written, or
-;; whatever V was handed from.  Exchanging two vectors through a
-;; third name is the same either way and passes: V is assigned by the
-;; very next form, or is a local of its own that is not read again.
-(define (check-shared-assignments forms F)
-  (define (init x) (hash-ref (flow-init F) x #f))
+;; (set! x y), y a vector that is there already: one vector under two
+;; names in Scheme, and C++ assigns a copy.  Here are those where that is
+;; as good, whatever is written then, for the program is done with the name
+;; Y: it is assigned by the very next form, or is a local with a vector of
+;; its own that is not read again.  Two vectors change places so, through a
+;; third name.  (held-vectors.scm asks about the others, and has a box
+;; where one is needed.)
+(define (moving-assignments forms)
+  (define found '())
+  (define first-value (make-hasheq))    ; a variable of a let or a define -> the expression it is bound to
+  (define varying (make-hasheq))        ; the variables assigned, and those of loops
+  (walk-forms forms
+    (lambda (e)
+      (match e
+        [(list 'set! x _) (hash-set! varying x #t)]
+        [(list 'define (? symbol? x) v) (hash-set! first-value x v)]
+        [(or (list* 'let (? symbol? _) (? list? bs) _) (list* 'do (? list? bs) _)) (for ([b bs] #:when (pair? b)) (hash-set! varying (car b) #t))]
+        [(list* (or 'let 'let* 'letrec 'letrec*) (? list? bs) _) (for ([b bs]) (match b [(list x v) (hash-set! first-value x v)] [_ (void)]))]
+        [_ (void)])))
   (define bound-after (make-hasheq))    ; a local -> what followed its binding form
-  (define (own-copy? y)                 ; a let's name that C++ makes a value of its own
-    (let ([b (scope-binding y)] [v (init y)])
-      (and b (memq (binding-kind b) '(let define)) v (not (hash-ref (flow-varying F) y #f))
-           (or (fresh-vector? v) (and (symbol? v) (hash-ref (flow-varying F) v #f))))))
+  (define (own-vector? y)               ; does C++ make it a value of its own?
+    (let ([b (scope-binding y)] [v (hash-ref first-value y #f)])
+      (and b (memq (binding-kind b) '(let define)) v (not (hash-ref varying y #f))
+           (or (fresh-vector? v) (and (symbol? v) (hash-ref varying v #f))))))
   (define (dead? y after)
     (let ([stop (hash-ref bound-after y '())])
       (let loop ([a after])
@@ -1389,34 +1364,18 @@
               [else (loop (cdr a))]))))
   (define (assigned-next? y after)
     (and (pair? after) (match (car after) [(list 'set! (== y eq?) z) (not (reads? y z))] [_ #f])))
-  (define (check! x v after)
-    (for ([t (value-tails (list v))])
-      (match t
-        [(? symbol? y)
-         #:when (and (not (eq? x y)) (not (eq? (init x) y))     ; (let ((w v)) .. (set! w v))
-                     (or (written? F x) (written-above? F y))
-                     (not (assigned-next? y after))
-                     (not (and (own-copy? y) (dead? y after))))
-         (error 'scm2cpp
-                "(set! ~a ~a) makes ~a the vector ~a in Scheme, and a write through either name reaches both; C++ assigns a copy. Write (set! ~a (vector-copy ~a)) if a copy is meant, or bind the name with let where it is to be the same vector."
-                x y x y x y)]
-        [(list 'vector-ref a _)
-         ;; a name bound to a row and moved to another row of the same
-         ;; array is rewritten to its index later (index-repointed-rows)
-         #:when (and (not (match (init x) [(list 'vector-ref p _) (equal? p a)] [_ #f]))
-                     (or (written? F x)
-                         (and (reaches? F (flow-indexed F) x) (let ([r (row-root t)]) (and r (written-above? F r))))))
-         (error 'scm2cpp
-                "(set! ~a ~s) makes ~a that row in Scheme, and a write through either reaches both; C++ assigns a copy. Bind the row with let where it is used, or write (vector-copy ..) if a copy is meant."
-                x t x)]
-        [_ (void)])))
+  (define (moves? x t after)            ; or no copy at all
+    (cond [(symbol? t) (or (eq? x t) (assigned-next? t after) (and (own-vector? t) (dead? t after)))]
+          [else (not (pair? t))]))
   (walk-in-order forms
     (lambda (e after)
       (match e
-        [(list 'set! (? symbol? x) v) (check! x v after)]
+        [(list 'set! (? symbol? x) v)
+         (when (andmap (lambda (t) (moves? x t after)) (value-tails (list v))) (set! found (cons e found)))]
         [(or (list* 'let (? symbol? _) (? list? bs) _) (list* (or 'let 'let* 'letrec 'letrec* 'do) (? list? bs) _))
          (for ([b bs]) (when (and (pair? b) (symbol? (car b))) (hash-set! bound-after (car b) after)))]
-        [_ (void)]))))
+        [_ (void)])))
+  found)
 (define (reads? y e)
   (match e
     [(? symbol?) (eq? e y)]
@@ -1479,79 +1438,37 @@
       [_ (void)]))
   (for ([f forms]) (walk f '())))
 
-;; (vector-set! m i (vector-ref m j)), rows: one vector in two places
-;; in Scheme, a copy in C++.  Exchanging two rows -- the next form
-;; writes place j -- is the same either way.
-(define (warn-row-in-two-places forms F)
-  (define nested (make-hasheq))         ; arrays read or written two levels down
-  (walk-forms forms
-    (lambda (e)
-      (match e
-        [(list* (or 'vector-ref 'vector-set!) (list 'vector-ref (? symbol? m) _) _) (hash-set! nested m #t)]
-        [_ (void)])))
-  (define (see-pair! e next)            ; two forms that stand one after the other
-    (match e
-      [(list 'vector-set! (? symbol? m) _ (list 'vector-ref from j))
-       #:when (and (eq? from m) (hash-ref nested m #f)
-                   ;; an array made in the function is the emitter's (shared rows)
-                   (not (fresh-vector? (hash-ref (flow-init F) m #f)))
-                   (not (match next [(list 'vector-set! (== m eq?) (== j) _) #t] [_ #f])))
-       (eprintf "warning: ~s puts one row of ~a in two places, one shared vector in Scheme but a copy in C++: if one of them is written afterwards, the results differ~n"
-                e (scope-spelling m))]
-      [_ (void)]))
-  (walk-forms forms
-    (lambda (e)
-      (when (and (pair? e) (list? e))
-        (for ([x e] [next (append (cdr e) (list #f))]) (see-pair! x next))))))
-
-;; (vector r r): one vector in two rows in Scheme, two copies in C++.
-;; A row made in the function is the emitter's (shared rows).
-(define (warn-vector-twice forms F)
-  (define (warn-of? x)
-    (and (symbol? x) (written? F x) (not (fresh-vector? (hash-ref (flow-init F) x #f)))))
-  (walk-forms forms
-    (lambda (e)
-      (match e
-        [(list* 'vector (? list? es))
-         (let ([dup (check-duplicates (filter warn-of? es) eq?)])
-           (when dup
-             (eprintf "warning: ~s holds ~a more than once, one shared vector in Scheme but a copy per place in C++: if one of them is written, the results differ~n"
-                      e dup)))]
-        [_ (void)]))))
-
-;; A parameter is a reference in C++ when it is a vector, and
+;; A parameter is a reference in C++ when it is a vector, a list or a
+;; hash table, and
 ;;   (define (f v) (set! v (make-vector 3 9)) ..)
-;; assigned the caller's vector, where Scheme only gives the name another
-;; one; nothing said so.  A reference cannot be given another vector, so
-;; the translation stops, for a parameter the body both assigns and uses
-;; as a vector.  (set! v (f v)) with f handing v back is v, and passes.
-(define (check-assigned-parameters prog)
-  (define (check! f p body)
-    (let ([bad #f] [vec? #f])
-      (let walk ([e body])
-	(match e
-	  [(list* 'quote _) (void)]
-	  [(list 'set! (? symbol? q) v)
-	   (when (and (eq? q p) (not (andmap (lambda (t) (eq? t p)) (value-tails (list v))))) (set! bad e))
-	   (walk v)]
-	  [(list* (or 'vector-ref 'vector-set! 'vector-length 'vector-fill!) (? symbol? q) rest)
-	   (when (eq? q p) (set! vec? #t))
-	   (walk rest)]
-	  [(? pair?) (walk (car e)) (walk (cdr e))]
-	  [_ (void)]))
-      (when (and bad vec?)
-	(error 'scm2cpp
-	       "~s in ~a assigns a parameter that is a vector: the name gets another vector in Scheme, but C++ passes a vector by reference and would overwrite the caller's. Bind a new name with let for the other vector."
-	       (let strip ([e bad]) (cond [(symbol? e) (scope-spelling e)] [(pair? e) (cons (strip (car e)) (strip (cdr e)))] [else e]))
-	       (scope-spelling f)))))
-  (let walk ([e prog])
-    (match e
-      [(list* 'define (cons (? symbol? n) (? list? ps)) (? pair? body))
-       (for ([p ps]) (when (symbol? p) (check! n p body)))]
-      [_ (void)])
-    (map-subexprs (lambda (x) (walk x) x) e)
-    (void))
-  prog)
+;; would assign to the caller's, where Scheme only gives the name another
+;; one.  Such a parameter gets a variable for a second name,
+;;   (define (f v-given) (let ((v v-given)) (set! v (make-vector 3 9)) ..))
+;; and whether that may be a copy is asked later (held-vectors.scm).
+;; (set! v (f v)) with f handing v back is v.
+(define (assigned-parameters prog)
+  (define forms (program-forms prog))
+  (define assigned (assigned-names forms))
+  (define containers			; those that are vectors, lists or hash tables
+    (if (zero? (hash-count assigned))
+	'()
+	(for/list ([ops (list vector-operators list-operators table-operators)] [made? (list fresh-vector? made-list? made-table?)])
+	  (vector-variables forms (program-functions forms) ops made?))))
+  (define (own-name? p) (and (hash-ref assigned p #f) (ormap (lambda (t) (hash-ref t p #f)) containers)))
+  (define (with-own-names ps body)	; -> (parameters . body)
+    (define given (for/hasheq ([p (param-names ps)] #:when (own-name? p)) (values p (scope-respell p (format "~a-given" (scope-spelling p))))))
+    (if (zero? (hash-count given))
+	(cons ps body)
+	(cons (with-names (lambda (p) (hash-ref given p #f)) ps)
+	      `((let ,(for/list ([p (param-names ps)] #:when (hash-ref given p #f)) (list p (hash-ref given p))) ,@body)))))
+  (define (walk e)
+    (match (map-subexprs walk e)
+      [(list* 'define (cons (? symbol? f) (? list? ps)) (? pair? body))
+       (match-define (cons ps2 body2) (with-own-names ps body))
+       `(define (,f ,@ps2) ,@body2)]
+      [(list* 'lambda (? list? ps) (? pair? body)) (match-let ([(cons ps2 body2) (with-own-names ps body)]) `(lambda ,ps2 ,@body2))]
+      [w w]))
+  (if (for/or ([t containers]) (for/or ([(x _) t]) (hash-ref assigned x #f))) (with-forms prog (map walk forms)) prog))
 
 ;; A vector made with a constant length is a std::array, whose length
 ;; is part of its type, and
@@ -1816,6 +1733,7 @@
       [(list* (or 'let 'let* 'letrec) (? list? bs) _)
        (for ([b bs]) (match b [(list n (list* 'lambda ps body)) (fn! n ps body)] [_ (void)]))]
       [(list* 'lambda ps body) (fn! #f ps body)]
+      [(list 'delay v) (fn! #f '() (list v))]
       [_ (void)])
     (map-subexprs (lambda (x) (collect x) x) e)
     (void))
@@ -1838,7 +1756,7 @@
     (define (add! xs) (set! acc (union xs acc)))
     (let walk ([e e])
       (match e
-	[(list* 'lambda _) (void)]
+	[(list* (or 'lambda 'delay) _) (void)]
 	[(list* 'define (cons _ _) _) (void)]
 	[_
 	 (match e
@@ -1860,8 +1778,8 @@
     (match e
       [(? symbol?) (and (memq e eff) #t)]
       [(? (lambda (x) (not (pair? x)))) #f]
-      [(list* (or 'quote 'lambda 'vector-length) _) #f]
-      [(list* (or 'vector-ref 'list-ref 'car 'cdr 'hash-ref 'hash-count 'hash-has-key? 'string-ref 'vector-copy) es)
+      [(list* (or 'quote 'lambda 'delay 'vector-length) _) #f]
+      [(list* (or 'vector-ref 'list-ref 'car 'cdr 'hash-ref 'hash-count 'hash-has-key? 'string-ref 'vector-copy 'scm2cpp-kept) es)
        (or (and (memq '%vec eff) #t) (ormap (lambda (x) (seen-by? x eff)) es))]
       [(list* (? symbol? h) es)
        (or (and (or (hash-has-key? table h) (hash-ref bound h #f)) #t)
@@ -1899,8 +1817,9 @@
        (let* ([args (map (lambda (x) (in-order x loops header?)) args)]
 	      [effs (map effects args)]
 	      [n (length args)]
-	      ;; the vector written is a place, not a value
-	      [place? (lambda (i) (and (= i 0) (memq h '(vector-set! vector-ref hash-set! hash-ref vector-fill!)) #t))]
+	      ;; the vector written is a place, not a value; the one that a call
+	      ;; gives, which does something, has a name like any other argument
+	      [place? (lambda (i) (and (= i 0) (memq h '(vector-set! vector-ref hash-set! hash-ref vector-fill!)) (null? (car effs))))]
 	      [need? (lambda (i)
 		       (and (not (place? i))
 			    (for/or ([ej effs] [j n] #:unless (= i j))
@@ -2007,8 +1926,9 @@
 
 ;; A global defined after a function that reads it goes before the
 ;; first one that does, where its value is made of constants, globals
-;; and functions defined by then: main's text would stand before the
-;; declaration.
+;; and functions defined by then, and no other definition that it passes
+;; may change what it reads.  (One that stays is declared, extern, at the
+;; head of the C++: cdefs in scm2cpp-match.scm.)
 (define (globals-first prog)
   (define ops '(+ - * / vector make-vector sqrt exp log abs max min quotient remainder modulo expt))
   (define (own f) (match f [(list* 'define (cons n _) _) n] [(list* 'define n _) n] [_ #f]))
@@ -2019,6 +1939,7 @@
   (define (pure-value? v tops)
     (andmap (lambda (s) (or (memq s ops) (memq s tops))) (hash-keys (all-symbols v))))
   (define tops0 (filter-map own (program-forms prog)))
+  (define functions (filter-map (lambda (f) (match f [(list* 'define (cons n _) _) n] [_ #f])) (program-forms prog)))
   (define assigned
     (let ([h (make-hasheq)])
       (let walk ([e (program-forms prog)])
@@ -2040,6 +1961,10 @@
       (match d
 	[(list 'define (? symbol? _) v) (pure-value? v tops0)]
 	[_ #f]))
+    ;; may D be worked out before the definitions PASSED?
+    (define (as-good? d passed)
+      (or (null? (free-in d tops0))
+	  (not (for/or ([g passed]) (match g [(list 'define (? symbol?) v) (ormap (lambda (n) (memq n functions)) (hash-keys (all-symbols v)))] [_ #f])))))
     (define (move d at) (append (take forms at) (list d) (remq d (drop forms at))))
     (for/or ([d forms] [i (in-naturals)] #:when (movable? d))
       (let* ([prev (take forms i)]
@@ -2048,10 +1973,10 @@
 	     (andmap (lambda (g) (and (pair? g) (eq? (car g) 'define))) prev)
 	     (let* ([early (filter-map own (take forms at))] [ms (missing d early)])
 	       (if (null? ms)
-		   (move d at)
+		   (and (as-good? d (drop prev at)) (move d at))
 		   ;; what it is made of first
-		   (for/or ([m prev])
-		     (and (memq (own m) ms) (movable? m) (null? (missing m early)) (move m at)))))))))
+		   (for/or ([m prev] [k (in-naturals)])
+		     (and (memq (own m) ms) (movable? m) (null? (missing m early)) (> k at) (as-good? m (drop (take prev k) at)) (move m at)))))))))
   (define forms
     (let loop ([forms (program-forms prog)] [k 200])
       (let ([next (and (> k 0) (step forms))]) (if next (loop next (- k 1)) forms))))
@@ -2060,9 +1985,12 @@
 ;; All of them, between resolve-scopes and unresolve-scopes (scope.scm):
 ;; a name is one variable there, whatever another function calls its own.
 (define (same-in-cxx prog)
-  (unresolve-scopes
-   (globals-first (locals-off-globals (distinct-names (order-arguments (do-results (value-or (check-written-results (check-assigned-parameters (keep-replaced-vectors (names-by-let (returned-parameters (rows-from-the-start (dynamic-when-resized (top-level-in-order (one-name-per-global (fractions-to-doubles (fold-big-constants (own-functions-apart
-     (resolve-scopes prog)))))))))))))))))))))
+  (define passes
+    (list list-elements idle-sets-out tables-by-name own-functions-apart fold-big-constants fractions-to-doubles
+          one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters
+          names-by-let keep-replaced-vectors assigned-parameters value-or do-results order-arguments
+          distinct-names locals-off-globals globals-first))
+  (unresolve-scopes (for/fold ([p (resolve-scopes prog)]) ([pass passes]) (pass p))))
 
 (module+ test
   (require rackunit)
@@ -2070,6 +1998,14 @@
   ;; nothing to do: the program comes back as it was
   (let ([p '(begin (define (f x) (+ x 1)) (define (main) (display (f 2)) 0))])
     (check-equal? (run p) p))
+  ;; what puts another vector at a place, by the indexes: there or above it
+  (for ([s '((vector-set! m 0 v) (vector-set! m i v) (vector-fill! m v) (vector-set! (vector-ref m 0) 1 v) (vector-fill! (vector-ref m j) v))]
+        [there? '(#t #t #t #t #t)]
+        [above? '(#t #t #t #f #f)])
+    (check-equal? (puts-another? s '(vector-ref (vector-ref m 0) 1)) there?)
+    (check-equal? (puts-another? s '(vector-ref m 0)) above?))
+  (for ([s '((vector-set! m 1 v) (vector-set! (vector-ref m 0) 2 v) (vector-set! (vector-ref m 1) 1 v) (vector-fill! (vector-ref m 1) v))])
+    (check-false (puts-another? s '(vector-ref (vector-ref m 0) 1))))
   ;; a function under a builtin's name goes by its own: top-level, inner,
   ;; a parameter that is called, a loop; a variable of that name stays
   (check-equal? (run '(begin (define (abs x) (* x 2.0)) (define (f x) (abs (abs x)))))
@@ -2084,6 +2020,17 @@
                 '(begin (define (f h) (h 1 2)) (define (g) (define (max_scm a b) (- a b)) (f max_scm)) (define (k) (f max))))
   ;; ... a top-level name the translator has no meaning for stays too
   (let ([p '(begin (define (count v) (vector-length v)) (define (f v) (count v)))]) (check-equal? (run p) p))
+  ;; an element of a list by its place, unless the name is the program's; a
+  ;; table made in the middle of an expression has a name
+  (check-equal? (run '(begin (define (f l) (+ (cadr l) (caddr l) (car (cddr l)) (length (cdddr l))))))
+                '(begin (define (f l) (+ (list-ref l 1) (list-ref l 2) (car (list-tail l 2)) (length (list-tail l 3))))))
+  (let ([p '(begin (define (cadr l) (car l)) (define (f l) (cadr l)))]) (check-equal? (run p) p))
+  (check-equal? (run '(begin (define (f a) (cons a (cons 2.0 '()))) (define (g l) (cons 1.0 (cons 2.0 l)))))
+                '(begin (define (f a) (list a 2.0)) (define (g l) (cons 1.0 (cons 2.0 l)))))
+  (check-equal? (run '(begin (define (f l) (if (eq? l '()) 0 (if (equal? '() (cdr l)) 1 2)))))
+                '(begin (define (f l) (if (null? l) 0 (if (null? (cdr l)) 1 2)))))
+  (check-match (run '(begin (define (f h) (define t (make-hash)) (hash-set! h 0 (make-hash)) (hash-count t))))
+               `(begin (define (f h) (define t (make-hash)) (hash-set! h 0 (let ((,x (make-hash))) ,x)) (hash-count t))))
   ;; a fraction, wherever a value stands; a quoted list stays
   (check-equal? (run '(begin (define (f x) (* 1/3 x)) (define (main) (display (f -5/4)) (display '7) (display '(1/2)) 0)))
                 '(begin (define (f x) (* (/ 1.0 3) x)) (define (main) (display (f (/ -5.0 4))) (display 7) (display '(1/2)) 0)))
@@ -2122,6 +2069,26 @@
                 '(begin (define (g x v) (vector-set! v 0 x)) (define (f w k) (g 1.0 w) (vector-ref (vector-ref w k) 1) (display 1) (g k w) k)))
   (check-match (run '(begin (define (g x v) (vector-set! v 0 x)) (define (f w) (g (vector-ref w 0) (let ((j 1)) (vector-set! w j 7.0) w)) 0)))
                `(begin ,_ (define (f w) (let ((,arg (vector-ref w 0))) (let ((j 1)) (vector-set! w j 7.0) (g ,arg w))) 0)))
+  ;; what an argument reads is read before the next one, a promise or a
+  ;; function called, writes it
+  (check-match (run '(begin (define (f v p) (+ (vector-ref v 0) (force p))) (define (g v) (f v (delay (begin (vector-set! v 0 5.0) 2.0))))))
+               `(begin (define (f v p) (let* ((,a (vector-ref v 0)) (,b (force p))) (+ ,a ,b))) ,_))
+  (let ([p '(begin (define (f v p) (+ (vector-ref v 0) (force p))) (define (g v) (f v (delay 2.0))))]) (check-equal? (run p) p))
+  ;; a variable goes before the function that reads it, unless a definition
+  ;; that it would pass may change what its value reads
+  (check-equal? (run '(begin (define (f i) (* d i)) (define c 2.0) (define d (* c 3.0))))
+                '(begin (define c 2.0) (define d (* c 3.0)) (define (f i) (* d i))))
+  (let ([g '((define g (vector 1.0)) (define (at i) (+ 1.0 (vector-ref g i))) (define (bump! v) (vector-set! v 0 2.0) 1) (define (f i) (* d i)))])
+    (check-equal? (run `(begin ,@g (define k 5) (define d (at 0)))) `(begin ,@(take g 3) (define d (at 0)) ,(last g) (define k 5)))
+    (check-equal? (run `(begin ,@g (define k (bump! g)) (define d (at 0)))) `(begin ,@g (define k (bump! g)) (define d (at 0))))
+    (check-equal? (run `(begin ,@g (define k (bump! g)) (define d 2.0))) `(begin ,@(take g 3) (define d 2.0) ,(last g) (define k (bump! g)))))
+  ;; ... and what a table, a list or a promise gives; but the vector that a
+  ;; call gives to be written has a name when what it is given is computed
+  (check-equal? (run '(begin (define (f h p) (define r (hash-ref h 1)) (let ((q (begin (display 1) (force p)))) (vector-set! r 0 1.0) (vector-ref q 0)))))
+                '(begin (define (f h p) (let ((r (hash-ref h 1))) (display 1) (let ((q (force p))) (vector-set! r 0 1.0) (vector-ref q 0))))))
+  (check-match (run '(begin (define h (make-hash)) (define (row! k) (hash-set! h k (vector 1.0)) (hash-ref h k)) (define (g) (display 1) 2.0)
+                            (define (f) (vector-set! (row! 1) 0 (g)) 0)))
+               `(begin ,_ ,_ ,_ (define (f) (let* ((,a (row! 1)) (,b (g))) (vector-set! ,a 0 ,b)) 0)))
   ;; ... not a number, a vector made there, or one the definitions before it use
   (for ([p '((begin (define (f v) (define s (vector-ref v 0)) (define u (make-vector 3 s)) (let ((x (begin (vector-set! v 0 1) (vector-ref v 1)))) (+ x (vector-ref u 0)))))
              (begin (define (f v) (define (g i) (vector-ref a i)) (define a v) (g (vector-ref a 0)))))])
@@ -2129,11 +2096,6 @@
   ;; a function called gives a variable, or a row's place, another vector
   ;; while a name stands for the old one: the name gets a copy
   (define (kept . forms) (cdr (run (cons 'begin forms))))
-  (define (warned . forms)
-    (define said (open-output-string))
-    (parameterize ([current-error-port said]) (run (cons 'begin forms)))
-    (map (lambda (l) (car (regexp-match #rx"^warning: .*(is a copy of|stands for) [^,]*" l)))
-         (filter (lambda (l) (regexp-match? #rx"another vector" l)) (string-split (get-output-string said) "\n"))))
   (define-syntax-rule (check-kept (before ...) after ...) (check-equal? (kept 'before ...) '(after ...)))
   (define new-g '(define (new! x) (set! g (make-vector 5 x))))
   (check-equal? (kept '(define g (make-vector 5 1.0)) new-g
@@ -2164,13 +2126,14 @@
                    (let ((x w)) (let ((get (lambda () (vector-ref x 0)))) (new!) (get)))
                    (vector-ref w (begin (new!) 1))
                    (let ((x l)) (new!) (car x)))))
-              (define (f w l)
-                (let ((new! (lambda () (set! w (make-vector 3 7.0)) (set! l (list 1 2)))))
-                  (do ((k 0 (+ k 1)) (x (vector-copy w))) ((= k 2)) (new!) (vector-ref x 0))
-                  (let loop ((k 0) (x (vector-copy w))) (if (< k 2) (begin (new!) (loop (+ k 1) x)) (vector-ref x 0)))
-                  (let ((x (vector-copy w))) (let ((get (lambda () (vector-ref x 0)))) (new!) (get)))
-                  (vector-ref (vector-copy w) (begin (new!) 1))
-                  (let ((x (vector-copy l))) (new!) (car x)))))
+              (define (f w-given l-given)
+                (let ((w w-given) (l l-given))
+                  (let ((new! (lambda () (set! w (make-vector 3 7.0)) (set! l (list 1 2)))))
+                    (do ((k 0 (+ k 1)) (x (vector-copy w))) ((= k 2)) (new!) (vector-ref x 0))
+                    (let loop ((k 0) (x (vector-copy w))) (if (< k 2) (begin (new!) (loop (+ k 1) x)) (vector-ref x 0)))
+                    (let ((x (vector-copy w))) (let ((get (lambda () (vector-ref x 0)))) (new!) (get)))
+                    (vector-ref (vector-copy w) (begin (new!) 1))
+                    (let ((x (vector-copy l))) (new!) (car x))))))
   ;; ... by a function that a variable or a test gives; read by a promise
   (check-equal? (kept '(define g (make-vector 5 1.0)) new-g '(define hook new!)
                       '(define (f v c) ((if c new! hook) 2.0) (vector-ref v 0))
@@ -2180,13 +2143,24 @@
                   (define (f v c) ((if c new! hook) 2.0) (vector-ref v 0))
                   (define (h v) (let ((p (delay (vector-ref v 0)))) (hook 3.0) (force p)))
                   (define (k c) (f (vector-copy g) c) (h (vector-copy g)))))
-  ;; ... and where the vector is written as well, a warning
-  (check-equal? (warned '(define m (make-vector 3 (make-vector 5 0.0))) '(define g (make-vector 5 1.0)) new-g
-                        '(define (row! k) (vector-set! m k (make-vector 5 2.0)))
-                        '(define (f v) (vector-set! v 0 5.0) (new! 2.0) (vector-ref v 0))
-                        '(define (h i) (f g) (let ((r (vector-ref m i))) (row! (+ i 1)) (vector-set! r 0 5.0) 0))
-                        '(define (k) (let ((r (vector-ref m 0))) (row! 1) (vector-set! r 0 5.0) 0)))
-                '("warning: v of f is a copy of g" "warning: r stands for a row of m"))
+  ;; ... and where the vector is written as well, it is marked, for a box or
+  ;; a copy (closure-boxes.scm); one that is written itself has a name
+  (check-kept ((define m (make-vector 3 (make-vector 5 0.0)))
+               (define g (make-vector 5 1.0))
+               (define (new! x) (set! g (make-vector 5 x)) x)
+               (define (row! k) (vector-set! m k (make-vector 5 2.0)))
+               (define (f v) (vector-set! v 0 5.0) (new! 2.0) (vector-ref v 0))
+               (define (h i) (f g) (let ((r (vector-ref m i))) (row! (+ i 1)) (vector-set! r 0 5.0) 0))
+               (define (k) (let ((r (vector-ref m 0))) (row! 1) (vector-set! r 0 5.0) 0)))
+              (define m (make-vector 3 (make-vector 5 0.0)))
+              (define g (make-vector 5 1.0))
+              (define (new! x) (set! g (make-vector 5 x)) x)
+              (define (row! k) (vector-set! m k (make-vector 5 2.0)))
+              (define (f v) (vector-set! v 0 5.0) (new! 2.0) (vector-ref v 0))
+              (define (h i) (f (scm2cpp-kept g)) (let ((r (scm2cpp-kept (vector-ref m i)))) (row! (+ i 1)) (vector-set! r 0 5.0) 0))
+              (define (k) (let ((r (vector-ref m 0))) (row! 1) (vector-set! r 0 5.0) 0)))
+  (check-match (last (kept '(define g (make-vector 5 1.0)) '(define (new! x) (set! g (make-vector 5 x)) x) '(define (f) (vector-set! g 0 (new! 2.0)) 0)))
+               `(define (f) (let ((,old (scm2cpp-kept g))) (vector-set! ,old 0 (new! 2.0))) 0))
   ;; an accessor is read in place, a top-level vector's too
   (check-equal? (run '(begin (define g (vector (vector 1 2) (vector 3 4)))
                              (define (row i) (vector-ref g i))
@@ -2201,6 +2175,9 @@
                 '(begin (define g (vector (vector 1 2) (vector 3 4)))
                         (define (row i) (vector-ref g i))
                         (define (f g_2) (vector-set! (vector-ref g 0) 0 g_2) g_2)))
+  ;; ... and a local function that is one, and goes with its last call
+  (check-equal? (run '(begin (define (f m k) (define (row i) (vector-ref m i)) (vector-set! (row k) 0 1.0) (vector-ref (row 0) 0))))
+                '(begin (define (f m k) (vector-set! (vector-ref m k) 0 1.0) (vector-ref (vector-ref m 0) 0))))
   ;; a function that returns its argument after working on it
   (check-equal? (run '(begin (define (inc! v) (vector-set! v 0 1) v)
                              (define (main) (let ((a (vector 0))) (let ((w (inc! a))) (vector-set! w 0 5)) 0))))
@@ -2213,14 +2190,10 @@
                 '(begin (define (keep v) (vector-set! v 0 1) 0)
                         (define (id v) v)
                         (define (main) (let ((a (vector 0))) (keep a) (display (id 3)) 0))))
-  ;; one of two arguments: a copy in C++, so a write through it stops
-  ;; the translation; a read does not
-  (check-exn #rx"pick returns a vector that was there before"
-             (lambda () (run '(begin (define (pick a b c) (if c a b))
-                                     (define (main) (let ((a (vector 1)) (b (vector 2))) (vector-set! (pick a b #t) 0 9) 0))))))
-  (check-not-exn
-   (lambda () (run '(begin (define (pick a b c) (if c a b))
-                           (define (main) (let ((a (vector 1)) (b (vector 2))) (display (vector-ref (pick a b #t) 0)) 0))))))
+  ;; one of two arguments: that is for held-vectors.scm
+  (let ([p '(begin (define (pick a b c) (if c a b))
+                   (define (main) (let ((a (vector 1)) (b (vector 2))) (vector-set! (pick a b #t) 0 9) 0)))])
+    (check-equal? (run p) p))
   ;; such a call written as an argument: the call first, then the name
   (check-equal? (run '(begin (define (inc! v) (vector-set! v 0 1) v)
                              (define (put! v x) (vector-set! v 1 x))
@@ -2228,19 +2201,26 @@
                 '(begin (define (inc! v) (vector-set! v 0 1) 0)
                         (define (put! v x) (vector-set! v 1 x))
                         (define (main) (let ((a (vector 0 0))) (begin (inc! a) (inc! a)) (begin (inc! a) (put! a 6)) 0))))
-  ;; a vector assigned to another name is one vector in Scheme and a
-  ;; copy in C++: an error when a write could tell
-  (check-exn #rx"makes w the vector v in Scheme"
-             (lambda () (run '(begin (define (main) (let ((v (vector 0)) (w (vector 1))) (set! w v) (vector-set! v 0 5) (vector-ref w 0)))))))
-  (check-exn #rx"makes r that row in Scheme"
-             (lambda () (run '(begin (define (main) (let ((m (vector (vector 1) (vector 2))) (r (vector 0))) (set! r (vector-ref m 1)) (vector-set! r 0 9) 0))))))
-  ;; ... two vectors exchanged, numbers, and a row moved along its array pass
-  (check-not-exn
-   (lambda () (run '(begin (define (main) (let ((a (vector 1)) (b (vector 2))) (vector-set! a 0 3) (let ((t a)) (set! a b) (set! b t)) (vector-ref a 0)))))))
-  (check-not-exn
-   (lambda () (run '(begin (define (main) (let ((v (vector 1 2)) (s 0) (best 0)) (vector-set! v 0 3) (set! s (vector-ref v 0)) (set! best s) best))))))
-  (check-not-exn
-   (lambda () (run '(begin (define (main) (let ((m (vector (vector 1) (vector 2)))) (let ((r (vector-ref m 0))) (set! r (vector-ref m 1)) (vector-set! r 0 9)) 0))))))
+  ;; a vector assigned to another name is one vector in Scheme and a copy
+  ;; in C++: as good where the old name is done with, as when two vectors
+  ;; change places
+  (define (unresolved es) (map (lambda (e) (with-names scope-spelling e)) es))
+  (define-syntax-rule (check-moving-in-main want e ...)
+    (check-equal? (unresolved (moving-assignments (program-forms (resolve-scopes '(begin (define (main) e ...)))))) 'want))
+  (check-moving-in-main () (let ((v (vector 0)) (w (vector 1))) (set! w v) (vector-set! v 0 5) (vector-ref w 0)))
+  (check-moving-in-main () (let ((m (vector (vector 1) (vector 2))) (r (vector 0))) (set! r (vector-ref m 1)) (vector-set! r 0 9) 0))
+  (check-moving-in-main ((set! b t) (set! a b)) (let ((a (vector 1)) (b (vector 2))) (vector-set! a 0 3) (let ((t a)) (set! a b) (set! b t)) (vector-ref a 0)))
+  (check-moving-in-main ((set! a b)) (let ((a (vector 1)) (b (vector 2))) (vector-set! a 0 3) (let ((t a)) (set! a b) (set! b t) (vector-set! t 0 4)) (vector-ref b 0)))
+  ;; ... and one that changes nothing is none: what is evaluated stays
+  (check-equal? (run '(begin (define (f a k) (set! a a) (set! a (if (< k 1) a (begin (vector-set! a k 1.0) a))) (vector-set! a 0 2.0) a)))
+                '(begin (define (f a k) (if (< k 1) 0 (begin (vector-set! a k 1.0) 0)) (vector-set! a 0 2.0) a)))
+  ;; ... so where a variable is given one and the same other one each time, unless that is given another vector
+  (check-equal? (run '(begin (define (f v w) (let ((a v) (b w)) (set! a v) (set! b v) (vector-set! a 0 2.0) (vector-ref b 0)))))
+                '(begin (define (f v w) (let ((a v) (b w)) (set! b v) (vector-set! a 0 2.0) (vector-ref b 0)))))
+  (check-equal? (unresolved (cdr (idle-sets-out (resolve-scopes '(begin (define (f v w) (let ((a v)) (set! v w) (set! a v) (vector-ref a 0))))))))
+                '((define (f v w) (let ((a v)) (set! v w) (set! a v) (vector-ref a 0)))))
+  (check-equal? (unresolved (cdr (idle-sets-out (resolve-scopes '(begin (define (f v . r) (set! r v) (vector-ref r 0)))))))
+                '((define (f v . r) (set! r v) (vector-ref r 0))))
   ;; a vector of numbers given its rows later is made of rows
   (check-equal? (run '(begin (define (mk n k) (let ((m (make-vector n 0))) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! m i (make-vector k 1.5))) (vector-length m)))))
                 '(begin (define (mk n k) (let ((m (make-vector n (make-vector k 1.5)))) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! m i (make-vector k 1.5))) (vector-length m)))))
@@ -2251,11 +2231,13 @@
                 '(begin (define total 0)
                         (define (mk total_2) (lambda (x) (+ x total_2)))
                         (define (bump! x) (set! total (+ total x)))))
-  ;; a vector parameter given another vector would overwrite the caller's
-  (check-exn #rx"assigns a parameter that is a vector"
-             (lambda () (run '(begin (define (f v) (set! v (make-vector 3 9)) (vector-ref v 0))))))
-  (check-not-exn
-   (lambda () (run '(begin (define (f n v) (set! n (* n 2)) (vector-set! v 0 n) n)))))
+  ;; a vector parameter given another vector would overwrite the caller's: a
+  ;; variable of its own; so of a lambda, and a list
+  (check-equal? (run '(begin (define (f v) (set! v (make-vector 3 9)) (vector-ref v 0))))
+                '(begin (define (f v-given) (let ((v v-given)) (set! v (make-vector 3 9)) (vector-ref v 0)))))
+  (check-equal? (run '(begin (define (f g l) (set! l (cdr l)) (g (lambda (h k) (set! h (make-hash)) (hash-set! h k (car l)) k)))))
+                '(begin (define (f g l-given) (let ((l l-given)) (set! l (cdr l)) (g (lambda (h-given k) (let ((h h-given)) (set! h (make-hash)) (hash-set! h k (car l)) k)))))))
+  (let ([p '(begin (define (f n v) (set! n (* n 2)) (vector-set! v 0 n) n))]) (check-equal? (run p) p))
   ;; a constant-length vector assigned one of another length is dynamic
   (check-equal? (run '(begin (define (main) (let ((v (make-vector 2 1))) (set! v (make-vector 5 0)) (vector-length v)))))
                 '(begin (define (main) (let ((v (make-vector (+ 0 2) 1))) (set! v (make-vector (+ 0 5) 0)) (vector-length v)))))

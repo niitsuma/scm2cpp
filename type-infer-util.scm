@@ -134,9 +134,11 @@
 (define (set!unknown-type-list v) (set!  unknown-type-list v))
 (define (init-unknown-type-list ) (set!  unknown-type-list '()))
 ;(define unknown-type (gensym 'Unknown-Type));
+;; (lset-union equal? (list t) unknown-type-list), order included, which
+;; compares every name of a program with every other for each name there is
 (define (add-unknown-type t)
-  (set! unknown-type-list 
-	(lset-union equal? (list t) unknown-type-list)))
+  (set! unknown-type-list
+	(append (reverse (remove-duplicates (remove* (list t) unknown-type-list))) (list t))))
 (define (gen-unknown-type) 
   (let ((t (gensym 'Unknown-Type)))
     (set! unknown-type-list 

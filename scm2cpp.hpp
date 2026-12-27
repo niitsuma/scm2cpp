@@ -132,41 +132,32 @@ using held_t = typename std::conditional<std::is_same<E, int>::value, std::int64
 // the length of a fixed-size vector type, as the int a length is written as
 template <class V>
 constexpr int len_of() { return int(std::tuple_size<V>::value); }
-// A vector that is one object in several places, as every Scheme vector
-// is: a copy of the handle is the same vector, and a write through one
-// place is read through the others.  The translator uses it for the
-// rows of an array only where the program has one row in two places and
-// writes it; everywhere else a row is a value of its own.
-template <class R>
-struct shared {
-  std::shared_ptr<R> p;
-  shared() : p(std::make_shared<R>()) {}
-  shared(const R & r) : p(std::make_shared<R>(r)) {}
-  operator R & () const { return *p; }
-  template <class I>
-  auto operator[](I i) const -> decltype((*p)[i]) { return (*p)[i]; }
-  std::size_t size() const { return p->size(); }
-  auto data() const -> decltype(p->data()) { return p->data(); }
-  auto begin() const -> decltype(p->begin()) { return p->begin(); }
-  auto end() const -> decltype(p->end()) { return p->end(); }
+// A box: one heap cell that every copy of the handle shares.  A variable
+// that a closure captures and set! changes lives in one, so the closure
+// struct, its std::function copies and the defining scope all see the same
+// value.  So does a vector that is written while two places have it, rows
+// of arrays, a table's elements, what a promise gives: as in Scheme it is
+// one vector, where a copy in each place would be two.  make_box keeps the
+// initial value's own type, and the box it is assigned to converts it (a
+// literal 0 into an int64 box); a vector of a constant length, in a box or
+// a table that has vectors of several lengths, is a std::vector there
+// (held_as).  box_made is for scm2cpp-cuda.hpp, which has one that an int
+// suits better: the device may know a dead array at the same address.
+template <class T, class U> inline T held_as(U&& v)
+{ if constexpr (std::is_constructible<T, U&&>::value) return T(std::forward<U>(v)); else return T(v.begin(), v.end()); }
+template <class T> struct box_init { T v; };
+template <class T> inline box_init<T> make_box(T v) { return {std::move(v)}; }
+template <class T> struct box {
+  std::shared_ptr<T> p;
+  box() : p(std::make_shared<T>()) {}
+  template <class U> box(box_init<U> i) : p(std::make_shared<T>(held_as<T>(std::move(i.v)))) { box_made(*this, 0); }
 };
-// (make-vector n row): every place holds the one row
-template <class S, std::size_t N, class I>
-inline void same_rows_into(std::array<S, N> & o, const I & init) { if (N) o.fill(S(init[0])); }
-template <class S, class I>
-inline void same_rows_into(std::vector<S> & o, const I & init) { if (init.size()) o.assign(init.size(), S(init[0])); }
-template <class O, class I>
-inline O same_rows(const I & init) { O o; same_rows_into(o, init); return o; }
-// every slot the handle given (a row that has a name of its own)
-template <class O>
-inline O filled_rows(const typename O::value_type & row) { O o; o.fill(row); return o; }
-// rows that start as vectors of their own
-template <class S, std::size_t N, class I>
-inline void own_rows_into(std::array<S, N> & o, const I & init) { for (std::size_t i = 0; i < N; i++) o[i] = S(init[i]); }
-template <class S, class I>
-inline void own_rows_into(std::vector<S> & o, const I & init) { for (std::size_t i = 0; i < init.size(); i++) o.push_back(S(init[i])); }
-template <class O, class I>
-inline O own_rows(const I & init) { O o; own_rows_into(o, init); return o; }
+template <class T> inline void box_made(const box<T>&, long) {}
+template <class T> inline T& unbox(const box<T>& b) { return *b.p; }
+// a handle of its own, for as long as the expression it stands in
+template <class T> inline box<T> keep(const box<T>& b) { return b; }
+template <class T, class U> inline void set_box(const box<T>& b, U&& v)
+{ *b.p = std::forward<U>(v); box_made(b, 0); }
 // A temporary as an lvalue, for a parameter taken by reference; the
 // temporary lives to the end of the full expression it is made in.
 template <class T>
@@ -278,27 +269,32 @@ template <class... R> [[noreturn]] inline bottom error(const std::string& msg, c
 // -- and can be indexed directly.
 // V is a const reference for an lvalue argument and a value for a
 // temporary, so the result never refers to a vector that has gone.
+// F's type says that it may write the row it gets, for a function that
+// is a value has one type wherever it is called; the vector is const
+// where the translator has seen that no row is written.
+template <class T> inline T& writable(const T& x) { return const_cast<T&>(x); }
 template <class F, class V> struct mapped {
-  F f; V v;
+  mutable F f; V v;
   template <class C> operator C() const {
     C r; resize_to(r, v.size());
-    for (std::size_t i = 0; i < v.size(); i++) r[i] = f(v[i]);
+    for (std::size_t i = 0; i < v.size(); i++) r[i] = f(writable(v[i]));
     return r;
   }
-  auto operator[](std::size_t i) const -> decltype(f(v[i])) { return f(v[i]); }
+  auto operator[](std::size_t i) const -> decltype(f(writable(v[i]))) { return f(writable(v[i])); }
   std::size_t size() const { return v.size(); }
   template <class T, std::size_t N> static void resize_to(std::array<T, N>&, std::size_t) {}
   template <class T> static void resize_to(std::vector<T>& r, std::size_t n) { r.resize(n); }
 };
 template <class F, class V>
 inline mapped<F, V> vector_map(F f, V&& v) { return mapped<F, V>{f, std::forward<V>(v)}; }
+// F gets the element itself, a row that it may write, not a const one.
 template <class F, class V>
-inline void vector_for_each(F f, const V& v)
-{ for (std::size_t i = 0; i < v.size(); i++) f(v[i]); }
+inline void vector_for_each(F f, V&& v)
+{ for (std::size_t i = 0; i < v.size(); i++) f(writable(v[i])); }
 // (map f l) and (for-each f l) over one list, a std::list<T>.
-template <class F, class T>
-inline auto list_map(F f, const std::list<T>& l) -> std::list<decltype(f(*l.begin()))>
-{ std::list<decltype(f(*l.begin()))> r; for (const auto& x : l) r.push_back(f(x)); return r; }
+template <class F, class L>
+inline auto list_map(F f, L&& l) -> std::list<decltype(f(writable(*l.begin())))>
+{ std::list<decltype(f(writable(*l.begin())))> r; for (auto& x : l) r.push_back(f(writable(x))); return r; }
 // (append l1 l2) of two lists of one element type.  More specialised
 // than the generic append below, which builds a pointer container
 // that does not convert to std::list.
@@ -306,10 +302,14 @@ template <class T>
 inline std::list<T> append(const std::list<T>& a, const std::list<T>& b)
 { std::list<T> r(a); r.insert(r.end(), b.begin(), b.end()); return r; }
 template <class F, class L>
-inline void list_for_each(F f, const L& l) { for (const auto& x : l) f(x); }
+inline void list_for_each(F f, L&& l) { for (auto& x : l) f(writable(x)); }
 template <class V, class T>
-inline void vector_fill(V& v, const T& x)
+inline void vector_fill(V&& v, const T& x)
 { for (std::size_t i = 0; i < v.size(); i++) v[i] = x; }
+// a box made on the spot is one box, whose handle every element gets
+template <class V, class T>
+inline void vector_fill(V&& v, const box_init<T>& x)
+{ if (v.size()) vector_fill(v, typename std::decay<decltype(v[0])>::type(x)); }
 
 // (dynamic-wind before thunk after).  With no continuations the only
 // ways out of the thunk are a return and an exception, so a guard
@@ -319,22 +319,6 @@ template <class A> struct wind_guard { A& a; ~wind_guard() { a(); } };
 template <class B, class T, class A>
 inline auto dynamic_wind(B before, T thunk, A after) -> decltype(thunk())
 { before(); wind_guard<A> g{after}; return thunk(); }
-
-// A variable that a closure captures and set! changes lives in a box:
-// one heap cell that every copy of the handle shares, so the closure
-// struct, its std::function copies and the defining scope all see the
-// same value.  make_box keeps the initial value's own type, and the
-// box it is assigned to converts it (a literal 0 into an int64 box).
-template <class T> struct box_init { T v; };
-template <class T> inline box_init<T> make_box(T v) { return {std::move(v)}; }
-template <class T> struct box {
-  std::shared_ptr<T> p;
-  box() : p(std::make_shared<T>()) {}
-  template <class U> box(box_init<U> i) : p(std::make_shared<T>(std::move(i.v))) {}
-};
-template <class T> inline T& unbox(const box<T>& b) { return *b.p; }
-template <class T, class U> inline void set_box(const box<T>& b, U&& v)
-{ *b.p = std::forward<U>(v); }
 }
 #endif // !SCM2CPP_MINIMAL
 
@@ -675,7 +659,7 @@ namespace scm2cpp
 
   template<typename C, typename D> 
   typename uniform_sequence_to_boost_ptr_sequence_view<D>::type   
-  cons(C & e
+  cons(const C & e
        ,const D & d
        ,typename boost::enable_if<boost::mpl::and_<
 	 is_subst_ref_object<C>
@@ -683,6 +667,18 @@ namespace scm2cpp
 	 > >::type* = 0            
        ){typename uniform_sequence_to_boost_ptr_sequence_view<D>::type
       l(d.begin(),d.end()); l.push_front(e); return l;}
+
+  // a number spelled with another type, onto a list of numbers: (cons 10 l) is an int's
+  template<typename C, typename T>
+  std::list<T>
+  cons(const C & e,const std::list<T> & d
+       ,typename std::enable_if<std::is_arithmetic<C>::value && std::is_arithmetic<T>::value && !std::is_same<C,T>::value>::type* = 0){
+    std::list<T> l(d); l.push_front(static_cast<T>(e)); return l;}
+
+  // a box made on the spot, onto a list of boxes
+  template<typename U, typename T> std::list<box<T> >
+  cons(box_init<U> e,const std::list<box<T> > & d){
+    std::list<box<T> > l(d); l.push_front(box<T>(std::move(e))); return l;}
 
   template<typename T>  std::list<T>
   make_uniform_list(const int n,const T & x)
@@ -873,13 +869,28 @@ namespace scm2cpp
 			     ,std::string
 			     > stream_types;
 
+  // eq?, eqv? and equal? of values that C++ has in two types and Scheme in
+  // one: an element of an integer array is an int and a variable an int64_t,
+  // a double may be an integer that inference widened, a vector has views
+  // (span, cspan, ref) beside it, a string may be a literal.  So numbers are
+  // compared by their values.  (An integer variable and a real that is
+  // spelled out are never the same: the translator says so.)
+  template<typename T> struct number_type : std::integral_constant<bool, std::is_arithmetic<T>::value && !std::is_same<T, bool>::value && !std::is_same<T, char>::value> {};
+  template<typename T> struct text_type : std::is_convertible<const T &, std::string> {};
+  template<typename T, typename = void> struct vector_type : std::false_type {};
+  template<typename T> struct vector_type<T, decltype(void(std::declval<const T &>().data()), void(std::declval<const T &>().size()))> : std::integral_constant<bool, !text_type<T>::value> {};
+  // one number, or one vector, which is where its elements are
+  template<typename A, typename B> bool one_thing(const A & x, const B & y){
+    if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
+    else if constexpr (vector_type<A>::value && vector_type<B>::value) return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+    else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
+
   inline bool is_eq(symbol_type & x, symbol_type & y)  {return x==y;}
   template<typename T>  bool is_eq(T x, T y,typename boost::enable_if<boost::is_integral<T>, T>::type* = 0)  {return x==y;}
   template<typename T>  bool is_eq(quoted<T> &x, quoted<T> &y,typename boost::enable_if<boost::is_integral<T>, T>::type* = 0)      {return x.value==y.value;}
   template<typename T>  bool is_eq(quoted<T> &x, T y,typename boost::enable_if<boost::is_integral<T>, T>::type* = 0)  {return x.value==y;}
   template<typename T>  bool is_eq(T x, quoted<T> &y,typename boost::enable_if<boost::is_integral<T>, T>::type* = 0)  {return x==y.value;}  
-  template<typename T>  bool is_eq(T & x, T & y,typename boost::disable_if<typename boost::mpl::contains <int_quote_types,T>::type >::type* =0)  {return (&x)==(&y);}
-  template<typename T1,typename T2>  bool is_eq(T1 x, T2 y){return false;}
+  template<typename T1,typename T2>  bool is_eq(const T1 & x, const T2 & y){return one_thing(x, y);}
 
   inline bool is_eqv(symbol_type & x, symbol_type & y)  {return x==y;}
   inline bool is_eqv(rational & x, rational & y)  {return x==y;}
@@ -890,11 +901,19 @@ namespace scm2cpp
   template<typename T> bool is_eqv(quoted<T> &x, quoted<T> &y ,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x.value==y.value;}
   template<typename T> bool is_eqv(quoted<T> &x, T y,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x.value==y;}
   template<typename T> bool is_eqv(T x, quoted<T> &y,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x==y.value;}
-  template<typename T> bool is_eqv(T & x, T & y,typename boost::disable_if<typename boost::mpl::contains <scalar_types,T>::type >::type* =0)  {return (&x)==(&y);}
-  template<typename T1,typename T2> bool is_eqv(T1 x, T2 y){return false;}
+  template<typename T1,typename T2> bool is_eqv(const T1 & x, const T2 & y){return one_thing(x, y);}
 
-  template<typename T1,typename T2> bool is_equal(const T1 & x, const T2 & y){return false;}
-  template<typename T> bool is_equal(const T & x,const T & y){return ( ( x ) == ( y ) );}
+  template<typename A, typename B> bool equal_elements(const A & x, const B & y);
+  template<typename K, typename A, typename B> bool equal_entries(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y);
+  template<typename A, typename B> bool is_equal(const A & x, const B & y){
+    if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
+    else if constexpr (text_type<A>::value && text_type<B>::value) return std::string(x) == std::string(y);
+    else if constexpr (vector_type<A>::value && vector_type<B>::value) return equal_elements(x, y);
+    else if constexpr (std::is_same<A, B>::value) return x == y;
+    else return false;}
+  template<typename T> bool is_equal(const box<T> & x, const box<T> & y){return x.p == y.p || is_equal(*x.p, *y.p);}
+  template<typename A, typename B> bool is_equal(const std::list<A> & x, const std::list<B> & y){return equal_elements(x, y);}
+  template<typename K, typename A, typename B> bool is_equal(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y){return equal_entries(x, y);}
   template<typename T> bool is_equal(const quoted<T> &x, const quoted<T> &y) {return is_equal(x.value,y.value);}
 
   template<typename T> bool is_equal(const quoted<T> &x,const T & y
@@ -905,6 +924,15 @@ namespace scm2cpp
    				     ,typename boost::enable_if<typename boost::mpl::contains <
 				       number_string_types
 				       ,T>::type >::type* =0)  {return x==y.value;}
+  template<typename A, typename B> bool equal_elements(const A & x, const B & y){
+    if (x.size() != y.size()) return false;
+    auto j = y.begin();
+    for (auto i = x.begin(); i != x.end(); ++i, ++j) if (!is_equal(*i, *j)) return false;
+    return true;}
+  template<typename K, typename A, typename B> bool equal_entries(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y){
+    if (x.size() != y.size()) return false;
+    for (const auto & e : x) { auto i = y.find(e.first); if (i == y.end() || !is_equal(e.second, i->second)) return false; }
+    return true;}
 
   ///////variant shrink  begin
 
@@ -1207,7 +1235,6 @@ namespace scm2cpp {
     span(std::vector<T>& v) : p(v.data()), n(v.size()) {}
     span(bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> span(std::array<T, N>& a) : p(a.data()), n(N) {}
-    template<class R> span(const shared<R>& s) : p(s.data()), n(s.size()) {}  // a shared row, the row itself
     template<class C> span(const ref<C>& r) : p(r.data()), n(r.size()) {}
     SCM2CPP_FN T& operator[](std::size_t i) const { return p[i]; }
     T* data() const { return p; }
@@ -1224,7 +1251,6 @@ namespace scm2cpp {
     cspan(const std::vector<T>& v) : p(v.data()), n(v.size()) {}
     cspan(const bool_vector& v) : p(v.data()), n(v.size()) {}
     template<std::size_t N> cspan(const std::array<T, N>& a) : p(a.data()), n(N) {}
-    template<class R> cspan(const shared<R>& s) : p(s.data()), n(s.size()) {}
     template<class C> cspan(const ref<C>& r) : p(r.data()), n(r.size()) {}
     SCM2CPP_FN const T& operator[](std::size_t i) const { return p[i]; }
     const T* data() const { return p; }
@@ -1252,7 +1278,6 @@ namespace scm2cpp {
   // (vector-copy v) of any other: a new one, where v alone would be taken
   // by reference.
   template<typename C> C copied(const C& c) { return c; }
-  template<typename R> R copied(const shared<R>& r) { return *r.p; }
   template<typename T> std::vector<T> copied(span<T> s) { return std::vector<T>(s.begin(), s.end()); }
   template<typename T> std::vector<T> copied(cspan<T> s) { return std::vector<T>(s.begin(), s.end()); }
   inline bool_vector copied(span<bool> s) { return bool_vector(s.begin(), s.end()); }

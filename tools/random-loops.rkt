@@ -13,14 +13,17 @@
 ;;;; rows of a flat matrix (rows) and over vectors of rows (grid), in the
 ;;;; shapes the test knows and in shapes nearly so: another stride, a
 ;;;; shifted row, a counter with the name of a bound, an index read from
-;;;; an array.
+;;;; an array.  The fourth kind (names) is a whole program: vectors that go
+;;;; by several names, or change places, before the loop, and functions that
+;;;; the loop calls which count, print or call what they are given.
 ;;;;
 ;;;; A loop that leaves an array or does not end is not compared.  The
 ;;;; last lines say how many were accepted and how many of those ran.
 
 (require "random-choice.rkt"
          (file "../loop-dependence.scm")
-         (only-in (file "../write-analysis.scm") compute-param-liveness!))
+         (only-in (file "../write-analysis.scm") compute-param-liveness! types-by!)
+         (only-in (file "../vector-flow.scm") follow-vectors!))
 
 ;;;; ---- the loop ----
 
@@ -152,10 +155,11 @@
     (define (look j) (vector-ref tab j))
     (define (put! v j e) (vector-set! v j e))))
 ;; The loop in a function of a whole program, for the tables of
-;; write-analysis.scm.  SAME: the call gives one array for two parameters.
+;; write-analysis.scm and vector-flow.scm.  SAME: the call gives one array
+;; for two parameters.
 (define (accepted? loop same?)
   (define second (cond [(not same?) '(w h1)] [(equal? (kind) "grid") '(w g1)] [else '(u h1)]))
-  (compute-param-liveness!
+  (define prog
    `(begin
       (define tab (make-vector 260 0))
       ,@helpers
@@ -167,6 +171,19 @@
             (vector-set! g1 i (make-vector 24 0))
             (vector-set! h1 i (make-vector 24 0)))
           (f u ,(first second) z q g1 ,(cadr second) 5 4 2)))))
+  (accepted-in? prog loop))
+;; What the types would tell: G and H are vectors of rows, ROWS has boxes.
+(define (kind-of e)
+  (match e
+    [`(vector-ref ,(or 'g 'h) ,_) 'vector]
+    [`(vector-ref rows ,_) #f]
+    [`(vector-ref ,_ ,_) 'number]
+    [(or 'i 'j 'n 'm 'k 's) 'number]
+    [_ (and (memq e boxes) 'box)]))
+(define (accepted-in? prog loop)
+  (types-by! kind-of)
+  (compute-param-liveness! prog)
+  (follow-vectors! prog)
   (match loop
     [`(do ,bindings ,end ,body ...)
      (and (loop-trip-count bindings end) (loop-independent? 'f bindings end body))]))
@@ -215,37 +232,168 @@
              (list s p))
           ns))
   (list (apply f x y a tab q g h order sizes) x y a tab g h))
-;; the same, or #f for a loop that stops with an error
-(define (outcome/f . args)
-  (with-handlers ([exn:fail? (lambda (e) #f)]) (apply outcome args)))
+
+;;;; ---- vectors by many names ----
+
+;; The program as the back ends see it: a vector that more than one place
+;; has is in a box (closure-boxes.scm), which G1, G2 and G3 of the top level,
+;; the table H, the array ROWS and F's parameter B have.  In Racket a box is
+;; a box.
+(define boxes '(g1 g2 g3 b z-box))
+(define (vector-in b) `(scm2cpp-unbox ,b))
+(define (some-box) (pick 'g1 'g1 'g2 'g2 'g3))
+;; a statement that gives a box to another name; AT-HAND: a box beside those
+;; of the top level, or #f
+(define (box-moves at-hand)
+  (define from (if (and at-hand (chance 0.5)) at-hand (some-box)))
+  (define to (some-box))
+  (choose
+   [3 `(set! ,to ,from)]
+   [1 `(set! ,to (if (> k 1) ,from ,(some-box)))]
+   [2 (let ([other (pick 'g1 'g2 'g3)]) `(let ((t ,to)) (set! ,to ,other) (set! ,other t)))]
+   [1 `(let ((t g1)) (set! g1 g2) (set! g2 g3) (set! g3 t))]
+   [2 `(begin (hash-set! h ,(pick 0 1) ,from) (set! ,to (hash-ref h ,(pick 0 1))))]
+   [1 `(vector-set! rows ,(pick 0 1) ,from)]
+   [1 `(set! ,to (vector-ref rows ,(pick 0 1)))]
+   [1 `(set! ,to (car (list ,from ,to)))]
+   [2 `(set! ,to (scm2cpp-box (vector-copy ,(vector-in from))))]
+   [2 0]))
+(define functions
+  '((define (get v j) (vector-ref v j))
+    (define (put! v j e) (vector-set! v j e))
+    (define (look j) (vector-ref tab j))
+    (define (look-g1 j) (vector-ref (scm2cpp-unbox g1) j))
+    (define (look-h j) (vector-ref (scm2cpp-unbox (hash-ref h 0)) j))
+    (define (square j) (* j j))
+    (define (count! j) (set! total (+ total j)) total)
+    (define (so-far) total)
+    (define (say j) (display j) j)
+    (define (call fn j) (fn j))
+    (define (call-first fn) (fn 1))
+    (define (all-of fn l) (car (map fn l)))
+    (define (each-of fn l) (for-each fn l) 1)))
+;; the loop's body: VS the names of vectors there
+(define (place) (choose [4 'i] [2 '(- i 1)] [1 '(+ i 1)] [1 (pick 0 'k)]))
+(define (value vs depth)
+  (define (sub) (value vs (- depth 1)))
+  (choose
+   [3 `(vector-ref ,(one-of vs) ,(place))]
+   [2 (pick 'i 1 'k)]
+   [(if (> depth 0) 3 0) `(+ ,(sub) ,(sub))]
+   [1 `(get ,(one-of vs) ,(place))]
+   [1 `(,(pick 'look 'look-g1 'look-h) ,(place))]
+   [1 (pick '(so-far) '(square i) '(count! i) '(say i))]
+   [1 (pick '(call square i) '(call count! i) '(call-first count!) '(call-first square) '(call-first say))]
+   [1 `(,(pick 'all-of 'each-of) ,(pick 'square 'count! 'say) (list i 1))]
+   [1 `(car (map ,(pick 'square 'square 'count! 'say) (list i)))]))
+(define (step vs depth)
+  (define (value* [d 1]) (value vs d))
+  (choose
+   [6 `(vector-set! ,(one-of vs) ,(if (chance 0.9) 'i (place)) ,(value* 2))]
+   [1 `(set! ,(pick 's 's 'total) (+ ,(pick 's 'total) ,(value*)))]
+   [1 `(put! ,(one-of vs) i ,(value*))]
+   [(if (> depth 0) 3 0)
+    (let ([w (name 'w)])
+      `(let ((,w ,(pick (one-of vs) (one-of vs) `(if (> i ,(pick 'k 4)) ,(one-of vs) ,(one-of vs)) '(make-vector 20 i) `(vector-copy ,(one-of vs)))))
+         ,@(if (chance 0.3) `((vector-fill! ,(pick w w (one-of vs)) i)) '())
+         ,(step (list* w w vs) (- depth 1))))]))
+(define (loop-over vs)
+  `(do ((i 1 (+ i 1))) ((= i n)) ,@(for/list ([_ (pick 1 1 2)]) (step vs 2))))
+;; FORM around the loop, which it has as HERE: names from outside, and
+;; perhaps rounds whose variables take each other's vectors
+(define (names-around)
+  (define (outside) (pick 'x 'y 'x 'y (vector-in (some-box)) (vector-in 'b)))
+  (define z
+    (choose [3 `(let ((z ,(outside))) here)]
+            [1 `(let ((z (if (> k 1) ,(outside) ,(outside)))) here)]
+            [2 `(let ((z-box ,(pick '(hash-ref h 0) '(hash-ref h 1) '(vector-ref rows 0) (some-box)))) (let ((z (scm2cpp-unbox z-box))) here))]))
+  (define (next) (pick 'p 'q 'q 'z 'x '(if (> r 0) p q)))
+  (if (chance 0.5)
+      (values z '(x y z z))
+      (values (subst z `(do ((r 0 (+ r 1)) (p ,(pick 'x 'z) ,(next)) (q ,(pick 'y 'z) ,(next))) ((= r 3)) here)) '(p p q q x z))))
+(define (subst e new) (match e ['here new] [(cons a b) (cons (subst a new) (subst b new))] [_ e]))
+
+;; (the program . its loop)
+(define (random-names)
+  (define-values (around vs) (names-around))
+  (define loop (loop-over vs))
+  (define before (box-moves 'b))
+  (define by-a-function? (chance 0.3))
+  (define (argument) (vector-in (pick 'u 'w 'u 'w (some-box))))
+  (define (new c) `(scm2cpp-box (numbers ,c)))
+  (cons
+   `(begin
+      (define tab (make-vector 20 3))
+      (define total 0)
+      (define g1 ,(new 3)) (define g2 ,(new 5)) (define g3 ,(new 7))
+      (define h (make-hash))
+      (define rows (vector g2 g3))
+      ,@functions
+      (define (move! b k) ,before 0)
+      (define (move-top! k) ,(box-moves #f) 0)
+      (define (f x y b n k) (let ((s 0)) ,(if by-a-function? '(move! b k) before) ,(subst around loop) s))
+      (define (main)
+        (let ((u ,(new 2)) (w ,(new 4)) (k ,(pick 1 2)))
+          (hash-set! h 0 ,(pick 'u 'g1 'g2)) (hash-set! h 1 ,(pick 'w 'g1 'g3))
+          ,(box-moves 'u)
+          (move-top! k)
+          (f ,(argument) ,(argument) ,(pick 'u 'w (some-box)) 9 k))))
+   loop))
+(define (names-outcome prog loop order)
+  (define printed (open-output-string))
+  (define run
+    (eval `(lambda (order numbers scm2cpp-box scm2cpp-unbox vector-copy)
+             ,@(cdr (subst-loop prog loop (if order (reordered loop) loop)))
+             (list (main) total g1 g2 g3 rows h))
+          ns))
+  (define result
+    (parameterize ([current-output-port printed])
+      (run order (lambda (c) (build-vector 20 (lambda (j) (modulo (* c (+ j 1)) 23)))) box unbox vector-copy)))
+  (list result (get-output-string printed)))
+(define (subst-loop e loop new)
+  (cond [(eq? e loop) new] [(pair? e) (cons (subst-loop (car e) loop new) (subst-loop (cdr e) loop new))] [else e]))
 
 ;; The loops of these seeds; true if no accepted one depends on its order.
 (define (check seeds)
   (define-values (accepted ran wrong) (values 0 0 0))
+  ;; RUN the loop in an order, or as it stands; SAY what it is
+  (define (try run say)
+    (define (outcome order) (with-handlers ([exn:fail? (lambda (e) #f)]) (run order)))
+    (set! accepted (+ accepted 1))
+    (define expected (outcome #f))
+    (when expected
+      (set! ran (+ ran 1))
+      (unless (for/and ([order (list reverse mixed mixed)]) (equal? (outcome order) expected))
+        (set! wrong (+ wrong 1))
+        (say))))
   (for ([seed seeds])
     (start-with! seed)
-    (define loop (random-loop))
-    (define same? (chance 0.25))
-    (when (accepted? loop same?)
-      (set! accepted (+ accepted 1))
-      (define sizes (list (+ 4 (random 5)) (+ 4 (random 3)) (+ 1 (random 3)))) ; n m k
-      (define expected (outcome/f loop #f sizes same?))
-      (when expected
-        (set! ran (+ ran 1))
-        (unless (for/and ([order (list reverse mixed mixed)]) (equal? (outcome/f loop order sizes same?) expected))
-          (set! wrong (+ wrong 1))
-          (printf "~a ~a: the order matters, n m k = ~a~a\n" (kind) seed sizes (if same? ", one array twice" ""))
-          (pretty-write loop)))))
+    (cond
+      [(equal? (kind) "names")
+       (match-define (cons prog loop) (random-names))
+       (when (accepted-in? prog loop)
+         (try (lambda (order) (names-outcome prog loop order))
+              (lambda () (printf "names ~a: the order matters\n" seed) (pretty-write prog))))]
+      [else
+       (define loop (random-loop))
+       (define same? (chance 0.25))
+       (when (accepted? loop same?)
+         (define sizes (list (+ 4 (random 5)) (+ 4 (random 3)) (+ 1 (random 3)))) ; n m k
+         (try (lambda (order) (outcome loop order sizes same?))
+              (lambda ()
+                (printf "~a ~a: the order matters, n m k = ~a~a\n" (kind) seed sizes (if same? ", one array twice" ""))
+                (pretty-write loop))))]))
   (printf "---- ~a: ~a loops, ~a accepted, ~a run, ~a wrong\n" (kind) (length seeds) accepted ran wrong)
   (= wrong 0))
 
 (module+ main
   (define only-print? #f)
-  (define chosen (sort (hash-keys kinds) string<?))
+  (define all (hash-set kinds "names" random-names))
+  (define chosen (sort (hash-keys all) string<?))
   (command-line
    #:program "random-loops.rkt"
    #:once-each
-   [("--kind") k "flat, rows or grid; else all three" (set! chosen (list (known k kinds)))]
+   [("--kind") k "flat, rows, grid or names; else all four" (set! chosen (list (known k all)))]
    [("--print") "write the loops and stop" (set! only-print? #t)]
    #:args seed
    (define seeds (append-map seeds-of (if (null? seed) '("1-1000") seed)))
@@ -253,6 +401,6 @@
      (for/list ([k chosen])
        (parameterize ([kind k])
          (if only-print?
-             (for ([seed seeds]) (start-with! seed) (pretty-write (random-loop)))
+             (for ([seed seeds]) (start-with! seed) (pretty-write (if (equal? k "names") (car (random-names)) (random-loop))))
              (check seeds)))))
    (exit (if (memq #f results) 1 0))))

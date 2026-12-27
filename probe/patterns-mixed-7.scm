@@ -9,8 +9,14 @@
 
 ;; pu-big-2d-local
 (define (pu-big-2d-local-main) (let ((m (make-vector 1500 (make-vector 1500 0.0))))
+  (do ((i 0 (+ i 1))) ((= i 1500)) (vector-set! m i (make-vector 1500 0.0)))
   (do ((i 0 (+ i 1))) ((= i 1500)) (do ((j 0 (+ j 1))) ((= j 1500)) (vector-set! (vector-ref m i) j (* 1.0 (+ i j)))))
-  (display (vector-ref (vector-ref m 1499) 1499)) (newline)) 0)
+  (display (vector-ref (vector-ref m 1499) 1499)) (display " ") (display (vector-ref (vector-ref m 0) 1)) (newline)) 0)
+
+;; pu-big-2d-one-row: the same row in every place
+(define (pu-big-2d-one-row-main) (let ((m (make-vector 1500 (make-vector 1500 0.0))))
+  (do ((i 0 (+ i 1))) ((= i 1500)) (do ((j 0 (+ j 1))) ((= j 1500)) (vector-set! (vector-ref m i) j (* 1.0 (+ i j)))))
+  (display (vector-ref (vector-ref m 1499) 1499)) (display " ") (display (vector-ref (vector-ref m 0) 1)) (newline)) 0)
 
 ;; pu-big-global
 (define pu-big-global-g (make-vector 3000000 0.5))
@@ -195,6 +201,8 @@
   (pu-big-1d-local-main)
   (display "pu-big-2d-local") (newline)
   (pu-big-2d-local-main)
+  (display "pu-big-2d-one-row") (newline)
+  (pu-big-2d-one-row-main)
   (display "pu-big-global") (newline)
   (pu-big-global-main)
   (display "pu-big-in-fn") (newline)
