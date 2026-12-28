@@ -87,7 +87,7 @@
 (require "scm2cpp-function.scm")
 
 
-(require "scheme-macro-parser.rkt")
+(require "macro-expand.scm")
 
 
 
@@ -3918,13 +3918,11 @@
 
 ;;[ja] ============================================================
 ;;[ja] 外部入口。ソース文字列と型注釈文字列を受け、
-;;[ja] (ヘッダ文字列 本体文字列 "") を返す。パイプラインは:
+;;[ja] (ヘッダ文字列 本体文字列 "") を返す(scm2cpp-match-list)。流れは:
 ;;[ja]   1. declare-names        — 型注釈(.typ)を環境に登録
-;;[ja]   1b. derive-source-maybe (--derive 時)— 配列代数による導出
-;;[ja]   2. macro-expand         — ユーザ define-macro と配列マクロを展開
-;;[ja]   3. rewrite-named-let    — 末尾再帰の名前付き let → do ループ形へ
-;;[ja]   4. scm2cpp-match-values — 下の巨大関数で型推論+ C++ 生成
-;;[ja]   5. astyle 整形(cpp-code-string-indent)
+;;[ja]   2. source-passes        — Scheme から Scheme への書き換えを、表の順に
+;;[ja]   3. scm2cpp-match-values — 上の巨大関数で型推論+ C++ 生成
+;;[ja]   4. astyle 整形(cpp-code-string-indent)
 ;;[ja] ============================================================
 ;;[ja] --save-scm の実装。SCM2CPP_SAVE_SCM にパスが入っていれば、
 ;;[ja] 「導出 + マクロ展開 + named-let 書き換え」を通った直後の
@@ -3981,14 +3979,14 @@
             (add-int64-elem-names! tabs)
             out)))))
 
-;;[ja] --derive の実装。SCM2CPP_DERIVE=1 のとき、マクロ展開前のソース
-;;[ja] 文字列を読み直し、各関数の with-arrays 宣言から配列の形を取って
+;;[ja] --derive の実装。SCM2CPP_DERIVE=1 のとき、マクロ展開前の
+;;[ja] プログラムを受け取り、各関数の with-arrays 宣言から配列の形を取って
 ;;[ja] 座標降下の残差更新を差分化(rewrite-derive.scm)し、導出後の
-;;[ja] プログラムを文字列に戻す。どの仮引数が出力かは展開後の
+;;[ja] プログラムを返す。どの仮引数が出力かは展開後の
 ;;[ja] プログラムに生存解析(compute-param-liveness!)をかけて決める:
 ;;[ja] 出力である作業ベクトルは最後に復元され、そうでなければ省く。
 ;;[ja] 何かが導出された関数ごとに "derive: f: raise differencing" を
-;;[ja] 標準エラーに報告する。無効時はソース文字列をそのまま返す。
+;;[ja] 標準エラーに報告する。無効時は受け取ったものをそのまま返す。
 ;; With --derive the source is read before macro expansion -- that is
 ;; where the with-arrays declarations still stand -- and each function
 ;; that declares its shapes is offered to the derivation.  Which of its
@@ -3996,39 +3994,21 @@
 ;; expanded program, so a residual the caller reads is restored and one
 ;; nobody reads is not.  The derived program then takes the ordinary
 ;; road: expansion lowers the array forms the derivation wrote.
-(define (derive-source-maybe src)
+(define (derive-source-maybe forms)
   (cond
-    [(not (derive-enabled?)) src]
+    ;; nothing to derive where nothing declares a shape
+    [(not (and (derive-enabled?) (memq 'with-arrays (flatten forms)))) forms]
     [else
-     (define forms
-       (call-with-input-string src
-         (lambda (p) (let loop ([acc '()])
-                       (let ([f (read p)])
-                         (if (eof-object? f) (reverse acc) (loop (cons f acc))))))))
-     (cond
-       ;; nothing declares a shape: the source goes on untouched (not
-       ;; even re-printed, so the plain translation is byte-identical)
-       [(not (memq 'with-arrays (flatten forms))) src]
-       [else
-        (compute-param-liveness!
-         (rewrite-named-let
-          (call-with-input-string
-           (string-append "(begin " (scheme-code-string-macro-expand src) ")")
-           (lambda (p) (read p)))))
-        (define (outputs g ps)
-          (for/list ([i (function-output-params g)] #:when (< i (length ps)))
-            (list-ref ps i)))
-        (define derived (derive-forms forms outputs))
-        (for ([entry (derive-log)])
-          (eprintf "derive: ~a: ~a\n" (car entry)
-                   (string-join (map symbol->string (cdr entry)) " ")))
-        (call-with-output-string
-         (lambda (out)
-           (for ([f derived]) (pretty-write f out) (newline out))))])]))
+     (compute-param-liveness! (rewrite-named-let (cons 'begin (expand-macros forms))))
+     (define (outputs g ps)
+       (for/list ([i (function-output-params g)] #:when (< i (length ps)))
+         (list-ref ps i)))
+     (define derived (derive-forms forms outputs))
+     (for ([entry (derive-log)])
+       (eprintf "derive: ~a: ~a\n" (car entry)
+                (string-join (map symbol->string (cdr entry)) " ")))
+     derived]))
 
-;;[ja] 翻訳の外部入口。上の [ja] の段階 1 から 5 をこの順に実行し、
-;;[ja] 整形済みのヘッダ文字列と本体文字列と空文字列のリストを返す。
-;;[ja] 呼ぶたびに宣言表と未知型リストを空にしてから始める。
 ;;[ja] --blas / --cublas: 導出直後・展開前に、matmul 形を束縛の宣言する
 ;;[ja] BLAS 演算の呼び出しへ置換する (rewrite-blas.scm)。
 ;; With SCM2CPP_BLAS set, the matrix products (written by the
@@ -4037,62 +4017,54 @@
 ;; binding is loaded here so the pass knows which ops it declares.
 ;; Calls of the Scheme functions the binding has an op for become that
 ;; op first (lower-library-calls: sym-eigen as LAPACK's dsyevd).
-(define (lower-blas-maybe src)
+(define (lower-blas-maybe forms)
   (cond
-    [(not (blas-mode)) src]
+    [(not (blas-mode)) forms]
     [else
      (load-binding! (blas-binding-path))
-     (define forms
-       (call-with-input-string src
-         (lambda (p) (let loop ([acc '()])
-                       (let ([f (read p)])
-                         (if (eof-object? f) (reverse acc) (loop (cons f acc))))))))
      (define called (lower-library-calls forms binding-op?))
-     (define products? (or (memq 'matmul (flatten called)) (memq 'contract (flatten called))))
-     (if (and (not products?) (equal? called forms))
-         src
-         (call-with-output-string
-          (lambda (out)
-            (for ([f (if products? (lower-blas-forms called binding-op?) called)])
-              (pretty-write f out) (newline out)))))]))
+     (define names (flatten called))
+     (if (or (memq 'matmul names) (memq 'contract names))
+         (lower-blas-forms called binding-op?)
+         called)]))
 
-(define (scm2cpp-match-list scmcode-pre-expand-macro-str declarationstr )
+;; What the program goes through before it is C++, in this order.  The
+;; first three take and give its top-level forms, the others the program as
+;; one form, (begin FORM ..).
+;;[ja] C++ になる前にプログラムが通る段階。上から順に。最初の 3 つはトップレベルの式のリスト、
+;;[ja] そのあとは (begin 式 ..) という 1 つの式を受け取って返す。
+(define source-passes
+  (list derive-source-maybe		; --derive
+	lower-blas-maybe		; --blas, --cublas
+	expand-macros
+	(lambda (forms) (cons 'begin forms))
+	same-in-cxx
+	operator-values
+	take-int64-elements
+	note-big-elements!
+	lift-letrecs
+	rewrite-named-let
+	long-lived-closures
+	index-repointed-rows
+	long-lived-vectors
+	assign-convert
+	one-function-per-vector-shape	; a copy per element type of vector argument
+	note-global-variables!
+	lower-range-folds-maybe		; -I
+	save-scm-maybe))		; --save-scm
+
+;;[ja] 翻訳の外部入口。呼ぶたびに宣言表と未知型リストを空にしてから始め、
+;;[ja] 整形済みのヘッダ文字列と本体文字列と空文字列のリストを返す。
+(define (scm2cpp-match-list source declarationstr)
   (set!declarations '())
   (set!unknown-type-list '())
   (types-by! (lambda (e) #f))		; the types of the program before say nothing
-   ;(declare-names declarationstr)
-  (declare-names 
-   (call-with-input-string 
-    declarationstr
-    (lambda (p) (read p)))) 
-  (call-with-values 
-      (lambda ()
-	(scm2cpp-match-values
-	 (save-scm-maybe
-	 (lower-range-folds-maybe
-	 (note-global-variables!
-	 (one-function-per-vector-shape	; a copy per element type of vector argument
-
-	 (assign-convert
-	 (long-lived-vectors
-	 (index-repointed-rows
-	 (long-lived-closures
-	 (rewrite-named-let
-	  (lift-letrecs
-	  (note-big-elements!
-	  (take-int64-elements
-	  (operator-values
-	  (same-in-cxx
-	  (call-with-input-string 
-	  (string-append 
-	   "(begin "
-	   ;;scmcodestr
-	   ;;scmcode-pre-expand-macro-str	   
-	   (scheme-code-string-macro-expand
-	    (lower-blas-maybe
-	     (derive-source-maybe scmcode-pre-expand-macro-str)))
-	  ")")
-	   (lambda (p) (read p)))))))))))))))))))
+  (declare-names (call-with-input-string declarationstr read))
+  (define forms (call-with-input-string source (lambda (in) (port->list read in))))
+  (call-with-values
+    (lambda ()
+      (scm2cpp-match-values
+       (for/fold ([program forms]) ([pass source-passes]) (pass program))))
     (lambda (h c)
       (let ([h (cpp-code-string-indent h)] [c (cpp-code-string-indent c)])
 	;; The copies one-function-per-vector-shape made, as one template
@@ -4179,7 +4151,7 @@
 ;; text is the same on every run.
 (module+ test
   ;; the tests of the modules this file is built on run with its own
-  (require (submod "scope.scm" test) (submod "rewrite-cxx.scm" test)
+  (require (submod "scope.scm" test) (submod "macro-expand.scm" test) (submod "rewrite-cxx.scm" test)
 	   (submod "rewrite-forms.scm" test) (submod "held-vectors.scm" test) (submod "closure-boxes.scm" test) (submod "shape-templates.scm" test)
 	   (submod "write-analysis.scm" test) (submod "vector-flow.scm" test) (submod "loop-dependence.scm" test)
 	   (submod "integral-image.scm" test) (submod "sexp-walk.scm" test)))

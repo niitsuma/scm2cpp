@@ -26,7 +26,8 @@
 
 (require "type-infer-rel.scm"
          "type-symbols.scm"
-         (only-in "scm-include.rkt" read-source-forms))
+         (only-in "scm-include.rkt" read-source-forms)
+         (only-in "macro-expand.scm" expand-macros))
 
 ;; ------------------------------------------------- old vocabulary -> gamma
 
@@ -107,41 +108,14 @@
 ;; is only an answer about typability -- widths are realised
 ;; downstream -- so judging the unexpanded program is judging the
 ;; same program.
+;; The macros that the program defines itself (define-memo in
+;; probe/fib.scm) the relation cannot know: those are expanded.
+;;[ja] 配列マクロは関係が自分の形で型付けするので展開せず、プログラム自身のマクロだけを展開する。
 (define (source-forms)
   (let ([f (getenv "SCM2CPP_SOURCE_FILE")])
     (and f (file-exists? f)
          (with-handlers ([(lambda (e) #t) (lambda (e) #f)])
-           (expand-own-macros (read-source-forms f))))))
-
-;; The relation types the built-in macros (cons-stream, the array forms)
-;; at their own shapes, but a file's own define-macro -- define-memo in
-;; probe/fib.scm -- it cannot know, and a top-level use of one is not a
-;; define, so the functions it makes were never seen and every call to
-;; them was refused. Those uses are expanded here, as the translator
-;; would: each macro evaluated as a procedure, applied wherever its name
-;; heads a form outside a quote, until nothing changes.
-;;[ja] ファイル自身の define-macro(fib.scm の define-memo など)だけを展開する。
-;;[ja] 組込みのマクロ(配列形など)は関係が自分の形で型付けするので展開しない。
-(define (expand-own-macros forms)
-  (define ns (make-base-namespace))
-  (define macros
-    (for/list ([f forms]
-               #:when (and (pair? f) (eq? (car f) 'define-macro)
-                           (pair? (cdr f)) (pair? (cadr f))))
-      (cons (car (cadr f))
-            (eval `(lambda ,(cdr (cadr f)) ,@(cddr f)) ns))))
-  (define (expand x depth)
-    (cond
-      [(> depth 100) (error 'expand-own-macros "no fixed point")]
-      [(not (pair? x)) x]
-      [(memq (car x) '(quote quasiquote define-macro)) x]
-      [(assq (car x) macros)
-       => (lambda (m) (expand (apply (cdr m) (cdr x)) (add1 depth)))]
-      [(list? x) (map (lambda (y) (expand y depth)) x)]
-      [else x]))
-  (if (null? macros)
-      forms
-      (for/list ([f forms]) (expand f 0))))
+           (expand-macros (read-source-forms f) #:layer (hasheq))))))
 
 ;;[ja] 門の本体。SCM2CPP_SOURCE_FILE があれば展開前ソースを読み
 ;;[ja] (配列マクロ未展開のほうが速い)、無ければ展開後 expr で。

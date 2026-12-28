@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=448 FAIL=0 (382 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=451 FAIL=0 (385 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -307,12 +307,19 @@ refused here, told that its cost still grows like the original's.
 ## Supported subset
 
 `define`, `lambda`, `let`, named `let`, `letrec`, `if`, `cond`, `when`,
-`unless`, `begin`, `do`, `set!`, `define-macro`, `define-syntax`,
+`unless`, `begin`, `do`, `set!`, macros (`define-macro`, `define-syntax`),
 `vector-ref`, `vector-set!`, `vector-length`, `make-vector`, `list`,
 `make-list`, `list-ref`, `car`, `cdr`, `cons`, `display`, `newline`,
 `string-append`, `not`, `zero?`, the numeric operators and comparisons, the
 usual transcendental functions, `delay`/`force` and delayed streams,
 `make-hash`, `hash-ref`, `hash-set!`, `hash-has-key?`, `hash-count`.
+
+A macro is defined at the top level, before or after its uses:
+`define-macro` in both its spellings, `defmacro`, `define-syntax` with
+`syntax-rules` or a procedure, `define-syntax-rule`.  Where a parameter, a
+local variable or an inner function has a macro's name, that name is not
+the macro; and a variable that the template of a `define-syntax` makes is
+not the one of its name in the use (`probe/patterns-macros.scm`).
 
 Also `case` and quasiquote (rewritten by the pre-pass into `cond` over
 the key bound once and into `list` / `append`), quoted symbols,
@@ -507,9 +514,10 @@ C entry under `-M`.
 
 ### The array and fold layer
 
-Every translation unit is seeded with a set of built-in `define-macro`
-forms -- `array-macros.scm` is the authoritative reference, and a file
-defining a macro of the same name shadows the built-in.  Storage stays
+Every program has a set of macros without defining them --
+`array-macros.scm` is the authoritative reference -- and a macro or a
+function that it does define under one of their names takes that one's
+place.  Storage stays
 one flat vector per array and every subscript one affine expression, so
 the generated C++ is the loop nest the flat kernels write by hand, and
 the updating forms expand to exactly the shapes the derivation
@@ -581,7 +589,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=448 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=451 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs
@@ -607,10 +615,11 @@ $ racket test-oracle.rkt run bench/sqrttest.scm        # what Racket prints
 $ racket test-oracle.rkt diff racket.out cpp.out       # compare two outputs
 ```
 
-It reads a program the way the translator's pre-pass does rather than the way
-`#lang racket/base` would: `define-macro` is expanded, a one-armed `(if c t)`
-is legal, `force` accepts a bare thunk, and `make-promise` takes a thunk and
-memoises it as `scm2cpp.hpp` does. Numbers are compared to a relative
+It evaluates the program in `racket/base`, with what the subset has beside
+that: `define-macro`, the array and fold layer (`for/sum` and the like are
+Racket's own there), a one-armed `(if c t)`, a `force` that accepts a bare
+thunk, and a `make-promise` that takes a thunk and memoises it as
+`scm2cpp.hpp` does. Racket expands the macros. Numbers are compared to a relative
 tolerance (`SCM2CPP_TOL`, default `1e-5`) because C++ prints six significant
 digits where Racket prints all of them -- `2.0` and `2`, or
 `3.00009155413138` and `3.00009`, agree; everything else must match exactly.

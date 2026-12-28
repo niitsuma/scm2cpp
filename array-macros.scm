@@ -1,9 +1,10 @@
+#lang racket/base
 ;; The array-and-fold layer, available to every translation unit.
 ;;
-;; These are ordinary define-macro definitions; they are listed here once
-;; and seeded into macro expansion by the translator's pre-pass and by the
-;; test oracle, which keeps the two expansions identical by construction.
-;; A file that defines a macro of the same name shadows the built-in.
+;; Each definition is a macro of every program: the translator
+;; (macro-expand.scm) and the test oracle, which makes Racket macros of
+;; them, take them from the table LAYER-MACROS.  A program that defines
+;; a macro or a function of the same name has its own.
 ;;
 ;;   (range-for (i n) body ...)          loop i = 0 .. n-1
 ;;   (range-for (i a b) body ...)        loop i = a .. b-1
@@ -128,6 +129,12 @@
 ;; The expansions of the updating forms keep the exact shapes the
 ;; covariance rule's left-hand sides expect, so writing a sweep with them
 ;; never unmatches a rewrite rule.
+
+(provide layer-macros)
+(define layer-macros (make-hasheq))	; name -> procedure: a use -> the form it stands for
+(define-syntax-rule (define-macro (name . params) body ...)
+  (hash-set! layer-macros 'name
+             (let ([expansion (lambda params body ...)]) (lambda (use) (apply expansion (cdr use))))))
 
 ;; (int64-elements name ..): the integer arrays bound to these names --
 ;; parameters and make-vector locals, anywhere in the program -- hold

@@ -19,6 +19,12 @@
 ;;;; symbol in it is looked up.  A binder of such a form is then one
 ;;;; variable with the binding of that spelling around it, which renames
 ;;;; consistently and loses only precision.
+;;;;
+;;;; This is where the binding forms are known, so macro-expand.scm opens a
+;;;; program's macros here: resolve-scopes takes a procedure EXPANSION,
+;;;; (EXPANSION USE) being what the form USE stands for, or USE itself where
+;;;; its head is no macro.  It is asked about every form whose head is not a
+;;;; local variable.
 ;;[ja] スコープ: 名前がどの束縛を指すか。
 ;;[ja] 型推論の前の書き換えは変数を綴りで区別していて、別の関数の同名変数を
 ;;[ja] 取り違えないための手当てを処理ごとに持っていた。resolve-scopes は局所の
@@ -29,6 +35,8 @@
 ;;[ja] 確かめる。書き換えで式が同じ綴りの別の束縛の下に入っていたら、邪魔になる
 ;;[ja] 束縛の綴りを変える。
 ;;[ja] 知らない形は関数呼び出しとして読む(中のシンボルをすべて引く)。
+;;[ja] マクロの展開(macro-expand.scm)もここで行う。resolve-scopes に渡した手続きは、先頭が
+;;[ja] 局所変数でない式のそれぞれについて、マクロなら展開した式を、そうでなければ式そのものを返す。
 
 (provide resolve-scopes unresolve-scopes
          scope-binding scope-local? scope-global scope-spelling scope-respell
@@ -36,7 +44,8 @@
          (struct-out binding))
 
 ;; SYM: the symbol the program has between resolve and unresolve.
-;; NAME: the interned symbol of the source.  KIND: global (a top-level
+;; NAME: the one it had before: the interned symbol of the source, or SYM
+;; itself where a macro or a pass had made one.  KIND: global (a top-level
 ;; variable), function (a top-level function), param, let (let, let*,
 ;; letrec, let-values), loop (the name of a named let), do, define (an
 ;; internal one).  OWNER: the top-level function the binding is in, #f
@@ -62,6 +71,7 @@
 ;; the interned symbol S is written back as
 (define (scope-spelling s)
   (cond [(hash-ref spelled s #f) => string->symbol]
+        [(scope-local? s) (string->symbol (symbol->string s))]
         [(hash-ref table s #f) => binding-name]
         [else s]))
 ;; S under another spelling: the symbol to put in its place
@@ -82,16 +92,16 @@
 
 ;; The resolver proper.  TAB receives the bindings, PARAMS-TAB each
 ;; function's parameters.
-(define (resolve prog tab params-tab)
+(define (resolve prog tab params-tab [expansion values])
   (define seq 0)
   (define (record! u name kind owner fn index)
     (set! seq (+ seq 1))
     (hash-set! tab u (binding u name kind owner fn index seq)))
   ;; a symbol of its own for X; one that is already nobody else's (a
-  ;; pass's gensym) is kept
+  ;; pass's gensym, where it is bound first) is kept
   (define (fresh x kind owner [fn #f] [index #f])
-    (let ([u (if (symbol-interned? x) (string->uninterned-symbol (symbol->string x)) x)])
-      (record! u (if (symbol-interned? x) x (string->symbol (symbol->string x))) kind owner fn index)
+    (let ([u (if (or (symbol-interned? x) (hash-has-key? tab x)) (string->uninterned-symbol (symbol->string x)) x)])
+      (record! u x kind owner fn index)
       u))
   (define (extend env xs us) (append (map cons xs us) env))
   (define (look x env) (cond [(assq x env) => cdr] [else x]))
@@ -114,8 +124,20 @@
          [(list* 'begin (? list? fs)) (defined-names fs)]
          [_ '()]))
      forms))
-  (define (body forms env owner)
-    (let* ([xs (remove-duplicates (defined-names forms))]
+  ;; E with the macro at its head opened, and the one that brings; of a
+  ;; begin, the forms in it too: they may define names
+  (define (opened e env)
+    (define new (if (and (pair? e) (symbol? (car e)) (not (assq (car e) env))) (expansion e) e))
+    (if (eq? new e) e (opened new env)))
+  (define (opened-body forms env)
+    (for/list ([f forms])
+      (match (opened f env)
+        [(list* 'begin (? list? fs)) (cons 'begin (opened-body fs env))]
+        [g g])))
+  (define (body source env owner)
+    (let* ([own (defined-names source)]	; no macros here, whatever their names
+           [forms (opened-body source (extend env own own))]
+           [xs (remove-duplicates (defined-names forms))]
            [env (extend env xs (map (lambda (x) (fresh x 'define owner)) xs))])
       (map (lambda (f) (in-body f env owner)) forms)))
   ;; a form of a body whose defines are bound already
@@ -134,7 +156,8 @@
       [(list (and h (or 'unquote 'unquote-splicing)) e) (list h (res e env owner))]
       [(? pair?) (cons (quasi (car q) env owner) (quasi (cdr q) env owner))]
       [_ q]))
-  (define (res e env owner)
+  (define (res source env owner)
+    (define e (opened source env))
     (define (r x) (res x env owner))
     (match e
       [(? symbol?) (look e env)]
@@ -206,25 +229,26 @@
   ;; the top level: its defines are the globals
   (define (top-forms f)
     (match f [(list* 'begin (? list? fs)) (append-map top-forms fs)] [_ (list f)]))
-  (for ([f (top-forms prog)])
+  (define program (car (opened-body (list prog) '())))
+  (for ([f (top-forms program)])
     (match f
       [(list* 'define (cons (? symbol? n) _) _) (record! n n 'function #f #f #f)]
       [(list* 'define (? symbol? n) _) (unless (hash-ref tab n #f) (record! n n 'global #f #f #f))]
       [(list 'define-values (? list? ids) _)
        (for ([n ids]) (when (symbol? n) (unless (hash-ref tab n #f) (record! n n 'global #f #f #f))))]
       [_ (void)]))
-  (let top ([f prog])
+  (let top ([f program])
     (match f
       [(list* 'begin (? list? fs)) (cons 'begin (map top fs))]
       [(list* 'define (cons (? symbol? n) _) (? list? forms)) (function (cadr f) forms '() n)]
       [_ (res f '() #f)])))
 
 ;;[ja] 局所の束縛ごとに専用のシンボルを割り当てたプログラムを返し、表を作り直す。
-(define (resolve-scopes prog)
+(define (resolve-scopes prog [expansion values])
   (hash-clear! table)
   (hash-clear! spelled)
   (hash-clear! fn-params)
-  (resolve prog table fn-params))
+  (resolve prog table fn-params expansion))
 
 ;; Back to interned symbols.  The result is resolved once more and laid
 ;; beside PROG: a symbol of PROG must be one binding of the result and

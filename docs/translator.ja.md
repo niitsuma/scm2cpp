@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=448 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 382)
+$ ./run-tests.sh                         # PASS=451 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 385)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -281,12 +281,18 @@ memo-propose: accepted -> faster.scm
 ## 対応している部分集合
 
 `define`、`lambda`、`let`、名前付き `let`、`letrec`、`if`、`cond`、`when`、
-`unless`、`begin`、`do`、`set!`、`define-macro`、`define-syntax`、
+`unless`、`begin`、`do`、`set!`、マクロ(`define-macro`、`define-syntax`)、
 `vector-ref`、`vector-set!`、`vector-length`、`make-vector`、`list`、
 `make-list`、`list-ref`、`car`、`cdr`、`cons`、`display`、`newline`、
 `string-append`、`not`、`zero?`、数値演算子と比較、通常の初等超越関数、
 `delay`/`force` と遅延ストリーム、`make-hash`、`hash-ref`、`hash-set!`、
 `hash-has-key?`、`hash-count`。
+
+マクロはトップレベルで定義します。使う所の前でも後でもかまいません。`define-macro`
+(2 通りの書き方)、`defmacro`、`syntax-rules` か手続きによる `define-syntax`、
+`define-syntax-rule` が使えます。仮引数、局所変数、内側の関数がマクロと同じ名前なら、
+その範囲ではマクロではありません。`define-syntax` の雛形が作る変数は、使う側に同じ名前の
+変数があっても別の変数です(`probe/patterns-macros.scm`)。
 
 ほかに `case` と準クォート(前処理で、キーを 1 度だけ束縛した `cond` と、
 `list` / `append` に書き換えます)、クォートしたシンボル、`symbol->string`、
@@ -462,9 +468,9 @@ void count( const std::unordered_map< std::int64_t,scm2cpp::box< std::vector<dou
 
 ### 配列と fold の層
 
-すべての翻訳単位には組み込みの `define-macro` 群が種として与えられます
-— 正典は `array-macros.scm` で、同名マクロを定義するファイルは組み込みを
-上書きできます。格納は配列 1 つにつきフラットなベクタ 1 本、添字は常に
+どのプログラムでも、定義しなくても使えるマクロがあります — 正典は
+`array-macros.scm` で、プログラムが同じ名前でマクロか関数を定義すれば、
+そちらが使われます。格納は配列 1 つにつきフラットなベクタ 1 本、添字は常に
 1 つのアフィン式なので、生成される C++ は手書きのフラットカーネルと同じ
 ループネストになり、更新形式は導出(`--derive`)が持ち上げるちょうどの形に
 展開されます — この層で書いた掃引が導出から代数を隠すことはありません。
@@ -528,7 +534,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=448 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=451 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
@@ -552,10 +558,11 @@ $ racket test-oracle.rkt run bench/sqrttest.scm        # Racket が印字する�
 $ racket test-oracle.rkt diff racket.out cpp.out       # 2 つの出力を比較
 ```
 
-このオラクルはプログラムを `#lang racket/base` としてではなく、翻訳器の
-前処理と同じように読みます。`define-macro` は展開され、片腕の `(if c t)` は
-合法で、`force` は裸のサンクを受け取り、`make-promise` はサンクを取って
-`scm2cpp.hpp` と同じように記憶化します。数値は相対許容誤差
+このオラクルはプログラムを `racket/base` で評価します。部分集合がそのほかに
+持つもの、つまり `define-macro`、配列と fold の層(`for/sum` などは Racket 自身の
+もの)、片腕の `(if c t)`、裸のサンクを受け取る `force`、サンクを取って
+`scm2cpp.hpp` と同じように記憶化する `make-promise` を加えてあります。マクロは
+Racket が展開します。数値は相対許容誤差
 (`SCM2CPP_TOL`、既定 `1e-5`) で比較されます。C++ は有効数字 6 桁で印字し、
 Racket はすべて印字するからです — `2.0` と `2`、`3.00009155413138` と
 `3.00009` は一致とみなし、それ以外は厳密に一致しなければなりません。

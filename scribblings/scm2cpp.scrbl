@@ -85,8 +85,8 @@ direct or through another included file, contributes nothing.
 @defproc[(read-source-string [path path-string?]) string?]{
  The text of the program at @racket[path] with each top-level include
  form replaced by the text of the included file, comments and layout
- kept.  This is the reader for the stages that take a string (the
- macro expander, model prompts).  The once-per-program rule holds
+ kept.  This is the reader for what takes a string
+ (@racket[scm2cpp-match-list], model prompts).  The once-per-program rule holds
  here too:
 
  @examples[#:eval ev
@@ -138,10 +138,9 @@ is the entry point that @tt{scm2cpp-file.scm} uses.
    (eval:check (regexp-match? #px"std::int64_t *\n *f\\( *std::int64_t +x *\\)" one) #t)
    (eval:check (regexp-match? #px"return \\(1\\+x\\)" one) #t)]
 
- A source program is given as text, not as forms, because its own
- @racket[define-macro]s are expanded first and an @racket[include]
- has to be spliced before that; a program read from a file goes
- through @racket[read-source-string]:
+ A source program is given as text, and an @racket[include] has to be
+ spliced into it before; a program read from a file goes through
+ @racket[read-source-string].  Its own macros are expanded here:
 
  @examples[#:eval ev
    (define fib (translate (read-source-string "probe/fib.scm") "()"))

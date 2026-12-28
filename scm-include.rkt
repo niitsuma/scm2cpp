@@ -15,7 +15,7 @@
 ;;;; read-source-forms gives the forms with the includes spliced in.
 ;;;; read-source-string gives the text with each include form
 ;;;; replaced by the included file's text, comments and layout kept,
-;;;; for the readers that take a string (the macro expander, model
+;;;; for the readers that take a string (scm2cpp-match-list, model
 ;;;; prompts).  Only a top-level include is honoured; one inside a
 ;;;; definition is left as it is and fails downstream like any other
 ;;;; unknown form.

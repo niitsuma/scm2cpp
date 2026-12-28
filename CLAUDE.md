@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=448 FAIL=0 (382 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=451 FAIL=0 (385 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=448 FAIL=0 (382 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=451 FAIL=0 (385 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -415,8 +415,15 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    it, direct or through another included file, contributes nothing
    (`lasso-auto.scm` includes `lasso-kernel.scm` and `lasso-cov.scm`,
    which both include `soft-threshold.scm`).
-1. **User macro expansion** (`scheme-macro-parser.rkt`) -- a source file's
-   own `define-macro`s are expanded first.
+1. **Macro expansion** (`macro-expand.scm`) -- the program's own macros
+   (`define-macro`, `defmacro`, `define-syntax`, `define-syntax-rule`)
+   and those of the array-and-fold layer (`array-macros.scm`) are opened,
+   inside `resolve-scopes` (`scope.scm`), which knows where a name is a
+   variable's instead.  A symbol that a macro makes, by `gensym` or as a
+   name in the template of a `define-syntax`, is a variable of its own,
+   spelled `k1`, `k2`, .. as counted in each function: the C++ of a
+   function does not depend on what stands around it.  The oracle shares
+   the layer's definitions and nothing else of this: Racket expands there.
 2. **What C++ would read differently** (`same-in-cxx`, `rewrite-cxx.scm`)
    -- source-to-source passes on the expanded program, each leaving it
    alone unless it has the form in question: a function of the
