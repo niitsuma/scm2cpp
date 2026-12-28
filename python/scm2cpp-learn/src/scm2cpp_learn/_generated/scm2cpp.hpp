@@ -712,6 +712,12 @@ namespace scm2cpp
     else boost::fusion::for_each(l,put_as<T>{r});
     return r;}
 
+  // the elements of a list that have a type each, for scm2cpp-cuda.hpp
+  namespace cu {
+  template<typename L, typename F> typename boost::enable_if<boost::fusion::traits::is_sequence<L> >::type
+  each_element(L & l, F f, int){ boost::fusion::for_each(l,f);}
+  }
+
   // a box made on the spot, onto a list of boxes
   template<typename U, typename T> std::list<box<T> >
   cons(box_init<U> e,const std::list<box<T> > & d){

@@ -449,7 +449,10 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    vector is written as well, the mark `(scm2cpp-kept V)`, which
    `closure-boxes.scm` makes a box), a vector parameter that is assigned
    (`assigned-parameters`: it gets a variable), `(or A B)` for its value,
-   argument order, names
+   argument order (`order-arguments`: C++ has none, so a value that a later
+   argument may change gets a name first; a `let` inside an expression, a
+   lambda called on the spot and a named let that is no `while` there are
+   calls too), names
    C++ would spell alike, a local in a lambda spelled like a top-level
    variable, a global defined after its reader.  They run
    between `resolve-scopes` and `unresolve-scopes` (`scope.scm`), where
@@ -617,7 +620,8 @@ call (`gram-ridge-solve`); the
    statement is bracketed by `cu::need_host` / `cu::wrote_host`
    (`cuda-wrap`; of a statement with device statements inside, what it
    evaluates itself, `cuda-head`; after a device call in the middle of
-   an expression, `cuda-then`; at the end of a loop's body,
+   an expression, `cuda-then`; in a loop inside an expression,
+   `cuda-in-loop`; at the end of a loop's body,
    `cuda-loop-end`; around a top-level variable, `cuda-definition`);
    the runtime is `scm2cpp-cuda.hpp`, a registry of
    device mirrors keyed by data pointer (spans carry their length for
@@ -654,7 +658,9 @@ inside `scm2cpp-match.scm`:
 - **Mutation summaries** (`compute-mutation-summaries!`,
   `mutation-summary`, `stmt-writes?`, in `write-analysis.scm`): per
   function, which parameter
-  indices it writes, as a fixpoint over calls. This drives everything
+  indices it writes, as a fixpoint over calls; what is written through an
+  array, a list or a table counts as written to the vectors whose boxes
+  were put into it, too (`boxes-named`). This drives everything
   const: container parameters a function never writes are emitted
   `const T&`; functor captures the body never writes are `const T&`
   members; a captured function is held by value as a `boost::function`

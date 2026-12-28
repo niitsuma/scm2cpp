@@ -10,7 +10,7 @@
 ;;;; translator in mind.  These put together what nobody thought of: a
 ;;;; device call between two reads of the array it writes, a double among
 ;;;; the integers of a vector literal, a definition after an assignment.
-;;;; CHANGES.ja.md, sections 221 to 235, is what they found.  Run some
+;;;; CHANGES.ja.md, sections 221 to 235 and 244, is what they found.  Run some
 ;;;; after a change to the translator.
 ;;;;
 ;;;; There are six kinds of program.
@@ -693,7 +693,14 @@
            `(let ,next ((,k 0) (,v ,(vector-to-keep 0 s)))
               (if (< ,k 3)
                   (begin ,(sub (add s1 'key k)) (,next (+ ,k 1) ,(vector-to-keep 0 s1)))
-                  (put! ,v ,(random 40) 1.0))))])]))
+                  (put! ,v ,(random 40) 1.0))))]
+      ;; ... and one in an expression
+      [1 (let* ([k (name 'k)] [v (name 'v)] [next (name 'next)] [s1 (add (add s 'vector v v) 'key k)])
+           (define (after-use e) (if (chance 0.3) e `(begin ,(if (chance 0.6) `(twice! ,v n) (change 0 s1)) ,e)))
+           `(set! acc (+ acc (let ,next ((,k 0) (,v ,(vector-to-keep 0 s)))
+                               (if (= ,k 3)
+                                   ,(after-use `(digest ,v n))
+                                   (,next (+ ,k 1) ,(after-use (vector-to-keep 0 s1))))))))])]))
 
 ;;[ja] 関数を COUNT 個。呼び出すたびに表と配列を作り直し、後で全部の要約を表示する。表の中のベクタに
 ;;[ja] 書いてもう一度表示するので、どことどこが同じベクタかも答えに出る。

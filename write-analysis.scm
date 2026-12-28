@@ -32,7 +32,7 @@
  ;; filling them
  compute-param-liveness! compute-mutation-summaries! compute-vector-params! types-by!
  ;; which names are one vector's
- alias-roots row-roots row-arrays value-names value-roots kind-by-type
+ alias-roots row-roots row-arrays value-names value-roots kind-by-type boxes-named boxes-by-call
  ;; the questions
  non-mutating-heads stmt-writes? place-replaced? expr-mutated-params row-alias-ok? vector-use?
  function-written-params function-output-params function-scratch-params
@@ -203,14 +203,23 @@
   (hash-clear! second-names)
   (hash-clear! named-lets)
   (compute-vector-params! prog)
-  (for ([form (match prog [`(begin ,fs ...) fs] [_ (list prog)])])
+  (define forms (match prog [`(begin ,fs ...) fs] [_ (list prog)]))
+  (collect-boxes! forms)
+  (for ([form forms])
     (collect-names! (match form [`(define (,(? symbol? f) . ,_) ,_ ...) f] [_ 'main]) form)))
 (define (collect-names! fn form)
   (define (also! x es scope)            ; X is given the vectors of ES in turn
     (when (vector-use? scope x) (given! x es)))
   (define (given! x es)
     (for ([n (append-map value-names es)] #:unless (eq? n x))
-      (add-roots! (if (symbol? n) second-names row-alias-root) fn x (value-roots n))))
+      (add-roots! (if (symbol? n) second-names row-alias-root) fn x (value-roots n)))
+    (boxes-in! x es))
+  (define (boxes-in! x es)		; X, or what it leads to, is one of the boxes that ES name, or has them in it
+    (match x
+      [(? symbol?)
+       (when (or (eq? (kind-by-type x) 'box) (holds-boxes? x)) (add-roots! second-names fn x (remq x (append-map boxes-named es))))]
+      [`(,(or 'vector-ref 'scm2cpp-unbox 'hash-ref 'list-ref 'car) ,a ,_ ...) (boxes-in! a es)]
+      [_ (void)]))
   ;; the variables XS of a loop, each given ESS: one that only hands its
   ;; vector on to another, or takes it from there, holds vectors as well
   (define (loop-given! xs ess scope)
@@ -249,6 +258,9 @@
        (when (= 1 (count (lambda (x) (eq? x loop)) (bound-names form)))
          (hash-update! named-lets loop (lambda (l) (cons fn l)) '()))
        (for-each walk inits) (for-each walk body)]
+      [`(,(or 'define 'set! 'vector-set! 'vector-fill! 'hash-set!) ,a ,es ...) #:when (list? es)
+       (when (pair? es) (boxes-in! a (take-right es 1)))
+       (walk a) (for-each walk es)]
       [(? pair?) (walk (car e)) (walk (cdr e))]
       [_ (void)])))
 ;; the names bound in E, each as often as it is
@@ -299,8 +311,37 @@
 ;;[ja] 変数または (vector-ref P i) である E は、型から見て何か。ベクタ(リスト・表も)、数、箱、分からなければ #f。
 ;;[ja] 答えは出力側が渡す。
 (define kind-by-type (lambda (e) #f))
-(define (types-by! kind) (set! kind-by-type kind))
+;; ... and whether the variable X, an array, a list, a table or a box with one
+;; in it, has boxes in it.
+(define holds-boxes? (lambda (x) #f))
+(define (types-by! kind [holds? (lambda (x) #f)]) (set! kind-by-type kind) (set! holds-boxes? holds?))
 (define (typed-vector? e) (eq? (kind-by-type e) 'vector))
+;; The boxes, and what has some in it, that E names other than to take the
+;; vector out of a box: the value of E, (vector a-box b-box) say, may have
+;; them in it, and what is written through that is written to their vectors.
+;;[ja] 式 E の中に箱のまま出てくる変数と、箱の入った入れ物の変数。E の値の中にそれらの箱がありうるので、
+;;[ja] E の値を通した書き込みは、その箱のベクタへの書き込みとしても数える。
+(define (boxes-named e)
+  (match e
+    [(? symbol?) (if (or (eq? (kind-by-type e) 'box) (holds-boxes? e)) (list e) '())]
+    [`(quote ,_) '()]
+    [`(scm2cpp-unbox ,(? symbol? x)) (if (holds-boxes? x) (list x) '())]
+    [`(,(? symbol? f) ,es ...) (append (hash-ref boxes-by-call f '()) (append-map boxes-named es))]
+    [(? pair?) (append (boxes-named (car e)) (boxes-named (cdr e)))]
+    [_ '()]))
+;; ... and the top-level ones that a function of the program names so, or one
+;; that it calls.
+(define boxes-by-call (make-hasheq))
+(define (collect-boxes! forms)
+  (hash-clear! boxes-by-call)
+  (define tops (filter-map (lambda (d) (match d [`(define ,(? symbol? x) ,_) x] [_ #f])) forms))
+  (define (found! d)			; is there one more?
+    (match d
+      [`(define (,f . ,_) ,es ...)
+       (define bs (filter (lambda (x) (memq x tops)) (remove-duplicates (append-map boxes-named es))))
+       (and (> (length bs) (length (hash-ref boxes-by-call f '()))) (hash-set! boxes-by-call f bs) #t)]
+      [_ #f]))
+  (let fix () (when (for/fold ([more? #f]) ([d forms]) (or (found! d) more?)) (fix))))
 ;; X, bound to INIT over SCOPE, is a row of INIT's array that may be a
 ;; reference and is used as a vector: in SCOPE, or handed to a function of
 ;; the program whose parameter there is used as one; or is one by its type.
@@ -342,7 +383,8 @@
 (define (binding-form e)
   (match e
     [`(let ,(? symbol?) ,(? bindings? bs) ,es ...) (cons bs es)]
-    [`(,(or 'let 'let* 'letrec 'letrec* 'do) ,(? bindings? bs) ,es ...) (cons bs es)]
+    [`(do ,(? bindings? bs) (,rs ...) ,es ...) (cons bs (append rs es))]
+    [`(,(or 'let 'let* 'letrec 'letrec*) ,(? bindings? bs) ,es ...) (cons bs es)]
     [_ #f]))
 (define (names-unknown b bs es fn)
   (define known (alias-roots (car b) fn))
@@ -352,6 +394,19 @@
 ;; (vector-ref m i), or either of the two that a test chooses from.
 ;;[ja] 呼び出しの引数 as が渡すもの。変数、行(ベクタ)の (vector-ref m i)、条件式ならどちらの腕も。
 (define (handed-over as) (filter (lambda (n) (or (symbol? n) (typed-vector? n))) (append-map value-names as)))
+;; ... and the lists and tables that have the vector E in them: who may write
+;; that is not handed something const.  (Where one is written the holder has
+;; boxes, and is none here: held-vectors.scm.)
+;;[ja] E が、リストや表から取り出したベクタのとき、その入れ物の名前。書くかもしれない引数に渡すなら、入れ物も const にしない。
+(define (holders e)
+  (match e
+    [`(,(or 'car 'list-ref 'hash-ref) ,x ,_ ...) #:when (typed-vector? e) (append (handed-over (list x)) (holders x))]
+    [`(vector-ref ,a ,_) #:when (typed-vector? e) (holders a)]
+    [`(if ,_ ,a ,b) (append (holders a) (holders b))]
+    [`(cond (,_ ,ess ...) ...) (append-map (lambda (es) (if (pair? es) (holders (last es)) '())) ess)]
+    [`(,(or 'begin 'let 'let*) ,_ ... ,b) (holders b)]
+    [(? pair?) (boxes-named e)]		; made there
+    [_ '()]))
 ;; The members of PARAMS that EXPR, of the function FN, may write to.
 ;;[ja] 式 expr が書き込む可能性のある仮引数を params の中から集めて返す。
 ;;[ja] set! や vector-set! などの直接の書き込みに加え、summary 済みの
@@ -360,7 +415,8 @@
 (define (expr-mutated-params expr params [fn #f])
   (define (roots x) (alias-roots x fn))
   (define (handed as)                   ; to a callee not known: it may write any of them
-    (filter (lambda (a) (memq a params)) (append-map roots (handed-over as))))
+    (filter (lambda (a) (memq a params)) (append-map roots (append (handed-over as) (append-map holders as)))))
+  (define (written a) (filter (lambda (r) (memq r params)) (append (roots a) (append-map roots (holders a)))))
   (let walk ([expr expr])
    (match expr
     [`(quote ,_) '()]
@@ -375,6 +431,7 @@
     [(app binding-form (cons bs es))
      (append (append-map (lambda (b) (append (handed (names-unknown b bs es fn)) (append-map walk (cdr b)))) bs)
              (append-map walk es))]
+    [`(cond (,ess ...) ...) (append-map walk (append* ess))]
     [`(force ,e)
      (let ([r (forced-root e)])
        (append (if (and r (memq r params)) (list r) '())
@@ -385,24 +442,22 @@
        [(hash-ref mutation-summary f #f)
 	=> (lambda (idxs)
 	     (append-map (lambda (i)
-			   (if (< i (length args))
-				(filter (lambda (r) (memq r params)) (roots (list-ref args i)))
-				'()))
+			   (if (< i (length args)) (written (list-ref args i)) '()))
 			 idxs))]
        ;; A binding-declared operation writes exactly the argument
        ;; positions its mutates clause names; the gate is what backs the
        ;; declaration up.
        [(binding-op? f)
 	(append-map (lambda (i)
-		      (if (< i (length args))
-			   (filter (lambda (r) (memq r params)) (roots (list-ref args i)))
-			   '()))
+		      (if (< i (length args)) (written (list-ref args i)) '()))
 		    (binding-op-mutates f))]
        [(or (memq f non-mutating-heads) (named-let? f fn)) '()]
        ;; Unknown callee -- a closure held in a variable, say: assume it
        ;; writes every parameter it is handed.
        [else (handed args)])
       (append-map walk args))]
+    ;; ((vector-ref fs i) v): the value of an expression is called
+    [`((,_ ...) ,args ...) (append (handed args) (append-map walk expr))]
     [(? list?) (append-map walk expr)]
     [_ '()])))
 
@@ -682,7 +737,8 @@
 ;; (vref-root, rewrite-cxx.scm)
 (define (stmt-writes? stmt v [fn #f])
   (define (roots x) (alias-roots x fn))
-  (define (handed? as) (and (memq v (append-map roots (handed-over as))) #t))
+  (define (handed? as) (and (memq v (append-map roots (append (handed-over as) (append-map holders as)))) #t))
+  (define (written? a) (or (memq v (roots a)) (memq v (append-map roots (holders a)))))
   (let walk ([stmt stmt])
    (match stmt
     [`(quote ,_) #f]
@@ -692,19 +748,19 @@
      (or (memq v (roots x)) (walk x) (ormap walk es))]
     [(app binding-form (cons bs es))
      (or (ormap (lambda (b) (or (handed? (names-unknown b bs es fn)) (ormap walk (cdr b)))) bs) (ormap walk es))]
+    [`(cond (,ess ...) ...) (ormap walk (append* ess))]
     [`(force ,e) (or (eq? (forced-root e) v) (walk e))]
     [`(,(? symbol? f) ,args ...)
      (or (cond
 	  [(hash-ref mutation-summary f #f)
 	   => (lambda (idxs)
-		(ormap (lambda (i) (and (< i (length args)) (memq v (roots (list-ref args i)))))
-		       idxs))]
+		(ormap (lambda (i) (and (< i (length args)) (written? (list-ref args i)))) idxs))]
 	  [(binding-op? f)
-	   (ormap (lambda (i) (and (< i (length args)) (memq v (roots (list-ref args i)))))
-		  (binding-op-mutates f))]
+	   (ormap (lambda (i) (and (< i (length args)) (written? (list-ref args i)))) (binding-op-mutates f))]
 	  [(or (memq f non-mutating-heads) (named-let? f fn)) #f]
 	  [else (handed? args)])
 	 (ormap walk args))]
+    [`((,_ ...) ,args ...) (or (handed? args) (ormap walk stmt))]
     [(? list?) (ormap walk stmt)]
     [_ #f])))
 ;; May BODY, of the function FN, give the place that E names another vector:
@@ -769,11 +825,40 @@
   (compute-param-liveness! '(begin (define (each m v f) (f (vector-ref m 0)) (f (vector-ref v 0))) (define (one m f) (let ((r (vector-ref m 1))) (f r)))))
   (check-equal? (function-written-params 'each) '(0))
   (check-equal? (function-written-params 'one) '(0))
+  ;; ... whatever expression gives the function; a clause of a cond is no call
+  (types-by! (lambda (e) (and (member e '(a b (car l) (hash-ref h 1))) 'vector)))
+  (compute-param-liveness!
+   '(begin (define (one fs a b) (cond ((a) 1) (else ((vector-ref fs 1) a))))
+           (define (made a) ((mk 2.0) a))
+           ;; the list or table it is in: C++ hands on no const one's
+           (define (held g l h k) (g (car l)) (if k (g (hash-ref h 1)) 0))))
+  (check-equal? (function-written-params 'one) '(1))
+  (check-equal? (function-written-params 'made) '(0))
+  (check-equal? (function-written-params 'held) '(1 2))
+  (check-not-false (stmt-writes? '(do ((i 0 (+ i 1))) ((= i n) ((vector-ref fs i) a)) 0) 'a))
+  (check-not-false (stmt-writes? '(g (hash-ref h 1)) 'h))
+  (check-false (stmt-writes? '(cond ((vector-ref a 0) a) (else b)) 'a))
   ;; ... by a second name, too
   (types-by! (lambda (e) (and (memq e '(a b n)) 'vector)))
   (compute-param-liveness! '(begin (define (use h a) (let ((n a)) (h n))) (define (either h a b k) (let ((n (if k a b))) (h n)))))
   (check-equal? (function-written-params 'use) '(1))
   (check-equal? (function-written-params 'either) '(1 2))
+  ;; what is written through an array, a list or a table with boxes in it, or
+  ;; through a name for what it has, is written to the vectors in those boxes
+  (types-by! (lambda (e) (match e [(or 'a-box 'b-box 'k-box 'g-box) 'box] [(or 'm 'l 'h) 'vector] [_ #f]))
+             (lambda (x) (and (memq x '(m l h)) #t)))
+  (compute-param-liveness!
+   '(begin (define g-box (scm2cpp-box (vector 1 2)))
+           (define (pair) (list g-box g-box))
+           (define (in-array a-box b-box) (let ((m (vector a-box b-box))) (vector-set! (scm2cpp-unbox (vector-ref m 1)) 0 6)))
+           (define (in-list a-box b-box) (let ((l (list a-box b-box))) (let ((k-box (list-ref l 1))) (vector-set! (scm2cpp-unbox k-box) 0 6))))
+           (define (in-table a-box b-box) (let ((h (make-hash))) (hash-set! h 0 b-box) (vector-set! (scm2cpp-unbox (hash-ref h 0)) 0 6)))
+           (define (counted a-box b-box) (let ((m (vector a-box b-box))) (vector-length m)))
+           (define (by-call a-box) (let ((l (pair))) (vector-set! (scm2cpp-unbox (list-ref l 0)) 0 3)))))
+  (check-equal? (map function-written-params '(in-array in-list in-table counted by-call)) '((0 1) (0 1) (1) () ()))
+  (check-equal? (hash-ref boxes-by-call 'pair) '(g-box))
+  (check-not-false (stmt-writes? '(vector-set! (scm2cpp-unbox (list-ref l 0)) 0 3) 'g-box 'by-call))
+  (check-false (stmt-writes? '(vector-set! (scm2cpp-unbox (list-ref l 0)) 0 3) 'g-box 'in-list))
   (types-by! (lambda (e) #f))
   (compute-param-liveness! prog)
   (check-equal? (function-output-params 'scratch!) '(0))

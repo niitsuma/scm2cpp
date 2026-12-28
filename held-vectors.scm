@@ -282,17 +282,26 @@
        [_ (void)])
      (for* ([c (calls e)] [(p a) (in-parallel (params-of (car c)) (cdr c))]) (give! p a))))
   (define (from x) (hash-ref given x '()))
+  ;; the variables of a do and its first values, (xs . vs), and those with a step
+  (define (first-and-steps xs vss)
+    (define (those n) (for/lists (ys vs #:result (cons ys vs)) ([x xs] [l vss] #:when (> (length l) n)) (values x (list-ref l n))))
+    (values (those 0) (those 1)))
+  (define (in-turn xs vs body see!)	; each of XS given one of VS, before the values after it are worked out
+    (for ([x xs] [v vs] [k (in-naturals 1)]) (see! x v (append (drop vs k) body) #f)))
   ;; what E, itself, gives names: (SEE! x v scope g), the forms SCOPE of the
-  ;; function G, that E is in if it is #f, see X and may be evaluated after that
+  ;; function G, that E is in if it is #f, see X or may be evaluated after that
   (define (bindings e see!)
     (match e
       [(or (list 'define (? symbol? x) v) (list 'set! (? symbol? x) v)) (see! x v '() #f)]
       [(or (list* 'let (? symbol?) (list (list xs vs) ...) body) (list* (or 'let 'let* 'letrec 'letrec*) (list (list xs vs) ...) body))
-       (for ([x xs] [v vs]) (see! x v body #f))]
+       (in-turn xs vs body see!)]
       [(list* 'do (list (list* xs vss) ...) test body)
-       (for* ([(x vs) (in-parallel xs vss)] [v vs]) (see! x v (cons test body) #f))]
+       (define-values (firsts steps) (first-and-steps xs vss))
+       (define round (append (cons test body) (cdr steps)))
+       (in-turn (car firsts) (cdr firsts) round see!)
+       (in-turn (car steps) (cdr steps) round see!)]
       [(cons (? symbol? h) (? list? args)) #:when (hash-ref loops h #f)
-       (for ([p (params-of h)] [a args]) (see! p a (body-of h) #f))]
+       (in-turn (params-of h) args (body-of h) see!)]
       [_ (void)])
     (for* ([c (calls e)] [(p a) (in-parallel (params-of (car c)) (cdr c))]) (see! p a (body-of (car c)) (car c))))
 
@@ -760,7 +769,7 @@
 	       [(list 'vector-ref _ _) (or (and (fetched a) #t) (not (or (given-another? (vref-root a) scope) (replaced-in? a scope))))]
 	       [_ #t]))
 	   (or (andmap named? (cdr (hash-ref vectors x)))
-	       (for/and ([(y l) vectors] #:unless (eq? y x)) (not (sexp-has? (cdr l) (list x)))))))
+	       (for/and ([y xs] [v firsts] #:unless (eq? y x)) (not (sexp-has? (steps y v) (list x)))))))
     (define (replaced-in? row scope)
       (let/ec return
 	(walk-own scope (lambda (e) (match e
@@ -1167,12 +1176,13 @@
        (define back (if (hash-ref parameters x #f) (at (in-call e x)) '()))
        (define kept? (match v [(list 'scm2cpp-kept _) #t] [_ #f]))
        (define set? (eq? (car e) 'set!))
+       (define let? (match e [(list* 'let (? list?) _) #t] [_ #f]))
        (define box? (hash-ref boxed x #f))
        (define own? (and (hash-ref again x #f) (not box?)))
        (define (copy? t)		; is X's vector a copy of T's, for one of the reasons below?
 	 (or (hash-ref again x #f) (memq t (hash-ref past x '())) (and (pair? t) (outlived? t e f body))))
-       (for ([t (tails-of v)] #:when (vector? x))
-	 (when (and (not (or box? set? kept? (hash-ref parameters x #f) (and (symbol? v) (eq? (car e) 'let))))
+       (for ([t (tails-of v)] #:when (and (vector? x) (not (eq? t x))))
+	 (when (and (not (or box? set? kept? (hash-ref parameters x #f) (and (symbol? v) let?)))
 		    (or (symbol? t) (and (pair? t) (eq? (car t) 'vector-ref) (not (fetched t))))
 		    (copy? t))
 	   (hash-set! copied x #t))
@@ -1197,6 +1207,16 @@
 	 (when (or box? (and (pair? t) (not (eq? (car t) 'vector-ref))))
 	   (copy! t (at x) (cons x v) #:from from #:at here #:body body #:in g #:named (and (not box?) x) #:back back))))
      (for* ([p (put-by e)] #:when (hash-ref boxed (car p) #f) [t (tails-of (cdr p))]) (copy! t (at (car p)) p))
+     ;; a loop's variable that may go on with its own vector, (if c (made) x),
+     ;; has a copy, made before the steps after this one: do they write it?
+     (define (goes-on! xs vs)
+       (for ([x xs] [v vs] [k (in-naturals 1)])
+	 (when (and (pair? v) (vector? x) (hash-ref again x #f) (not (hash-ref boxed x #f)) (memq x (tails-of v)) (written-in? x (drop vs k)))
+	   (unless (name! x) (note! e x)))))
+     (match e
+       [(list* 'do (list (list* xs vss) ...) _) (let-values ([(_ steps) (first-and-steps xs vss)]) (goes-on! (car steps) (cdr steps)))]
+       [(cons (? symbol? h) (? list? args)) #:when (hash-ref loops h #f) (goes-on! (params-of h) args)]
+       [_ (void)])
      (bindings e (lambda (x v scope g)
 		   ;; a closure has the vector that X was given then
 		   (when (and (memq x read-later) (not (hash-ref boxed x #f)) (ormap (lambda (t) (replaced-later? t e f)) (tails-of v)))
@@ -1451,8 +1471,17 @@
   (check-equal? (answers (turning '(vector-set! x 0 5.0))) '((a x y) () ()))
   (check-equal? (answers (turning '(vector-ref x 0))) #f)
   (check-held #f (define (main) (let ((a (vector 1.0)) (b (vector 2.0))) (do ((k 0 (+ k 1)) (x a y) (y b x)) ((= k 3) (vector-ref a 0)) (vector-set! x 0 5.0)))))
+  ;; ... or one that may go on with its own, while a step after that writes it
+  (define (going-on next) `(define (main) (let loop ((i 0) (v (vector 1.0)) (x 0.0)) (if (= i 3) (+ x (vector-ref v 0)) (loop (+ i 1) (if (= i 1) (vector 2.0) v) ,next)))))
+  (check-equal? (answers (going-on '(begin (vector-set! v 0 x) (+ x 1.0)))) '((v) () ()))
+  (check-equal? (answers (going-on '(+ x (vector-ref v 0)))) #f)
+  (check-held '((v) () ())
+	      (define (main) (do ((i 0 (+ i 1)) (v (vector 1.0) (if (= i 1) (vector 2.0) v)) (x 0.0 (begin (vector-set! v 0 x) (+ x 1.0)))) ((= i 3) (vector-ref v 0)))))
   ;; ... what is a copy, as good
   (check-equal? (sort (hash-keys (held-copied (held-vectors (list (turning '(vector-ref x 0)))))) symbol<?) '(x y))
+  (check-equal? (hash-keys (held-copied (held-vectors '((define (f a n) (let go ((k 0) (y a)) (if (< k n) (begin (set! y (make-vector n (vector-ref y 0))) (+ (vector-ref y k) (go (+ k 1) y))) 0.0)))
+							(define (main) (f (vector 1.0) 1))))))
+		'(y))
   ;; a row with a name, when its place gets another one: written, it is a box's; another place does not matter
   (define (named-row . body) `(define (main) (let ((m (vector (vector 1.0) (vector 2.0)))) (let ((t (vector-ref m 0))) ,@body))))
   (check-equal? (answers (named-row '(vector-set! m 0 (vector 7.0)) '(vector-set! t 0 5.0) '(vector-ref t 0))) '((t) () ()))

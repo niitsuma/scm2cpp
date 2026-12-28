@@ -711,7 +711,8 @@
        `(define (,f ,@(map binding ps)) ,@(named ps (body-of body (if (or (hash-ref gives f #f) (held-gives? H f)) box-of conv))))]
       [(list* 'let (? symbol? f) (list (list xs vs) ...) body)
        (when (eq? result box-of) (hash-set! box-loops f #t))
-       `(let ,f ,(map (lambda (x v) (list (binding x) (given x v))) xs vs) ,@(named xs (body-of body result)))]
+       `(let ,f ,(map (lambda (x v) (list (binding x) (given x v))) xs vs)
+	  ,@((if (by-rounds? e) unnamed named) xs (body-of body result)))]	; a loop stays one
       [(list* 'let (list (list xs vs) ...) body)
        #:when (ormap row-of-box? xs vs)
        (conv (array-named xs vs body) result)]
