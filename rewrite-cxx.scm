@@ -196,20 +196,32 @@
   (respelled prog (lambda (x) (hash-ref apart x #f)) (lambda (x) (format "~a_scm" (schlep-symbol-str (scope-spelling x))))))
 
 ;; (cadr l) is (list-ref l 1), and so on, unless the program has a function
-;; of that name; a list spelled out by cons, (cons a (cons b '())), is
-;; (list a b); and (eq? l '()) asks (null? l).
+;; of that name; a list spelled out by cons, (cons a (cons b '())), or
+;; quoted, '(1 2 x), is (list a b), (list 1 2 'x); and (eq? l '()) asks
+;; (null? l).  Any other '() is a list of nothing knows what, and stops
+;; the translation.
 ;;[ja] cadr などは list-ref / list-tail で書く(プログラムが自分で定義していなければ)。
-;;[ja] (cons a (cons b '())) は (list a b) と、(eq? l '()) は (null? l) と書く。
+;;[ja] (cons a (cons b '())) は (list a b) と、'(1 2 x) は (list 1 2 'x) と、(eq? l '()) は (null? l) と書く。
+;;[ja] それ以外の '() は、何のリストか分からないので翻訳を止める。
 (define (list-elements e)
   (define (as op k) (lambda (l) `(,op ,l ,k)))
+  (define (quoted d) (cond [(pair? d) (cons 'list (map quoted d))] [(or (symbol? d) (null? d)) `(quote ,d)] [else d]))
   (define short (hash 'cadr (as 'list-ref 1) 'caddr (as 'list-ref 2) 'cadddr (as 'list-ref 3) 'cddr (as 'list-tail 2) 'cdddr (as 'list-tail 3)))
-  (let walk ([e e])
+  (define (walk e)
     (match (map-subexprs walk e)
       [(list (? symbol? h) l) #:when (and (hash-ref short h #f) (not (scope-global h))) ((hash-ref short h) l)]
+      [(list 'quote (? pair? d)) #:when (and (list? d) (not (eq? (car d) 'int64-elements))) (quoted d)] ; (that is a mark)
       [(list 'cons a ''()) (list 'list a)]
       [(list 'cons a (list* 'list bs)) (list* 'list a bs)]
       [(or (list (or 'eq? 'eqv? 'equal?) l ''()) (list (or 'eq? 'eqv? 'equal?) ''() l)) (list 'null? l)]
-      [e e])))
+      ['(list) ''()]
+      [e e]))
+  (define (typed! e around)
+    (when (equal? e ''())
+      (error 'scm2cpp "the empty list is a value in ~.s, and C++ has no type for its elements; let the list begin with an element" around))
+    (map-subexprs (lambda (x) (typed! x e)) e)
+    e)
+  (typed! (walk e) e))
 
 ;; A table has no type of its own in C++: one that is made in the middle of
 ;; an expression gets a name, for inference to type.
@@ -2099,13 +2111,16 @@
   (let ([p '(begin (define (cadr l) (car l)) (define (f l) (cadr l)))]) (check-equal? (run p) p))
   (check-equal? (run '(begin (define (f a) (cons a (cons 2.0 '()))) (define (g l) (cons 1.0 (cons 2.0 l)))))
                 '(begin (define (f a) (list a 2.0)) (define (g l) (cons 1.0 (cons 2.0 l)))))
+  (check-equal? (run '(begin '(int64-elements v) (define (f) '(1 (x "a") 1/2)) (define (g) 'x)))
+                '(begin '(int64-elements v) (define (f) (list 1 (list 'x "a") (/ 1.0 2))) (define (g) 'x)))
+  (check-exn #rx"the empty list is a value in .if .null. l. .quote ... l., and" (lambda () (run '(define (f l) (if (null? l) '() l)))))
   (check-equal? (run '(begin (define (f l) (if (eq? l '()) 0 (if (equal? '() (cdr l)) 1 2)))))
                 '(begin (define (f l) (if (null? l) 0 (if (null? (cdr l)) 1 2)))))
   (check-match (run '(begin (define (f h) (define t (make-hash)) (hash-set! h 0 (make-hash)) (hash-count t))))
                `(begin (define (f h) (define t (make-hash)) (hash-set! h 0 (let ((,x (make-hash))) ,x)) (hash-count t))))
-  ;; a fraction, wherever a value stands; a quoted list stays
+  ;; a fraction, wherever a value stands, in a quoted list too
   (check-equal? (run '(begin (define (f x) (* 1/3 x)) (define (main) (display (f -5/4)) (display '7) (display '(1/2)) 0)))
-                '(begin (define (f x) (* (/ 1.0 3) x)) (define (main) (display (f (/ -5.0 4))) (display 7) (display '(1/2)) 0)))
+                '(begin (define (f x) (* (/ 1.0 3) x)) (define (main) (display (f (/ -5.0 4))) (display 7) (display (list (/ 1.0 2))) 0)))
   ;; a second name for a top-level vector, or for a row, is the vector
   (check-equal? (run '(begin (define (f) (+ 1 (vector-ref w 0))) (define v (vector 1 2)) (define w v) (vector-set! w 0 5) (display (f))))
                 '(begin (define v (vector 1 2)) (define (f) (+ 1 (vector-ref v 0))) (vector-set! v 0 5) (display (f))))

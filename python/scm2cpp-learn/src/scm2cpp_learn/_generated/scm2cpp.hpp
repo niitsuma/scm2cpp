@@ -93,6 +93,11 @@ inline int omp_team()
 }
 #endif
 
+// The number X as a T that holds it: an integer as a double, never the reverse.
+template <class T, class U> inline T wider_number(const U& x)
+{ static_assert(!(std::is_floating_point<U>::value && std::is_integral<T>::value), "a real in a list of integers");
+  return static_cast<T>(x); }
+
 // min and max of two numbers of possibly different types: an integer
 // scalar is std::int64_t and an element of an integer array int, and
 // std::min of the two does not deduce.  The common type is C++'s usual
@@ -144,7 +149,11 @@ constexpr int len_of() { return int(std::tuple_size<V>::value); }
 // (held_as).  box_made is for scm2cpp-cuda.hpp, which has one that an int
 // suits better: the device may know a dead array at the same address.
 template <class T, class U> inline T held_as(U&& v)
-{ if constexpr (std::is_constructible<T, U&&>::value) return T(std::forward<U>(v)); else return T(v.begin(), v.end()); }
+{ if constexpr (std::is_arithmetic<T>::value) return wider_number<T>(v);
+  else if constexpr (std::is_constructible<T, U&&>::value) return T(std::forward<U>(v));
+  else { using E = typename T::value_type; using F = typename std::decay<decltype(*v.begin())>::type;
+    static_assert(!(std::is_floating_point<F>::value && std::is_integral<E>::value), "a vector of reals in a place for integers");
+    return T(v.begin(), v.end()); } }
 template <class T> struct box_init { T v; };
 template <class T> inline box_init<T> make_box(T v) { return {std::move(v)}; }
 template <class T> struct box {
@@ -237,7 +246,7 @@ struct symbol {
   std::uint64_t h; const char* name;
   static constexpr std::uint64_t hash(const char* s, std::uint64_t h = 14695981039346656037ull)
   { return *s ? hash(s + 1, (h ^ (unsigned char)*s) * 1099511628211ull) : h; }
-  constexpr symbol(const char* s) : h(hash(s)), name(s) {}
+  constexpr symbol(const char* s = "") : h(hash(s)), name(s) {}
   bool operator==(const symbol& o) const { return h == o.h; }
   bool operator!=(const symbol& o) const { return h != o.h; }
 };
@@ -320,6 +329,9 @@ template <class B, class T, class A>
 inline auto dynamic_wind(B before, T thunk, A after) -> decltype(thunk())
 { before(); wind_guard<A> g{after}; return thunk(); }
 }
+// A symbol as the key of a table.
+template <> struct std::hash<scm2cpp::symbol>
+{ std::size_t operator()(const scm2cpp::symbol& s) const { return (std::size_t)s.h; } };
 #endif // !SCM2CPP_MINIMAL
 
 #ifndef SCM2CPP_MINIMAL // the full-feature runtime: everything a numeric kernel never touches
@@ -673,7 +685,29 @@ namespace scm2cpp
   std::list<T>
   cons(const C & e,const std::list<T> & d
        ,typename std::enable_if<std::is_arithmetic<C>::value && std::is_arithmetic<T>::value && !std::is_same<C,T>::value>::type* = 0){
-    std::list<T> l(d); l.push_front(static_cast<T>(e)); return l;}
+    std::list<T> l(d); l.push_front(wider_number<T>(e)); return l;}
+
+  inline std::list<std::string>
+  cons(const char * e,const std::list<std::string> & d){
+    std::list<std::string> l(d); l.push_front(e); return l;}
+
+  // The list L as a std::list<T>, whose elements are wider: one of narrower
+  // numbers, a tuple of numbers, (list 1 2.5), or a list of such lists.
+  template<typename T> struct std_list_type : std::false_type {};
+  template<typename T> struct std_list_type<std::list<T> > : std::true_type {};
+  template<typename T, typename L> std::list<T> list_as(const L & l);
+  template<typename T> struct put_as {
+    std::list<T> & r;
+    template<typename U> void operator()(const U & x) const {
+      if constexpr (std::is_arithmetic<T>::value) r.push_back(wider_number<T>(x));
+      else if constexpr (std_list_type<T>::value) r.push_back(list_as<typename T::value_type>(x));
+      else r.push_back(held_as<T>(x));}
+  };
+  template<typename T, typename L> std::list<T> list_as(const L & l){
+    std::list<T> r;
+    if constexpr (is_uniform_sequence<L>::value) std::for_each(l.begin(),l.end(),put_as<T>{r});
+    else boost::fusion::for_each(l,put_as<T>{r});
+    return r;}
 
   // a box made on the spot, onto a list of boxes
   template<typename U, typename T> std::list<box<T> >
@@ -704,7 +738,7 @@ namespace scm2cpp
 
   template <typename Sequence>  
   typename Sequence::cdr_type
-  cdr( Sequence & seq
+  cdr( const Sequence & seq
        ,typename boost::enable_if<boost::fusion::traits::is_sequence<Sequence> >::type* = 0
        ){return seq.cdr; }
 
@@ -903,12 +937,16 @@ namespace scm2cpp
   template<typename T> bool is_eqv(T x, quoted<T> &y,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x==y.value;}
   template<typename T1,typename T2> bool is_eqv(const T1 & x, const T2 & y){return one_thing(x, y);}
 
+  // a tuple, (list 1 "a"), too
+  template<typename T> struct list_type : std::integral_constant<bool, std_list_type<T>::value || boost::fusion::traits::is_sequence<T>::value> {};
+  template<typename A, typename B> bool equal_lists(const A & x, const B & y);
   template<typename A, typename B> bool equal_elements(const A & x, const B & y);
   template<typename K, typename A, typename B> bool equal_entries(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y);
   template<typename A, typename B> bool is_equal(const A & x, const B & y){
     if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
     else if constexpr (text_type<A>::value && text_type<B>::value) return std::string(x) == std::string(y);
     else if constexpr (vector_type<A>::value && vector_type<B>::value) return equal_elements(x, y);
+    else if constexpr (list_type<A>::value && list_type<B>::value) return equal_lists(x, y);
     else if constexpr (std::is_same<A, B>::value) return x == y;
     else return false;}
   template<typename T> bool is_equal(const box<T> & x, const box<T> & y){return x.p == y.p || is_equal(*x.p, *y.p);}
@@ -929,6 +967,16 @@ namespace scm2cpp
     auto j = y.begin();
     for (auto i = x.begin(); i != x.end(); ++i, ++j) if (!is_equal(*i, *j)) return false;
     return true;}
+  template<typename L, typename F> void each_element(const L & l, const F & f){
+    if constexpr (std_list_type<L>::value) std::for_each(l.begin(), l.end(), f); else boost::fusion::for_each(l, f);}
+  template<typename A, typename B> bool equal_lists(const A & x, const B & y){
+    std::size_t i = 0, n = 0, same = 0;
+    each_element(y, [&](const auto &){ ++n; });
+    each_element(x, [&](const auto & a){
+      std::size_t j = 0;
+      each_element(y, [&](const auto & b){ if (i == j++ && is_equal(a, b)) ++same; });
+      ++i; });
+    return i == n && same == n;}
   template<typename K, typename A, typename B> bool equal_entries(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y){
     if (x.size() != y.size()) return false;
     for (const auto & e : x) { auto i = y.find(e.first); if (i == y.end() || !is_equal(e.second, i->second)) return false; }

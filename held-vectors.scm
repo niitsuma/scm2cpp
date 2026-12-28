@@ -1173,7 +1173,7 @@
 	 (or (hash-ref again x #f) (memq t (hash-ref past x '())) (and (pair? t) (outlived? t e f body))))
        (for ([t (tails-of v)] #:when (vector? x))
 	 (when (and (not (or box? set? kept? (hash-ref parameters x #f) (and (symbol? v) (eq? (car e) 'let))))
-		    (or (symbol? t) (and (eq? (car t) 'vector-ref) (not (fetched t))))
+		    (or (symbol? t) (and (pair? t) (eq? (car t) 'vector-ref) (not (fetched t))))
 		    (copy? t))
 	   (hash-set! copied x #t))
 	 ;; C++ has a copy where a variable is given another vector: X itself,

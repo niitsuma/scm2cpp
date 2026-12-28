@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=454 FAIL=0 (388 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=457 FAIL=0 (391 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=454 FAIL=0 (388 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=457 FAIL=0 (391 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -585,7 +585,10 @@ call (`gram-ridge-solve`); the
    its own (`own`): values flow into it (`flow!`), and what they came from
    stays as narrow as it was; the emitter writes what is put in a place at
    the type of the place (`cresult`, `cexp-typed`); a comparison does not
-   make an integer a real (`compared!`); a statement-position `if` does not unify its branches,
+   make an integer a real (`compared!`); a list is a tuple, each element with
+   a type of its own, until it is gone through, made by `cons`, `append` or
+   `map`, or stands where one of another length does (`one-type!`); a
+   statement-position `if` does not unify its branches,
    so the return type of a loop whose value is unused stays open (the
    emitter closes those to `void`); element types still open after
    inference default to `double`; an index (of `vector-ref`,
@@ -781,8 +784,11 @@ change to the translator, and make a case of what they find.
 
 - No union types: "a vector or `#f`" does not translate. Use a
   preallocated buffer plus a 0/1 flag.
-- No heterogeneous pair returns: `(cons vec num)` as a result does not
-  translate. Use an out-parameter plus a scalar return.
+- Several values are returned as a list, `(list vec num)`, taken apart by
+  `car`, `cadr`, .. or `(list-ref l 1)`. A pair whose second part is no
+  list, `(cons vec num)`, does not translate, nor does the empty list
+  `'()` as a value. A function that Python calls (`-M`) still takes an
+  out-parameter.
 - Loops are `do` or named `let`; a loop's non-recursive tail is `#f` by
   convention.
 - Arrays are flat with explicit index arithmetic (`(+ (* i n) j)`).

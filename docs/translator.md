@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=454 FAIL=0 (388 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=457 FAIL=0 (391 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -322,7 +322,7 @@ the macro; and a variable that the template of a `define-syntax` makes is
 not the one of its name in the use (`probe/patterns-macros.scm`).
 
 Also `case` and quasiquote (rewritten by the pre-pass into `cond` over
-the key bound once and into `list` / `append`), quoted symbols,
+the key bound once and into `list` / `append`), quoted symbols and lists,
 `symbol->string`, `string->symbol`, `error`, `dynamic-wind`,
 `vector-map`, `vector-for-each`, `vector-fill!`, and `map` /
 `for-each` over one list; and the characters and strings:
@@ -366,6 +366,19 @@ called, is a double from the start, and so is whatever is given its
 value; what an integer variable gives a real one stays an integer where
 it was, and can still be an index there
 (`probe/patterns-widen-2.scm`).
+
+A list that `map`, `for-each` or a loop goes through, that `cons` or
+`append` makes, or that stands where one of another length does, has one
+type of element, `std::list<T>`: doubles, as soon as one of the elements
+is a real.  A list that is only taken apart, by `car`, `cdr` or
+`(list-ref l 1)`, may hold a number, a string and a vector side by side
+(`boost::fusion::list`), and is a way to return several values.  `cons`
+onto a list of integers makes a new list, of doubles if need be, and the
+old one keeps its integers.  A list with a string and a number in it that
+is gone through all the same gets a warning, and C++ that does not
+compile.  The empty list has no type: `null?` asks for it, but as a value
+`'()` stops the translation; a list that grows starts with an element
+(`probe/patterns-lists.scm`).
 
 C++ runs `main`, and the statements of the top level run there.  A
 program may define `main` and leave it at that, or call `(main)` itself;
@@ -585,8 +598,10 @@ meaning; the call is the same product from a library).
 
 - No union types: "a vector or `#f`" does not translate.  Use a
   preallocated buffer plus a 0/1 flag.
-- No heterogeneous pair returns: `(cons vec num)` as a result does not
-  translate.  Use an out-parameter plus a scalar return.
+- Several values are returned as a list, `(list vec num)`, taken apart by
+  `car`, `cadr`, .. or `(list-ref l 1)`.  A pair whose second part is no
+  list, `(cons vec num)`, does not translate, nor does the empty list
+  `'()` as a value.
 - Loops are `do` or named `let`; a loop's non-recursive tail is `#f`
   by convention.
 - Plain arrays are flat with explicit index arithmetic
@@ -606,7 +621,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=454 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=457 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

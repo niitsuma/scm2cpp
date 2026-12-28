@@ -1397,9 +1397,10 @@
       [`((make-promise ,_) (,(or 'make-vector 'make-list) ,_ ,T)) (cpptype-elem T)]
       [`(,_ (make-vector ,_ ,(? settled-elem-type? T))) (cpptype-elem T)]
       [_ (sexp->cpptype-elem V)]))
-  (define (settled-elem-type? T)
+  (define (settled-elem-type? T)		; has C++ a name for T, all of it?
     (match T
       [(or `(make-vector ,_ ,T2) `(scm2cpp-box ,T2)) (settled-elem-type? T2)]
+      [(or `(list ,Ts ..1) `(hash ,@Ts) `(lambda (,Ts ...) ,(app settled-elem-type? #t))) (andmap settled-elem-type? Ts)]
       [_ (and (assoc T ctype-alist) #t)]))
   ;; A fill value that is itself a make-vector, written at element type T
   ;; (nested tables: the inner literal 0 would make each row int).
@@ -1414,6 +1415,15 @@
     (not (parallel-mode? "thrust" "gpu" "acc")))
   (define (cexp-typed V T [kept? #t])	; KEPT?: in a place of the type T, not only handed over, which a view does
     (match (list V T)
+      [`(,_ ,(? list-element)) (clist V (list-element T))]
+      ;; a tuple: C++ converts one it keeps, a parameter wants the very type
+      [`((list ,Es ..1) (list ,Ts ..1))
+       #:when (= (length Es) (length Ts))
+       (c-includes-add "<boost/fusion/include/list.hpp>")
+       (format "~a(~a)" (if kept? "boost::fusion::make_list" (cpptype T)) (str-j (map cexp-typed Es Ts) ","))]
+      [`(,(? symbol?) ,(? tuple?))
+       #:when (not (or kept? (equal? (cpptype (vtype V)) (cpptype T))))
+       (format "~a(~a)" (cpptype T) (cexp V))]
       [`((make-vector ,(? number? N) ,V2) (make-vector ,n ,(? settled-elem-type? T2)))
        #:when (and (serial-vectors?) (or (number? n) (not kept?)))
        (c-includes-adds (list "<array>" "\"scm2cpp.hpp\""))
@@ -1422,10 +1432,11 @@
        #:when (serial-vectors?)
        (c-includes-add "<vector>")
        (format "~a(~a,~a)" (vector-of (cpptype-elem T2)) (cexp N) (cexp-typed V2 T2))]
-      ;; vectors of several constant lengths in one array or table, each a std::vector
-      [`((vector ,Es ..1) (make-vector ,_ ,(and T2 `(make-vector unsized ,(? settled-elem-type?)))))
+      ;; vectors of several constant lengths in one array or table, each a std::vector; lists
+      [`((vector ,Es ..1) (make-vector ,_ ,(and T2 (or `(make-vector unsized ,(? settled-elem-type?)) (and `(list ,_ ...) (? settled-elem-type?))))))
        #:when (serial-vectors?)
-       (format "scm2cpp::make_array(~a)" (str-j (map (lambda (e) (cexp-typed e T2)) Es) ","))]
+       (c-includes-adds (list "<boost/array.hpp>" "\"scm2cpp.hpp\""))
+       (format "scm2cpp::make_array(~a)" (str-j (map (lambda (e) (cexp-of-type e T2)) Es) ","))]
       [`(,(? (lambda (v) (not (and (symbol? v) (view-name? v))))) (make-vector ,(? (lambda (n) (not (number? n))) n) ,(? settled-elem-type?)))
        #:when (and kept? (serial-vectors?)
 		   (match (expr->type V)
@@ -1437,12 +1448,17 @@
       [`((vector ,_ ,_ ...) ,(? holds-doubles?)) (cliteral V #t)]
       [`((scm2cpp-box ,(? made-length)) (scm2cpp-box (make-vector ,_ ,T2)))
        (format "scm2cpp::make_box (~a)" (cexp-typed (cadr V) `(make-vector ,(made-length (cadr V)) ,T2)))]
-      [_ #:when (retyped-arms? V T)
-	 (match (as-ifs V)
-	   [`(if ,c ,a ,b) (format "( ( ~a ) ? (~a) : (~a) )" (cexp c) (cexp-typed a T) (cexp-typed b T))]
-	   [`(begin ,x) (cexp-typed x T)]
-	   [`(begin ,ss ... ,x) (format "([&]{ ~a; return ~a; }())" (cexp-statements ss) (cexp-typed x T))])]
-      [_ (cowned V)]))
+      [`((scm2cpp-box ,L) (scm2cpp-box ,(? list-type? T2))) (format "scm2cpp::make_box (~a)" (cexp-of-type L T2))]
+      [`((,(or 'if 'cond 'begin) ,_ ...) ,_)
+       #:when (or (retyped-arms? V T) (tuple? T))
+       (match (as-ifs V)
+	 [`(if ,c ,a ,b) (format "( ( ~a ) ? (~a) : (~a) )" (cexp c) (cexp-of-type a T) (cexp-of-type b T))]
+	 [`(begin ,x) (cexp-of-type x T)]
+	 [`(begin ,ss ... ,x) (format "([&]{ ~a; return ~a; }())" (cexp-statements ss) (cexp-of-type x T))])]
+      [_ (or (cnew-table V T) (cowned V))]))
+  ;; ... where C++ takes the type from the expression, and converts nothing:
+  ;; an argument of a template, an arm of ?:
+  (define (cexp-of-type V T) (cexp-typed V T (not (tuple? T))))
   (define (made-length e) (match e [`(make-vector ,N ,_) N] [`(vector ,es ...) (length es)] [_ #f])) ; of the vector that E makes
   (define (makes-vector? e) (match e [`(scm2cpp-box ,x) (makes-vector? x)] [_ (and (made-length e) #t)])) ; ... in a box or not
   ;; Has E, a choice, arms that C++ takes for no vectors of one type, or
@@ -1694,9 +1710,9 @@
 		      ;; was one).
 		      [(settled-type `(let () ,@(cddr expr)) env-type-local)
 		       => (lambda (t)
-			    ;; a box is of the type that the whole program gives it
-			    (define ret (match (list t (hash-ref lambda-types expr #f))
-					  [`((scm2cpp-box ,_) (lambda ,_ ,(and b `(scm2cpp-box ,_)))) b]
+			    ;; what it gives is of the type that the whole program gives it
+			    (define ret (match (hash-ref lambda-types expr #f)
+					  [`(lambda ,_ ,(? settled-elem-type? r)) #:when (not (eq? r Void)) r]
 					  [_ t]))
 			    (let ([lt `(lambda ,(map vtype (cadr expr)) ,ret)])
 			      (values lt lt '())))]
@@ -2025,7 +2041,7 @@
 			(define written? (and writes (memq i writes) #t))
 			(when (and written? (container-type? p)) (warn-copied-argument e))
 			(cond [(cmixed e p (or written? value?)) => values]
-			      [(made-there? e p (or written? value?)) (cexp-arg e p written? value?)]
+			      [(or (list-type? p) (made-there? e p (or written? value?))) (cexp-arg e p written? value?)]
 			      ;; a parameter whose type is open takes what it is given
 			      [else (cuda-argument e (if (open-type? p) (cexp e) (cexp-cond-cast e p)))]))
 		      ",") ")" )]
@@ -2070,7 +2086,7 @@
 	  [(and t (cnew-table e t)) => values]
 	  [(made-there? e t (or written? value?))
 	   (format "scm2cpp::lv(~a)" (cuda-argument e (cexp-typed e t #f)))]
-	  [else (cuda-argument e (cexp e))]))
+	  [else (cuda-argument e (if (list-type? t) (cexp-typed e t #f) (cexp e)))]))
   (define (made-there? e t lvalue?)
     (or (fresh-container? e) (retyped-arms? e t) (and lvalue? (returned-container? e))))
   ;; E is (make-hash), in boxes or not: a new table of the type T, as it has
@@ -2268,11 +2284,17 @@
        (c-includes-adds (list "<boost/array.hpp>" "\"scm2cpp.hpp\""))
        ;; the first element's type is the array's unless it is named here;
        ;; an integer element is int (cpptype-elem), a string a std::string,
-       ;; not a const char*, and a promise the function that gives its
-       ;; value: each delay is a class of its own
+       ;; not a const char*, a promise the function that gives its
+       ;; value: each delay is a class of its own, and a function's name a
+       ;; std::function, not a pointer
        (format "scm2cpp::make_array~a(~a)"
                (cond [(string? E1) "<std::string>"]
-                     [(or elem (match E1 [`(,(or 'scm2cpp-box 'make-promise) ,_) #t] [_ #f])) (format "<~a>" (cpptype (or elem (expr->type E1))))]
+                     [(or elem (match E1
+			       [`(,(or 'scm2cpp-box 'make-promise) ,_) #t]
+			       [(? symbol?) (match (vtype E1)
+					      [`(lambda ,_ ...) (and (not (member (cname E1) fn-declared)) (settled-elem-type? (vtype E1)))]
+					      [_ #f])]
+			       [_ #f])) (format "<~a>" (cpptype (or elem (expr->type E1))))]
                      [(or (row? E1) (eq? (number-kind E1) 'double)
                           (and (pair? E1) (container-type? (expr->type E1)))) ""]
                      [double? "<double>"]
@@ -2495,7 +2517,7 @@
       #:when (match (expr->type X) [`(scm2cpp-box ,T) (cnew-table Y T)] [_ #f])
       (format "scm2cpp::set_box(~a,~a)" (cexp X) (match (expr->type X) [`(scm2cpp-box ,T) (cnew-table Y T)]))]
      [`(scm2cpp-set-box! ,X ,Y)
-      #:when (match (expr->type X) [`(scm2cpp-box ,(? vector-type?)) #t] [_ #f])
+      #:when (match (expr->type X) [`(scm2cpp-box ,(or (? vector-type?) (? list-type?))) #t] [_ #f])
       (format "scm2cpp::set_box(~a,~a)" (cexp X) (cexp-typed Y (cadr (expr->type X))))]
      [`(set! ,X ,Y) (format "~a = ~a" (cexp X) (if (view-name? X) (cexp Y) (cresult Y (vtype X))))]
      ;; << binds tighter than a comparison
@@ -2542,11 +2564,14 @@
      ;; the literal fell through to the call path and came out as the
      ;; undefined function vector(...).
      [`(vector ,_ ,_ ...) (cliteral expr (literal-double? expr))]
+     [`(,(or 'cons 'append) ,_ ,_ ...)
+      #:when (widest-element expr)
+      (clist expr (widest-element expr))]
      ;; Build a (list e ...) value. std::list rather than std::vector, because
      ;; uniform_sequence_to_boost_ptr_sequence_view maps a vector to
      ;; ptr_vector, which has no push_front, so cons would not compile.
      [`(list ,params ...)
-      (let ([ts (map (lambda (p) (sexp->cpptype p)) params)])
+      (let ([ts (map (lambda (p t) (if (settled-elem-type? t) (cpptype t) (sexp->cpptype p))) params (element-types expr))])
 	(cond
 	 [(null? params)
 	  (c-includes-add "<list>")
@@ -2590,8 +2615,73 @@
   (define (cresult e t)			; E, that a variable declared with its type T is given, or a function returns
     (match e
       [`(vector-map ,_ ,_) (set! mapped-as-it-is e) (cexp e)]
-      [_ #:when (or (makes-vector? e) (retyped-arms? e t)) (cexp-typed e t)]
+      [_ #:when (or (makes-vector? e) (retyped-arms? e t) (list-type? t)) (cexp-typed e t)]
       [_ (cowned e)]))
+
+  ;; ---- lists ----
+  ;; The type T of the elements where the type of a list is C++'s std::list<T>;
+  ;; #f for a tuple, (list Int Double), and any other type.
+  ;;[ja] リストの型が C++ の std::list<T> なら、その要素の型 T。組 (list Int Double) やリスト以外の型では #f。
+  (define (list-element t)
+    (match t
+      [`(list ,ts ..1) (and (not (several-types? ts)) (not (regexp-match? #rx"Unknown_type" (cpptype (car ts)))) (car ts))]
+      [_ #f]))
+  (define (several-types? ts) (pair? (cdr (remove-duplicates (map cpptype ts)))))
+  (define (tuple? t) (match t [`(list ,ts ..1) (and (settled-elem-type? t) (several-types? ts))] [_ #f]))
+  (define (list-type? t) (match t [`(scm2cpp-box ,t) (list-type? t)] [_ (or (tuple? t) (and (list-element t) #t))])) ; in a box or not
+  ;; ... the types of the elements of the list E, #f for one that is not known.
+  ;; A list made in the middle of an expression is no tuple.
+  (define (element-types e)
+    (match (as-ifs e)
+      [`(list ,es ...) (map element-type es)]
+      [`(cons ,a ,d) (cons (element-type a) (element-types d))]
+      [`(append ,ls ...) (append-map element-types ls)]
+      [`(cdr ,l) (element-types l)]
+      [`(if ,_ ,a ,b) (append (element-types a) (element-types b))]
+      [`(begin ,_ ... ,x) (element-types x)]
+      [_ (match (expr->type e) [`(list ,ts ...) ts] [_ '(#f)])]))
+  (define (element-type e)
+    (define elem (and (pair? e) (memq (car e) '(list cons append)) (widest-element e)))
+    (cond [elem (list 'list elem)]
+	  [else (case (number-kind e) [(double) Double] [(int) Int] [else (settled-type e env-type-local)])]))
+  (define (widest ts)			; what all of the types TS go into, #f if nothing does
+    (define (wider a b)
+      (match* (a b)
+	[((list 'list a) (list 'list b)) (let ([t (wider a b)]) (and t (list 'list t)))]
+	[(_ _) (cond [(equal? (cpptype a) (cpptype b)) a]
+		     [(and (kind-of-type a) (kind-of-type b)) (if (eq? (kind-of-type a) 'double) a b)]
+		     [else #f])]))
+    (and (pair? ts) (andmap settled-elem-type? ts) (foldl wider (car ts) (cdr ts))))
+  (define (widest-element e) (widest (element-types e)))
+  ;; ... as F takes them, where the list L is made for it to go through
+  (define (gone-through L F)
+    (define taken
+      (match F
+	[(or `(lambda (,p) ,_ ...) `(let ((,_ (lambda (,p) ,_ ...))) ,(? symbol?))) (vtype p)]
+	[_ (match (and (symbol? F) (vtype F)) [`(lambda (,t) ,_) t] [_ #f])]))
+    (if (and (pair? L) (memq (car L) '(list cons append)) (settled-elem-type? taken)) taken (widest-element L)))
+  ;; The list E as a std::list of elements of the type T.  What makes a list
+  ;; makes that one; one of narrower numbers that is there, or a tuple, is
+  ;; copied into one.
+  ;;[ja] リスト E を、要素の型が T の std::list として書く。リストを作る式はその型で作り、
+  ;;[ja] 既にある狭い型のリストや組は、その型のリストへ写す。
+  (define (clist e t)
+    (define elem (cpptype t))
+    (c-includes-adds (list "<list>" "\"scm2cpp.hpp\""))
+    (match (as-ifs e)
+      [`(list ,es ...) (format "std::list<~a>{~a}" elem (str-j (map (lambda (x) (clist-element x t)) es) ","))]
+      [`(cons ,a ,d) (format "scm2cpp::cons (~a , ~a)" (clist-element a t cexp-of-type) (clist d t))]
+      [`(append ,l) (clist l t)]
+      [`(append ,a ,ls ...) (format "scm2cpp::append (~a , ~a)" (clist a t) (clist `(append ,@ls) t))]
+      [`(if ,c ,a ,b) (format "( ( ~a ) ? (~a) : (~a) )" (cexp c) (clist a t) (clist b t))]
+      [`(begin ,x) (clist x t)]
+      [`(begin ,ss ... ,x) (format "([&]{ ~a; return ~a; }())" (cexp-statements ss) (clist x t))]
+      [_ (let ([own (list-element (expr->type e))])
+	   (if (and own (equal? (cpptype own) elem)) (cowned e) (format "scm2cpp::list_as<~a >(~a)" elem (cexp e))))]))
+  (define (clist-element e t [typed cexp-typed])
+    (if (and (eq? (kind-of-type t) 'double) (not (number? e)) (eq? (or (number-kind e) (kind-of-type (settled-type e env-type-local))) 'int))
+	(format "double(~a)" (cexp e))
+	(typed e t)))
 
   ;; Hash tables and memoised calls.
   (define (cexp-table expr)
@@ -2682,15 +2772,6 @@
      [`(define ,(? symbol? X) ,(and E `(vector ,_ ,_ ...)))
       #:when (match (vtype X) [`(make-vector ,_ (scm2cpp-box ,_)) #t] [_ #f])
       (format "~a ~a = ~a" (sexp->cpptype X) (cexp X) (cliteral E (literal-double? E) (caddr (vtype X))))]
-     ;; A list has the type of its name, where its elements by themselves
-     ;; would say another: a table with nothing in it yet.
-     [`(define ,(? symbol? X) (list ,E1 ,Es ...))
-      #:when (match (vtype X)
-	       [`(list ,T ,_ ...) (and (regexp-match? #px"^std::list<" (sexp->cpptype X)) (not (equal? (cpptype T) (sexp->cpptype E1))))]
-	       [_ #f])
-      (c-includes-add "<list>")
-      (let ([t (sexp->cpptype X)])
-	(format "~a ~a = ~a{~a}" t (cexp X) t (str-j (map cowned (cons E1 Es)) ",")))]
      [`(define ,(? symbol? X) ,E)
       ;; A local whose type the inference did not settle has no name to be
       ;; declared with: the type is either an unknown that never got
@@ -2724,6 +2805,17 @@
      ;; the promise holds the closure itself, not a std::function of it
      [`(make-promise (let ((,L ,(and thunk `(lambda () ,_ ...)))) ,L)) (format "make_promise(~a)" (cexp-arg thunk (vtype L)))]
      [(list (or 'eq? 'eqv? 'equal?) a b) #:when (never-equal? a b) "false"]
+     ;; an element of a tuple, and the list that is gone through
+     [`(list-ref ,L ,(? exact-nonnegative-integer? N))
+      #:when (match (expr->type L) [`(list ,ts ..1) (and (< N (length ts)) (several-types? ts))] [_ #f])
+      (c-includes-add "<boost/fusion/include/list.hpp>")
+      (format "boost::fusion::at_c<~a>(~a)" N (cexp L))]
+     [`(list-ref ,(and L `(list ,_ ,_ ...)) ,N)
+      #:when (widest-element L)
+      (format "scm2cpp::list_ref (~a , ~a)" (clist L (widest-element L)) (cexp N))]
+     [`(,(and op (or 'map 'for-each)) ,F ,L)
+      #:when (gone-through L F)
+      (format "~a (~a , ~a)" (cpp-function-name-in-correspond-alist op) (cexp F) (clist L (gone-through L F)))]
      [`( ,(? cpp-function-name-correspond-alist? f) ,E ... )
       (when (memq f '(eq? eqv? equal?)) (warn-comparison f E))
       (format "~a (~a)" 
@@ -4334,6 +4426,24 @@
                  "double s = 0;" "double x = 0;")
     (check-texts (string-append "(define (f n) (let ((w (make-vector n 0.5))) (let ((u (if (> n 3) (make-vector n 0) w))) (vector-ref u 0))))" main)
                  "std::vector<double> u = ( ( n > 3 ) ? (std::vector<double>(n,0)) : (w) );"))
+  ;; ... what a closure gives, too
+  (check-texts (string-append "(define (f n) (let ((g (lambda () (make-vector n 2))) (m (make-vector 2 (make-vector n 0.5))))"
+                              " (vector-set! m 1 (g)) (vector-set! (vector-ref m 1) 0 0.25) (vector-ref (g) 1))) (define (main) (display (f 3)) 0)")
+               "return std::vector<double>(n,2) ;")
+  ;; a list has one type of element, the widest, or is a tuple, and is written at the type of the place it goes to
+  (check-texts (string-append "(define (total l) (if (null? l) 0 (+ (car l) (total (cdr l)))))"
+                              "(define (f k x) (let ((l (list 1 k))) (+ (total (cons x l)) (total (list (* k k) (* x x) 1)))))"
+                              "(define (main) (display (f 3 0.5)) 0)")
+               "std::list< std::int64_t > l = std::list<std::int64_t>{1,k};"
+               "total(scm2cpp::cons (x , scm2cpp::list_as<double >(l)))"
+               "std::list<double>{double((k*k)),(x*x),1}")
+  (check-texts (string-append "(define (f n x) (let ((v (make-vector n x))) (list v (* 2 n) \"ab\")))"
+                              "(define (main) (let ((r (f 3 0.5))) (display (+ (vector-ref (car r) 0) (list-ref r 1)))) 0)")
+               "boost::fusion::make_list(v,(2*n),\"ab\")" "boost::fusion::at_c<1>(r)")
+  (check-texts "(define (f c x) (let ((p (if c (list 1 \"a\") (list x \"bc\")))) (car p))) (define (main) (display (f #t 0.5)) 0)"
+               "(boost::fusion::list< double,std::string >(1,\"a\")) : (boost::fusion::list< double,std::string >(x,\"bc\"))")
+  (check-regexp-match #rx"a list of .String Double. is gone through"
+                      (said "(define (f i) (let ((r (list \"a\" 2.5))) (list-ref r i))) (define (main) (display (f 1)) 0)"))
   ;; ... and a local function that gives it another one has it by reference
   (check-texts (string-append "(define (f a b) (let ((h (make-hash)) (v a)) (define (next! k) (set! v b) (vector-set! v k 1.0) (hash-set! h k v) k)"
                               " (next! 0) (vector-set! (hash-ref h 0) 1 2.0) (vector-ref v 1)))"

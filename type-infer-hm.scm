@@ -208,8 +208,7 @@
                   (for ([(k v) subst])
                     (when (or (eq? v a) (eq? v b)) (hash-set! subst k open))))])
          ok)]
-      [(and (list-type? a) (list-type? b) (= (length a) (length b)))
-       (andmap unify! (cdr a) (cdr b))]
+      [(and (list-type? a) (list-type? b)) (unify-lists! a b)]
       [(and (stream-type? a) (stream-type? b)) (unify! (cadr a) (cadr b))]
       [(or (and (box-type? a) (box-type? b)) (and (hash-type? a) (hash-type? b)))
        (begin0 (andmap unify! (cdr a) (cdr b))
@@ -221,6 +220,40 @@
 	    (= (length a) (length b)))
        (andmap unify! (cdr a) (cdr b))]
       [else #f]))
+
+;; ---- lists ----
+;; (list T1 .. Tn) has the types of its elements, and C++ two things for it: a
+;; tuple, boost::fusion::list, as long as they are taken one by one, as an index
+;; and a value are out of (list i 2.5), and std::list<T>, whose elements have
+;; one type, the widest.  A list that is gone through or has another length
+;; elsewhere is the second, and so is what cons, append and map make: (list T).
+;;[ja] リストの型 (list T1 .. Tn) は要素ごとの型の並び。C++ では 2 通りになる。要素を 1 つずつ取り出すあいだは
+;;[ja] 組 boost::fusion::list(添字と値の (list i 2.5) など)、そうでなければ要素の型が 1 つの std::list<T>。
+;;[ja] 順にたどられるリスト、別の所で長さの違うリスト、cons・append・map の作るリスト (list T) が後者。
+(define (one-type! t)			; #f if its elements cannot have one
+  (let ([one (fresh-tvar!)])
+    (or (andmap (lambda (x) (and (unify! one x) (unify! x one))) (cdr t)) (tuple-only! (cdr t)))))
+(define (list-of ts)			; a new list of elements of the types TS, or #f
+  (let ([one (fresh-tvar!)]) (and (andmap (lambda (t) (unify! one t)) ts) (list 'list one))))
+;; Lists that meet in one place have one C++ type.
+(define (unify-lists! a b)
+  (cond [(= (length a) (length b)) (and (andmap unify! (cdr a) (cdr b)) (andmap unify! (cdr b) (cdr a)))]
+        [(or (null? (cdr a)) (null? (cdr b))) #t]
+        [else (and (one-type! a) (one-type! b) (unify! (cadr a) (cadr b)) (unify! (cadr b) (cadr a)))]))
+(define tuples-only '())		; what the elements are of lists that would have to have one type, and cannot
+(define told '())			; ... of those that a warning has been given for, in this program
+(define (tuple-only! ts) (set! tuples-only (cons ts tuples-only)) #f)
+(define (warn-tuples)
+  (define (plain t)
+    (match (walk t)
+      [(? tvar?) '?]
+      [(? symbol? s) (string->symbol (regexp-replace #rx"[0-9]+$" (symbol->string s) ""))]
+      [(? pair? p) (map plain p)]
+      [x x]))
+  (for ([ts (map plain (reverse tuples-only))] #:unless (member ts told))
+    (set! told (cons ts told))
+    (eprintf "warning: a list of ~s is gone through, or stands where one of another length does; its elements have no one type, and C++ can only take them one by one, by car, cdr or (list-ref l 1)~n" ts))
+  (unless call-types (set! told '())))	; that was the last time
 
 (define (vec-type? t) (and (pair? t) (eq? (car t) 'make-vector)))
 (define (copy-tree t) (if (pair? t) (cons (copy-tree (car t)) (copy-tree (cdr t))) t))
@@ -563,16 +596,13 @@
     [`(car ,l)
      (let ([lt (walk (infer env l))])
        (cond [(stream-type? lt) (cadr lt)]
-             [(and (pair? lt) (eq? (car lt) 'list) (pair? (cdr lt))) (cadr lt)]
+             [(and (list-type? lt) (pair? (cdr lt))) (cadr lt)]
              [(and (pair? lt) (eq? (car lt) 'make-list)) (caddr lt)]
              [else (fresh-tvar!)]))]
     [`(cdr ,l)
      (let ([lt (walk (infer env l))])
        (cond [(stream-type? lt) (list 'lambda '() lt)]   ; the delayed tail
-             [(and (pair? lt) (eq? (car lt) 'list) (pair? (cdr lt)))
-              (if (andmap (lambda (x) (equal? (walk x) (walk (cadr lt)))) (cdr lt))
-                  lt
-                  (cons 'list (cddr lt)))]
+             [(and (list-type? lt) (pair? (cdr lt))) (if (null? (cddr lt)) lt (cons 'list (cddr lt)))]
              [else (fresh-tvar!)]))]
     [`(cons ,a ,d)
      (let ([at (infer env a)] [dt (walk (infer env d))])
@@ -581,12 +611,17 @@
           (let ([st (list 'scm2cpp-stream (own (resolve at)))])
             (unify! (caddr dt) st)
             st)]
-         [(list-type? dt) (cons 'list (cons (own (resolve at)) (cdr dt)))]
+         [(list-type? dt) (let ([ts (cons (own (resolve at)) (cdr dt))]) (or (list-of ts) (cons 'list ts)))]
          [else (list 'cons (resolve at) dt)]))]
     [`(list-ref ,l ,i)
      (index! env i)
      (let ([lt (walk (infer env l))])
-       (if (and (pair? lt) (eq? (car lt) 'list) (pair? (cdr lt))) (cadr lt) (fresh-tvar!)))]
+       (cond [(not (and (list-type? lt) (pair? (cdr lt)))) (fresh-tvar!)]
+             [(and (exact-nonnegative-integer? i) (< i (length (cdr lt)))) (list-ref (cdr lt) i)]
+             [else (one-type! lt) (cadr lt)]))]
+    [`(append ,ls ...)
+     (let ([ts (filter list-type? (map walk (infer-all env ls)))])
+       (or (and (pair? ts) (let ([ts (append-map cdr ts)]) (or (list-of ts) (tuple-only! ts)))) (fresh-tvar!)))]
     [_ #f]))
 
 ;; Vectors.
@@ -798,13 +833,13 @@
      (let ([lt (walk (infer env l))])
        (cond
          [(and (list-type? lt) (pair? (cdr lt)))
-          (let ([rt (result-type! (infer env f) (list (cadr lt)))]) (cons 'list (map (lambda (_) (resolve rt)) (cdr lt))))]
+          (one-type! lt)
+          (list-of (list (result-type! (infer env f) (list (cadr lt)))))]
          [else (infer env f) (fresh-tvar!)]))]
     [`(for-each ,f ,l)
      (let ([lt (walk (infer env l))])
-       (if (and (list-type? lt) (pair? (cdr lt)))
-           (result-type! (infer env f) (list (cadr lt)))
-           (infer env f))
+       (cond [(and (list-type? lt) (pair? (cdr lt))) (one-type! lt) (result-type! (infer env f) (list (cadr lt)))]
+             [else (infer env f)])
        Void)]
     [`(vector-for-each ,f ,v)
      (let* ([vt (walk (infer env v))]
@@ -1009,6 +1044,7 @@
   (set! all-bindings (make-hasheq))
   (set! index-uses '())
   (set! open-beside-void '())
+  (set! tuples-only '())
   (set! compared '())
   (set! above (make-hasheq))
   (set! fed (make-hasheq))
@@ -1110,7 +1146,8 @@
      (when call-types (hash-clear! call-types) (hash-clear! first-calls))
      (derive-type-hm expr env-init #:ints (for/fold ([h ints]) ([x more-ints]) (hash-set h x #t)))]
     [(pair? floating) (error 'scm2cpp "an array index or length is inferred floating: ~s" (car floating))]
-    [else (export-types ret)]))
+    [else (when (match expr [`(begin ,_ ...) #t] [_ #f]) (warn-tuples))
+          (export-types ret)]))
 
 ;; The types of every name, and of the last form (RET), as the rest of the
 ;; translator has them.

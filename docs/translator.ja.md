@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=454 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 388)
+$ ./run-tests.sh                         # PASS=457 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 391)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -295,7 +295,7 @@ memo-propose: accepted -> faster.scm
 変数があっても別の変数です(`probe/patterns-macros.scm`)。
 
 ほかに `case` と準クォート(前処理で、キーを 1 度だけ束縛した `cond` と、
-`list` / `append` に書き換えます)、クォートしたシンボル、`symbol->string`、
+`list` / `append` に書き換えます)、クォートしたシンボルとリスト、`symbol->string`、
 `string->symbol`、`error`、`dynamic-wind`、`vector-map`、`vector-for-each`、
 `vector-fill!`、1 本のリストに対する `map` / `for-each`、そして文字と文字列:
 `string-length`、`string-ref`、`substring`、`string-copy`、`make-string`、
@@ -333,6 +333,16 @@ return でも例外でも実行されます。
 (ループの次の回でも、呼んだ関数の中でも)最初から double で、その値を受け取る
 ものも double になります。整数の変数の値を実数の変数に入れても、もとの変数は
 整数のままで、添字に使えます(`probe/patterns-widen-2.scm`)。
+
+`map`、`for-each`、ループでたどるリスト、`cons` や `append` で作るリスト、長さの
+違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`std::list<T>`)で、
+要素に実数が 1 つでもあれば double です。`car`、`cdr`、`(list-ref l 1)` で取り出す
+だけのリストには、数と文字列とベクタを並べて入れられます(`boost::fusion::list`)。
+複数の値を返すのにも使えます。整数のリストへの `cons` は新しいリストを作り(必要なら
+double の)、もとのリストは整数のままです。文字列と数の混じったリストをたどると、
+警告が出て、C++ はコンパイルできません。空のリストには型がありません。`null?` で
+調べることはできますが、値としての `'()` では翻訳が止まります。伸びていくリストは
+要素を 1 つ入れて始めてください(`probe/patterns-lists.scm`)。
 
 C++ は `main` を実行し、トップレベルの文もそこで動きます。プログラムは
 `main` を定義するだけでも、自分から `(main)` と呼んでも構いません。呼んだ
@@ -529,8 +539,9 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 - union 型なし: 「ベクタまたは `#f`」は翻訳できない。事前確保バッファ +
   0/1 フラグを使う。
-- 異種 pair の返却なし: 結果としての `(cons vec num)` は翻訳できない。
-  出力引数 + スカラ返却を使う。
+- 複数の値はリスト `(list vec num)` で返し、`car`、`cadr`、`(list-ref l 1)` などで
+  取り出す。2 番目がリストでない組 `(cons vec num)` と、値としての空リスト `'()` は
+  翻訳できない。
 - ループは `do` か名前付き `let`。ループの非再帰末尾は慣例として `#f`。
 - 素の配列はフラット + 明示的な添字算術(`(+ (* i n) j)`)— または上の
   配列層(同じものに展開される)。
@@ -546,7 +557,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=454 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=457 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
