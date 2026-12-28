@@ -86,7 +86,9 @@ inline std::unordered_map<const void*, mirror>& registry() {
 // The arrays that have a mirror are those of numbers.  An array, list or
 // hash table of arrays, or a box with one in it, has none of its own: what
 // the host needs of it, it needs of every array in it (one handed to a
-// function is a device array there).  Anything else a statement mentions is passed over.
+// function is a device array there).  Anything else a statement mentions is
+// passed over.  each_element: the elements of a list that have a type each;
+// scm2cpp.hpp, which has such lists, has the one that an int suits better.
 template <class V, class = void>
 struct is_array : std::false_type {};
 template <class V>
@@ -101,9 +103,12 @@ struct is_range<V, std::void_t<decltype(std::declval<V&>().begin()),
                                decltype(std::declval<V&>().end())>> : std::true_type {};
 
 template <class V, class F>
+inline void each_element(V&, F, long) {}
+template <class V, class F>
 inline void each_array(V& v, F f) {
   if constexpr (is_array<V>::value) f(v);
   else if constexpr (is_range<V>::value) for (auto& x : v) each_array(x, f);
+  else each_element(v, [&f](auto& x) { each_array(x, f); }, 0);
 }
 template <class K, class T, class F>  // an entry of a hash table
 inline void each_array(std::pair<K, T>& entry, F f) { each_array(entry.second, f); }

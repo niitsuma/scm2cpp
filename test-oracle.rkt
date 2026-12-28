@@ -10,9 +10,12 @@
 ;;;; shows the translation still means the same thing. No expected-output
 ;;;; files to maintain: Scheme itself is the specification.
 ;;;;
-;;;; `run' evaluates the program the way the translator's pre-pass reads it,
-;;;; not the way #lang racket/base would:
-;;;;   - define-macro is expanded here, as the pre-pass does;
+;;;; `run' evaluates the program in racket/base, with what the subset has
+;;;; beside it:
+;;;;   - the macros of array-macros.scm that Racket does not have, and
+;;;;     define-macro.  Racket expands them, the program's own macros and
+;;;;     its own for/sum and for/fold, so a program that uses any of them
+;;;;     is a test of macro-expand.scm too;
 ;;;;   - a one-armed (if c t) is legal, and yields void when c is false;
 ;;;;   - force accepts a bare thunk, because a user delay macro expands to
 ;;;;     one, and make-promise takes a thunk and memoises it, matching
@@ -25,70 +28,20 @@
 ;;;; #t and #f compare equal to 1 and 0; anything else must match exactly.
 
 (require racket/string
+         (only-in racket/list partition)
          (only-in racket/promise [force rkt-force] promise?)
-         (only-in "scm-include.rkt" read-source-forms))
-
-;;;; ---- reading and rewriting the program ------------------------------
-
-(define (read-forms path) (read-source-forms path))
-
-(define (proper-list-of? f n)
-  (and (list? f) (= (length f) n)))
-
-;; (if c t) is a legal statement in the subset; racket/base demands an else.
-(define (patch-one-armed-if f)
-  (cond
-    [(not (pair? f)) f]
-    [(eq? (car f) 'quote) f]
-    [(and (eq? (car f) 'if) (proper-list-of? f 3))
-     (list 'if
-           (patch-one-armed-if (cadr f))
-           (patch-one-armed-if (caddr f))
-           '(void))]
-    [else (let walk ([g f])
-            (cond [(pair? g) (cons (patch-one-armed-if (car g)) (walk (cdr g)))]
-                  [else g]))]))
-
-;; define-macro, expanded here the way the translator's pre-pass expands it.
-(define (collect-macros forms ns)
-  (define macros (make-hasheq))
-  (define rest
-    (for/fold ([acc '()] #:result (reverse acc)) ([f forms])
-      (cond
-        [(and (pair? f) (eq? (car f) 'define-macro))
-         (define spec (cadr f))
-         (if (symbol? spec)
-             (hash-set! macros spec (eval (caddr f) ns))          ; name (lambda ...)
-             (hash-set! macros (car spec)                          ; (name . args) body
-                        (eval `(lambda ,(cdr spec) ,@(cddr f)) ns)))
-         acc]
-        ;; a file's own syntax definition shadows the built-in macro of
-        ;; that name and is left for Racket to expand natively, as the
-        ;; pre-pass leaves it to Racket's expander
-        [(and (pair? f) (memq (car f) '(define-syntax define-syntax-rule))
-              (pair? (cdr f)))
-         (hash-remove! macros (let ([spec (cadr f)]) (if (pair? spec) (car spec) spec)))
-         (cons f acc)]
-        [else (cons f acc)])))
-  (values rest macros))
-
-(define (expand-macros f macros)
-  (cond
-    [(not (pair? f)) f]
-    [(eq? (car f) 'quote) f]
-    [(memq (car f) '(define-syntax define-syntax-rule)) f]
-    [(and (symbol? (car f)) (hash-ref macros (car f) #f))
-     => (lambda (proc)
-          ;; the expansion may itself be a macro call, so go round again
-          (expand-macros (apply proc (cdr f)) macros))]
-    [else (let walk ([g f])
-            (cond [(pair? g) (cons (expand-macros (car g) macros) (walk (cdr g)))]
-                  [else g]))]))
+         (only-in "scm-include.rkt" read-source-forms)
+         (only-in "array-macros.scm" layer-macros))
 
 ;;;; ---- the shims the subset assumes -----------------------------------
 
 (define shims
   '(begin
+     ;; (if c t) is a legal statement in the subset; Racket demands an else.
+     (define-syntax if
+       (syntax-rules ()
+         [(_ c t) (rkt-if c t (void))]
+         [(_ c t e) (rkt-if c t e)]))
      ;; A user delay macro expands to a bare lambda; the pre-pass expands a
      ;; bare (delay E) to (make-promise (lambda () E)). scm2cpp.hpp's promise
      ;; memoises a thunk, so mirror that rather than R7RS make-promise.
@@ -121,37 +74,38 @@
        (for ([x (in-vector v)]) (f x)))))
 
 (define (run-program path)
+  (define-values (macros program) (partition macro-definition? (read-source-forms path)))
   (define ns (make-base-namespace))
   (parameterize ([current-namespace ns])
-    (namespace-require 'racket/base)
     (namespace-require 'racket/vector)
-    ;; a file's define-syntax runs its transformer at phase 1
+    (namespace-require '(rename racket/base rkt-if if))
+    ;; a macro of the program's runs at phase 1
     (namespace-require '(for-syntax racket/base))
+    (namespace-require 'mzlib/defmacro)
     ;; Injected rather than required, so that the program's own force may
     ;; shadow the one here without a module-level clash.
     (namespace-set-variable-value! 'rkt-force rkt-force #t ns)
     (namespace-set-variable-value! 'promise? promise? #t ns)
+    (define racket-has (namespace-mapped-symbols ns))
+    (define program-has (map defined-name program))
+    (for ([(name expansion) layer-macros]
+          #:unless (or (memq name racket-has) (memq name program-has)))
+      (eval `(define-macro ,name ,(lambda arguments (expansion (cons name arguments))))))
     (eval shims)
-    ;; The built-in array/fold layer, read from the same file the
-    ;; translator's pre-pass seeds from, prepended so a file's own
-    ;; define-macro of the same name lands later in collect-macros and
-    ;; wins. Expansion here and expansion there are the same definitions
-    ;; by construction.
-    (define builtin-forms
-      (let ([p (build-path (let-values ([(dir _n _d)
-                                         (split-path
-                                          (path->complete-path
-                                           (find-system-path 'run-file)))])
-                             dir)
-                           "array-macros.scm")])
-        (if (file-exists? p) (read-forms p) '())))
-    (define-values (forms macros)
-      (collect-macros (append builtin-forms (read-forms path)) ns))
-    (for ([f forms])
-      (eval (patch-one-armed-if (expand-macros f macros))))
+    ;; a macro may be used above its definition
+    (for-each eval macros)
+    (for-each eval program)
     ;; a program that does not call its main itself has it called, as C++ does
-    (when (and (namespace-variable-value 'main #t (lambda () #f)) (not (member '(main) forms)))
+    (when (and (memq 'main program-has) (not (member '(main) program)))
       (void (eval '(main))))))
+
+(define (macro-definition? form)
+  (and (pair? form) (memq (car form) '(define-macro defmacro define-syntax define-syntax-rule)) #t))
+
+;; the name a top-level form defines, #f if it defines none
+(define (defined-name form)
+  (and (pair? form) (eq? (car form) 'define)
+       (if (pair? (cadr form)) (caadr form) (cadr form))))
 
 ;;;; ---- comparing the two outputs --------------------------------------
 

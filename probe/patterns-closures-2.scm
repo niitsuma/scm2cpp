@@ -1,4 +1,4 @@
-;; Small programs, one form each: vectors that a function hands back while a closure reads them, and variables of the top level that hold functions.
+;; Small programs, one form each: vectors that a function hands back while a closure reads them, variables of the top level that hold functions, and functions that are values, given by any expression, and what they take.
 ;; Each prints its name and then its values; the names of its functions
 ;; carry the program's name in front.
 
@@ -318,6 +318,109 @@
   (vector-for-each (lambda (k) (set! pl-assigned-in-a-loop-hook (lambda (x) (+ k x)))) (vector 1 2 3))
   (display (pl-assigned-in-a-loop-hook 10)) (newline) 0)
 
+;; pl-called-by-an-expression
+(define (pl-called-by-an-expression-total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (pl-called-by-an-expression-bump! v) (vector-set! v 0 (+ 1.0 (vector-ref v 0))) (vector-ref v 0))
+(define (pl-called-by-an-expression-set1 c) (lambda (v) (vector-set! v 1 (+ c (vector-ref v 1))) (vector-ref v 1)))
+(define (pl-called-by-an-expression-f a b) (let ((fs (vector pl-called-by-an-expression-bump! pl-called-by-an-expression-total)) (l (list pl-called-by-an-expression-total pl-called-by-an-expression-bump!)) (h (make-hash))) (hash-set! h 0 pl-called-by-an-expression-bump!) (+ ((vector-ref fs 0) a) (* 10.0 ((cadr l) a)) (* 100.0 ((hash-ref h 0) a)) ((pl-called-by-an-expression-set1 1.5) b) ((lambda (v) (vector-set! v 0 9.0) (pl-called-by-an-expression-total v)) b))))
+(define (pl-called-by-an-expression-g a n) (let ((fs (vector pl-called-by-an-expression-bump! pl-called-by-an-expression-total)) (w (make-vector n 0.0))) (do ((i 0 (+ i 1))) ((= i n) (+ (pl-called-by-an-expression-total w) (pl-called-by-an-expression-total a))) (vector-set! w i ((vector-ref fs (remainder i 2)) a)))))
+(define (pl-called-by-an-expression-main) (display (pl-called-by-an-expression-f (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5))) (display " ") (display (pl-called-by-an-expression-g (vector 1.0 2.5 0.5) 6)) (newline) 0)
+
+;; pl-takes-what-a-holder-has
+(define (pl-takes-what-a-holder-has-total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (pl-takes-what-a-holder-has-bump! v) (vector-set! v 0 (+ 1.0 (vector-ref v 0))) (vector-ref v 0))
+(define (pl-takes-what-a-holder-has-set1 c) (lambda (v) (vector-set! v 1 (+ c (vector-ref v 1))) (vector-ref v 1)))
+(define (pl-takes-what-a-holder-has-table a) (let ((h (make-hash))) (hash-set! h 1 a) h))
+(define (pl-takes-what-a-holder-has-f a b g) (let ((l (list a b)) (h (pl-takes-what-a-holder-has-table b)) (m (vector b a))) (+ (g (car l)) (g (list-ref l 1)) (g (hash-ref h 1)) (g (vector-ref m 1)) (g (list-ref (list a b) 1)) (pl-takes-what-a-holder-has-total a))))
+(define (pl-takes-what-a-holder-has-g a b) (let ((l (list a b)) (h (pl-takes-what-a-holder-has-table b)) (g (pl-takes-what-a-holder-has-set1 2.0))) (+ (g (car l)) (g (hash-ref h 1)) (pl-takes-what-a-holder-has-total (cadr l)) (pl-takes-what-a-holder-has-total a))))
+(define (pl-takes-what-a-holder-has-main) (display (pl-takes-what-a-holder-has-f (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5) pl-takes-what-a-holder-has-total)) (display " ") (display (pl-takes-what-a-holder-has-f (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5) (pl-takes-what-a-holder-has-set1 1.0))) (display " ") (display (pl-takes-what-a-holder-has-g (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5))) (newline) 0)
+
+;; pl-takes-after-statements
+(define (pl-takes-after-statements-total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (pl-takes-after-statements-bump! v) (vector-set! v 0 (+ 1.0 (vector-ref v 0))) (vector-ref v 0))
+(define (pl-takes-after-statements-set1 c) (lambda (v) (vector-set! v 1 (+ c (vector-ref v 1))) (vector-ref v 1)))
+(define (pl-takes-after-statements-table a) (let ((h (make-hash))) (hash-set! h 1 a) h))
+(define (pl-takes-after-statements-sum-list l) (let ((s 0.0)) (for-each (lambda (e) (set! s (+ (* 2.0 s) e))) l) s))
+(define (pl-takes-after-statements-f a) (let ((g (pl-takes-after-statements-set1 1.0))) (+ (g (let ((k 9.0)) (vector-set! a 1 k) a)) (* 10.0 (pl-takes-after-statements-total a)) (g (begin (vector-set! a 1 0.5) a)) (g (if (> (vector-ref a 0) 0.5) (begin (vector-set! a 2 4.0) a) (vector 1.0 2.0))) (pl-takes-after-statements-total a))))
+(define (pl-takes-after-statements-put! h v) (hash-set! h 2 v) (pl-takes-after-statements-total (hash-ref h 1)))
+(define (pl-takes-after-statements-g a) (let ((h (pl-takes-after-statements-table a)) (g (lambda (h) (hash-set! h 3 (vector 1.0 1.0 1.0)) (hash-count h)))) (+ (pl-takes-after-statements-put! (begin (hash-set! h 1 (vector 0.5 0.5 0.5)) h) a) (g (begin (hash-set! h 4 a) h)) (pl-takes-after-statements-total (hash-ref h 2)))))
+(define (pl-takes-after-statements-h g l) (+ (g (begin (display "l ") l)) (g (cdr l))))
+(define (pl-takes-after-statements-main) (display (pl-takes-after-statements-f (vector 1.0 2.5 0.5))) (display " ") (display (pl-takes-after-statements-g (vector 1.0 2.5 0.5))) (display " ") (display (pl-takes-after-statements-h pl-takes-after-statements-sum-list (list 1.0 2.0 3.0))) (newline) 0)
+
+;; pl-takes-one-of-two
+(define (pl-takes-one-of-two-total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (pl-takes-one-of-two-table a) (let ((h (make-hash))) (hash-set! h 1 a) h))
+(define (pl-takes-one-of-two-sum-list l) (let ((s 0.0)) (for-each (lambda (e) (set! s (+ (* 2.0 s) e))) l) s))
+(define (pl-takes-one-of-two-put! h v) (hash-set! h 2 v) (pl-takes-one-of-two-total (hash-ref h 1)))
+(define (pl-takes-one-of-two-f a n) (let ((h (pl-takes-one-of-two-table a))) (+ (pl-takes-one-of-two-put! (if (> n 2) h (pl-takes-one-of-two-table (vector 1.0 2.0))) a) (pl-takes-one-of-two-put! (cond ((> n 5) (pl-takes-one-of-two-table a)) ((> n 2) h) (else (pl-takes-one-of-two-table (vector 1.0)))) a) (hash-count h))))
+(define (pl-takes-one-of-two-g a n) (let ((h (pl-takes-one-of-two-table a)) (g (lambda (h) (hash-set! h 7 (vector 1.0 1.0 1.0)) (hash-count h)))) (+ (g (if (> n 2) h (pl-takes-one-of-two-table a))) (hash-count h))))
+(define (pl-takes-one-of-two-h g l n) (+ (g (if (> n 2) l (list 3.0))) (g (if (> n 5) l (list 4.0 5.0)))))
+(define (pl-takes-one-of-two-main) (display (pl-takes-one-of-two-f (vector 1.0 2.5 0.5) 3)) (display " ") (display (pl-takes-one-of-two-f (vector 1.0 2.5 0.5) 1)) (display " ") (display (pl-takes-one-of-two-g (vector 1.0 2.5 0.5) 3)) (display " ") (display (pl-takes-one-of-two-h pl-takes-one-of-two-sum-list (list 1.0 2.0) 3)) (display " ") (display (pl-takes-one-of-two-h (lambda (l) (car l)) (list 1.0 2.0) 3)) (newline) 0)
+
+;; pl-one-of-two-functions
+(define (pl-one-of-two-functions-total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (pl-one-of-two-functions-bump! v) (vector-set! v 0 (+ 1.0 (vector-ref v 0))) (vector-ref v 0))
+(define (pl-one-of-two-functions-set1 c) (lambda (v) (vector-set! v 1 (+ c (vector-ref v 1))) (vector-ref v 1)))
+(define (pl-one-of-two-functions-half x) (* 0.5 x))
+(define (pl-one-of-two-functions-twice n) (* 2 n))
+(define (pl-one-of-two-functions-ap g x) (g x))
+(define (pl-one-of-two-functions-ap-n g x) (g x))
+(define (pl-one-of-two-functions-either n) (if (> n 2) pl-one-of-two-functions-bump! pl-one-of-two-functions-total))
+(define (pl-one-of-two-functions-f a b n) (let ((g (if (> n 2) pl-one-of-two-functions-bump! pl-one-of-two-functions-total)) (h (if (> n 2) (pl-one-of-two-functions-set1 1.0) pl-one-of-two-functions-total)) (fs (vector (if (> n 2) pl-one-of-two-functions-bump! pl-one-of-two-functions-total) pl-one-of-two-functions-total))) (+ (g a) (h b) ((vector-ref fs 0) a) ((if (> n 5) pl-one-of-two-functions-bump! pl-one-of-two-functions-total) b) (pl-one-of-two-functions-ap (cond ((> n 5) pl-one-of-two-functions-total) ((> n 2) pl-one-of-two-functions-bump!) (else (pl-one-of-two-functions-set1 2.0))) a) ((pl-one-of-two-functions-either n) b))))
+(define (pl-one-of-two-functions-g a b n) (let loop ((i 0) (g pl-one-of-two-functions-total) (s 0.0)) (if (= i n) (+ s (pl-one-of-two-functions-total a) (pl-one-of-two-functions-total b)) (loop (+ i 1) (if (even? i) pl-one-of-two-functions-bump! pl-one-of-two-functions-total) (+ s (g (if (even? i) a b)))))))
+(define (pl-one-of-two-functions-h n) (+ ((if (> n 2) pl-one-of-two-functions-half pl-one-of-two-functions-twice) 3) (pl-one-of-two-functions-ap-n (if (> n 5) pl-one-of-two-functions-half pl-one-of-two-functions-twice) 3)))
+(define (pl-one-of-two-functions-main) (display (pl-one-of-two-functions-f (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5) 3)) (display " ") (display (pl-one-of-two-functions-f (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5) 1)) (display " ") (display (pl-one-of-two-functions-g (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5) 5)) (display " ") (display (pl-one-of-two-functions-h 3)) (newline) 0)
+
+;; pl-one-after-the-other
+(define (pl-one-after-the-other-total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (pl-one-after-the-other-dbl v) (vector-map (lambda (x) (* 2.0 x)) v))
+(define (pl-one-after-the-other-neg v) (vector-map (lambda (x) (- 1.0 x)) v))
+(define (pl-one-after-the-other-then g h) (lambda (v) (g (h v))))
+(define (pl-one-after-the-other-times g k v) (if (= k 0) v (pl-one-after-the-other-times g (- k 1) (g v))))
+(define (pl-one-after-the-other-each fs v) (let loop ((i 0) (w v)) (if (= i (vector-length fs)) w (loop (+ i 1) ((vector-ref fs i) w)))))
+(define (pl-one-after-the-other-all l v) (let ((w v)) (for-each (lambda (g) (set! w (g w))) l) (pl-one-after-the-other-total w)))
+(define (pl-one-after-the-other-f a b) (+ ((pl-one-after-the-other-then pl-one-after-the-other-total pl-one-after-the-other-dbl) a) (* 10.0 ((pl-one-after-the-other-then pl-one-after-the-other-total pl-one-after-the-other-neg) b)) (* 100.0 (pl-one-after-the-other-total (pl-one-after-the-other-times pl-one-after-the-other-dbl 3 a)))))
+(define (pl-one-after-the-other-g a) (+ (pl-one-after-the-other-total (pl-one-after-the-other-each (vector pl-one-after-the-other-dbl pl-one-after-the-other-neg pl-one-after-the-other-dbl) a)) (* 10.0 (pl-one-after-the-other-all (list pl-one-after-the-other-neg pl-one-after-the-other-dbl) a)) (pl-one-after-the-other-total a)))
+(define (pl-one-after-the-other-main) (display (pl-one-after-the-other-f (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5))) (display " ") (display (pl-one-after-the-other-g (vector 1.0 2.5 0.5))) (newline) 0)
+
+;; pl-fetched-before-its-arguments
+(define (pl-fetched-before-its-arguments-total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (pl-fetched-before-its-arguments-bump! v) (vector-set! v 0 (+ 1.0 (vector-ref v 0))) (vector-ref v 0))
+(define (pl-fetched-before-its-arguments-half x) (* 0.5 x))
+(define (pl-fetched-before-its-arguments-twice x) (* 2.0 x))
+(define pl-fetched-before-its-arguments-now pl-fetched-before-its-arguments-half)
+(define (pl-fetched-before-its-arguments-change! x) (set! pl-fetched-before-its-arguments-now pl-fetched-before-its-arguments-twice) x)
+(define (pl-fetched-before-its-arguments-put! fs x) (vector-set! fs 0 pl-fetched-before-its-arguments-twice) x)
+(define (pl-fetched-before-its-arguments-f) (let ((g pl-fetched-before-its-arguments-half) (fs (vector pl-fetched-before-its-arguments-half pl-fetched-before-its-arguments-half)) (h (make-hash))) (hash-set! h 0 pl-fetched-before-its-arguments-half) (list (g (begin (set! g pl-fetched-before-its-arguments-twice) 3.0)) (g 1.0) ((vector-ref fs 0) (pl-fetched-before-its-arguments-put! fs 3.0)) ((vector-ref fs 0) 1.0) ((hash-ref h 0) (begin (hash-set! h 0 pl-fetched-before-its-arguments-twice) 3.0)) ((hash-ref h 0) 1.0) (pl-fetched-before-its-arguments-now (pl-fetched-before-its-arguments-change! 3.0)) (pl-fetched-before-its-arguments-now 1.0))))
+(define (pl-fetched-before-its-arguments-g a) (let ((g pl-fetched-before-its-arguments-total) (k 2.0)) (+ (g (begin (set! g (lambda (v) (* k (pl-fetched-before-its-arguments-bump! v)))) (vector-set! a 1 7.0) a)) (* 100.0 (g (begin (set! k 3.0) a))) (pl-fetched-before-its-arguments-total a))))
+(define (pl-fetched-before-its-arguments-h) (let ((s 0.0)) (for-each (lambda (x) (set! s (+ (* 10.0 s) x))) (pl-fetched-before-its-arguments-f)) s))
+(define (pl-fetched-before-its-arguments-main) (display (pl-fetched-before-its-arguments-h)) (display " ") (display (pl-fetched-before-its-arguments-g (vector 1.0 2.5 0.5))) (newline) 0)
+
+;; pl-never-called
+(define (pl-never-called-scaler c) (lambda (x) (* c x)))
+(define (pl-never-called-after g h) (lambda (x) (g (h x))))
+(define (pl-never-called-line a b) (let ((c (* a b))) (lambda (x y) (+ (* c x) y))))
+(define (pl-never-called-fixed g x) (lambda (y) (g x y)))
+(define (pl-never-called-always c) (lambda () c))
+(define (pl-never-called-along g z l) (let ((s z)) (for-each (lambda (e) (set! s (g s e))) l) s))
+(define (pl-never-called-f x) (* 0.5 x))
+(define (pl-never-called-main) (display (pl-never-called-f 3)) (newline) 0)
+
+;; pl-given-the-same-again
+(define (pl-given-the-same-again-twice! v n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* 2.0 (vector-ref v i)))))
+(define (pl-given-the-same-again-f h n) (let ((v (make-vector n 1.5))) (define (next! u) (set! v (hash-ref h 3)) (pl-given-the-same-again-twice! v n) (+ u 2.0)) (next! 1.0) (let ((w v)) (next! 1.5) (vector-ref w 1))))
+(define (pl-given-the-same-again-g h n) (let ((v (make-vector n 1.5))) (define (next! u) (set! v (hash-ref h u)) (pl-given-the-same-again-twice! v n) u) (next! 3) (let ((w v)) (next! 4) (+ (vector-ref w 1) (* 10.0 (vector-ref v 1))))))
+(define (pl-given-the-same-again-h i n) (let ((h (make-hash))) (hash-set! h 3 (make-vector n 3.0)) (hash-set! h 4 (make-vector n 0.25)) (if (= i 0) (pl-given-the-same-again-f h n) (pl-given-the-same-again-g h n))))
+(define (pl-given-the-same-again-main) (display (pl-given-the-same-again-h 0 4)) (display " ") (display (pl-given-the-same-again-h 1 4)) (newline) 0)
+
+;; pl-next-after-statements
+(define (pl-next-after-statements-total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (pl-next-after-statements-table a) (let ((h (make-hash))) (hash-set! h 1 a) h))
+(define (pl-next-after-statements-f a b n) (+ (let go ((i 0) (y b)) (if (= i n) (pl-next-after-statements-total y) (begin (vector-set! y 2 7.0) (+ 1.0 (go (+ i 1) (let ((k (* 2.0 i))) (vector-set! a 1 k) a)))))) (pl-next-after-statements-total a) (pl-next-after-statements-total b)))
+(define (pl-next-after-statements-g a b n) (let go ((i 0) (y b) (s 0.0)) (if (= i n) (+ s (pl-next-after-statements-total y)) (begin (vector-set! y 2 7.0) (go (+ i 1) (begin (vector-set! a 1 (* 1.0 i)) a) (+ s (pl-next-after-statements-total y)))))))
+(define (pl-next-after-statements-h a n) (let go ((i 0) (t (pl-next-after-statements-table a))) (if (= i n) (pl-next-after-statements-total (hash-ref t 1)) (+ (pl-next-after-statements-total (hash-ref t 1)) (* 2.0 (let ((k (+ i 1))) (go k t)))))))
+(define (pl-next-after-statements-main) (display (pl-next-after-statements-f (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5) 3)) (display " ") (display (pl-next-after-statements-g (vector 1.0 2.5 0.5) (vector 4.0 0.25 1.5) 3)) (display " ") (display (pl-next-after-statements-h (vector 1.0 2.5 0.5) 3)) (newline) 0)
+
 (define (main)
   (display "pl-table-of-functions") (newline)
   (pl-table-of-functions-main)
@@ -397,4 +500,24 @@
   (pl-read-by-loops-main)
   (display "pl-assigned-in-a-loop") (newline)
   (pl-assigned-in-a-loop-main)
+  (display "pl-called-by-an-expression") (newline)
+  (pl-called-by-an-expression-main)
+  (display "pl-takes-what-a-holder-has") (newline)
+  (pl-takes-what-a-holder-has-main)
+  (display "pl-takes-after-statements") (newline)
+  (pl-takes-after-statements-main)
+  (display "pl-takes-one-of-two") (newline)
+  (pl-takes-one-of-two-main)
+  (display "pl-one-of-two-functions") (newline)
+  (pl-one-of-two-functions-main)
+  (display "pl-one-after-the-other") (newline)
+  (pl-one-after-the-other-main)
+  (display "pl-fetched-before-its-arguments") (newline)
+  (pl-fetched-before-its-arguments-main)
+  (display "pl-never-called") (newline)
+  (pl-never-called-main)
+  (display "pl-given-the-same-again") (newline)
+  (pl-given-the-same-again-main)
+  (display "pl-next-after-statements") (newline)
+  (pl-next-after-statements-main)
   0)

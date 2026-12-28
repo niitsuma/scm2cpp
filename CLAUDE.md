@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Scm2Cpp translates a subset of Scheme into human-readable C++. Scheme
 values get no runtime representation: an integer becomes `std::int64_t` (an element of an integer array stays `int`), a vector
-becomes `boost::array<double,N>` or `std::vector<double>`, a promise
+becomes `std::array<double,N>` or `std::vector<double>`, a promise
 becomes a memoising callable. Types come from whole-program inference;
 what inference cannot pin down becomes a C++ template parameter.
 
@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=448 FAIL=0 (382 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=464 FAIL=0 (398 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=448 FAIL=0 (382 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=464 FAIL=0 (398 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -415,8 +415,17 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    it, direct or through another included file, contributes nothing
    (`lasso-auto.scm` includes `lasso-kernel.scm` and `lasso-cov.scm`,
    which both include `soft-threshold.scm`).
-1. **User macro expansion** (`scheme-macro-parser.rkt`) -- a source file's
-   own `define-macro`s are expanded first.
+1. **Macro expansion** (`macro-expand.scm`) -- the program's own macros
+   (`define-macro`, `defmacro`, `define-syntax`, `define-syntax-rule`)
+   and those of the array-and-fold layer (`array-macros.scm`) are opened,
+   inside `resolve-scopes` (`scope.scm`), which knows where a name is a
+   variable's instead.  A symbol that a macro makes, by `gensym` or as a
+   name in the template of a `define-syntax`, is a variable of its own,
+   spelled `k1`, `k2`, .. as counted in each function: the C++ of a
+   function does not depend on what stands around it.  What a macro wants
+   evaluated once it gives a name; one that makes no difference goes again
+   (`without-idle-names`), and the loop reads as if written by hand.  The oracle shares
+   the layer's definitions and nothing else of this: Racket expands there.
 2. **What C++ would read differently** (`same-in-cxx`, `rewrite-cxx.scm`)
    -- source-to-source passes on the expanded program, each leaving it
    alone unless it has the form in question: a function of the
@@ -429,7 +438,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    middle of an expression (`tables-by-name`), a function that hands back
    its own argument or a top-level vector (a copy in C++: the call is
    rewritten to name the vector; a function that gives one of several is
-   left to `held-vectors.scm`, below), a second name for a vector given by
+   left to `held-vectors.scm`, below), a copy of a vector made for it, or of
+   a choice (`copies-where-made`: that vector, or a choice between copies), a
+   second name for a vector given by
    a `define` or
    in the middle of an expression (`names-by-let`: a `let` around what
    uses it, the statements of its value before that), a vector, row or
@@ -438,7 +449,10 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    vector is written as well, the mark `(scm2cpp-kept V)`, which
    `closure-boxes.scm` makes a box), a vector parameter that is assigned
    (`assigned-parameters`: it gets a variable), `(or A B)` for its value,
-   argument order, names
+   argument order (`order-arguments`: C++ has none, so a value that a later
+   argument may change gets a name first; a `let` inside an expression, a
+   lambda called on the spot and a named let that is no `while` there are
+   calls too), names
    C++ would spell alike, a local in a lambda spelled like a top-level
    variable, a global defined after its reader.  They run
    between `resolve-scopes` and `unresolve-scopes` (`scope.scm`), where
@@ -569,8 +583,25 @@ call (`gram-ridge-solve`); the
    `type-infer-match.scm`) -- alpha-converts (`alpha-conv.scm`), then
    Hindley-Milner (`type-infer-hm.scm`) by default, or the original
    relational inference (rkanren) with `SCM2CPP_RELATIONAL=1`. HM quirks
-   that matter: a comparison by `eq?`, `eqv?` or `equal?` does not make an
-   integer a real (`compared!`); a statement-position `if` does not unify its branches,
+   that matter: a number's type is a lower bound -- a type variable that
+   holds an integer knows the ones that must be as wide (`above`), so a real
+   found later reaches all that takes its value -- and each place (a
+   variable, a parameter, the elements of a vector) has a type variable of
+   its own (`own`): values flow into it (`flow!`), and what they came from
+   stays as narrow as it was; the emitter writes what is put in a place at
+   the type of the place (`cresult`, `cexp-typed`); a comparison does not
+   make an integer a real (`compared!`); a list is a tuple, each element with
+   a type of its own, until it is gone through, made by `cons`, `append` or
+   `map`, or stands where one of another length does (`one-type!`); a
+   vector is one and the same in every place that holds it, so its elements
+   have one type there and where it came from (`put!`), while each place
+   has a length of its own, none where it is given vectors of several
+   (`own-name` for a variable, `elements` for the rows of an array and the
+   vectors of a list) or a vector that has none itself in the end, when all
+   the calls are read (`close-arguments!`); a parameter is a view of what it is handed, the
+   elements the same and the length its own (`argument!`), so what a
+   function gets elsewhere says nothing of its caller's vector; a
+   statement-position `if` does not unify its branches,
    so the return type of a loop whose value is unused stays open (the
    emitter closes those to `void`); element types still open after
    inference default to `double`; an index (of `vector-ref`,
@@ -590,7 +621,8 @@ call (`gram-ridge-solve`); the
    statement is bracketed by `cu::need_host` / `cu::wrote_host`
    (`cuda-wrap`; of a statement with device statements inside, what it
    evaluates itself, `cuda-head`; after a device call in the middle of
-   an expression, `cuda-then`; at the end of a loop's body,
+   an expression, `cuda-then`; in a loop inside an expression,
+   `cuda-in-loop`; at the end of a loop's body,
    `cuda-loop-end`; around a top-level variable, `cuda-definition`);
    the runtime is `scm2cpp-cuda.hpp`, a registry of
    device mirrors keyed by data pointer (spans carry their length for
@@ -627,7 +659,9 @@ inside `scm2cpp-match.scm`:
 - **Mutation summaries** (`compute-mutation-summaries!`,
   `mutation-summary`, `stmt-writes?`, in `write-analysis.scm`): per
   function, which parameter
-  indices it writes, as a fixpoint over calls. This drives everything
+  indices it writes, as a fixpoint over calls; what is written through an
+  array, a list or a table counts as written to the vectors whose boxes
+  were put into it, too (`boxes-named`). This drives everything
   const: container parameters a function never writes are emitted
   `const T&`; functor captures the body never writes are `const T&`
   members; a captured function is held by value as a `boost::function`
@@ -691,10 +725,14 @@ inside `scm2cpp-match.scm`:
   row in two arrays, a row that a name stands for when another takes its
   place -- so that a matrix stays an array of arrays.  An array that no
   name stands for, made where it is used or given by a call, has a symbol
-  of its own in the analysis (`made-arrays`).  The question is
+  of its own in the analysis (`made-arrays`); one that has a vector twice
+  (`repeated?`), or gets the rows of an array that has (`twice?`), is a
+  holder where the vector is written at one place and read at the other.  The question is
   about the program as a whole (which expressions may give one vector, a
   union over calls, holders and variables), and is asked again with more
-  holders until no copy is left that matters.  `held-vectors` answers per
+  holders until no copy is left that matters; so is a function given by its
+  name to `map` or `for-each` where boxes are handed on, written as a lambda
+  that calls it.  `held-vectors` answers per
   binding and per expression (`held-variable?`, `held-gives?`,
   `held-fetch?`, `held-put?`); `closure-boxes.scm` writes the boxes.  A
   function that is itself a value takes and gives none, nor does one that
@@ -726,6 +764,14 @@ inside `scm2cpp-match.scm`:
   declared) and rewrites them to summed-area-table build+query.
   Recognition is strict shape-matching; anything else is silently left
   as a plain loop, so wrong hints cannot break a program.
+- **A value kept for later is good while nothing changes what it was made
+  of.**  The table of `-I`, and the one that `rewrite-rangefold.scm` forms
+  before a loop for the sums in it (by default, no option), ask
+  `may-change?` (`vector-flow.scm`) of the code between: may it change the
+  array, by any of its names, in a function it calls or by a value it
+  calls, as a row of an array or an entry of a table, or give the name
+  another array?  A new rewrite that keeps something asks it too;
+  `stmt-writes?` alone knows the names in one function.
 - **Custom bindings** (`custom-binding.scm`, `--binding`): user-declared
   C++ template types and operations, verified two ways (declared model
   against the rule in Racket; model against the real C++ by
@@ -751,7 +797,7 @@ array names.
 
 Two tools look for what nobody thought of.  `racket
 tools/random-programs.rkt 1-100` makes a hundred small programs of each
-of five kinds, half of them with a few letters for the names of their
+of six kinds, half of them with a few letters for the names of their
 local variables, translates, compiles and runs them, and compares them
 with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
 on the device; `--print --kind arrays 7`: one program, to look at);
@@ -766,8 +812,11 @@ change to the translator, and make a case of what they find.
 
 - No union types: "a vector or `#f`" does not translate. Use a
   preallocated buffer plus a 0/1 flag.
-- No heterogeneous pair returns: `(cons vec num)` as a result does not
-  translate. Use an out-parameter plus a scalar return.
+- Several values are returned as a list, `(list vec num)`, taken apart by
+  `car`, `cadr`, .. or `(list-ref l 1)`. A pair whose second part is no
+  list, `(cons vec num)`, does not translate, nor does the empty list
+  `'()` as a value. A function that Python calls (`-M`) still takes an
+  out-parameter.
 - Loops are `do` or named `let`; a loop's non-recursive tail is `#f` by
   convention.
 - Arrays are flat with explicit index arithmetic (`(+ (* i n) j)`).

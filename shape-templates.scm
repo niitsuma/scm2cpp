@@ -369,7 +369,7 @@
                (let ([g (callee t)] [prev (if (> i 0) (vector-ref ts (- i 1)) "\n")])
                  (cond
                    [(not g) t]
-                   [(not (equal? t g)) (string-append "::" g)]	; a copy's name: no local has it
+                   [(not (equal? t g)) (if (qualified-at? ts i) g (string-append "::" g))] ; a copy's name: no local has it
                    [(not (equal? (next-solid i) "(")) t]
                    [(qualified-at? ts i) t]				; already qualified, or a member
                    [(regexp-match? #rx"\n$" prev) t]			; the definition and the declaration
@@ -448,4 +448,10 @@
   (check-equal? done7 '("sum"))
   (check-equal? (and (qualified-at? (vector "a" ">" "f") 2) #t) #f)
   (check-equal? (and (qualified-at? (vector "p" "-" ">" "f") 3) #t) #t)
-  (check-true (regexp-match? #rx"return \\(s\\+::front\\(v\\)\\) ;" h7)))
+  (check-true (regexp-match? #rx"return \\(s\\+::front\\(v\\)\\) ;" h7))
+  ;; one copy, that all the copies of another function call: ::name once
+  (define h8 (string-append h "\nSCM2CPP_FN inline double\nall( const std::array<int,3> & v,  std::int64_t  n )\n{   return sum_2(w,n) ;\n}\n"
+                            "\nSCM2CPP_FN inline double\nall_2( const std::array<double,4> & v,  std::int64_t  n )\n{   return sum_2(w,n) ;\n}\n"))
+  (define-values (h9 c9 done9) (merge-shape-copies h8 "" '(("sum" "sum_2") ("all" "all_2")) '("sum" "sum_2" "all" "all_2")))
+  (check-equal? done9 '("sum" "all"))
+  (check-true (regexp-match? #rx"return ::sum\\(w,n\\) ;" h9)))

@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=448 FAIL=0 (382 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=464 FAIL=0 (398 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -239,10 +239,10 @@ $ racket scm2cpp-file.scm -t scm2c.typ --llm-hints "ask-local -n 100" sample.scm
 ```
 
 When several statements of one sequence are box-sum nests over the same
-array and the analysis can show the span between them is write-free for
-that array -- no `set!`, no `vector-set!`, no call that reaches it through
-a parameter some function writes to -- one table is built at the first
-nest and shared by the rest. A write in between simply keeps the nests
+array and the analysis can show that nothing between them changes that
+array -- by its name or another one, as a row of an array or an entry of a
+table it was put into, in a function called, or by giving the name another
+array -- one table is built at the first nest and shared by the rest. A write in between simply keeps the nests
 separate, each with its own table. The same per-function write analysis
 also marks container parameters a function never writes as `const ... &`
 in the generated signature.
@@ -307,15 +307,22 @@ refused here, told that its cost still grows like the original's.
 ## Supported subset
 
 `define`, `lambda`, `let`, named `let`, `letrec`, `if`, `cond`, `when`,
-`unless`, `begin`, `do`, `set!`, `define-macro`, `define-syntax`,
+`unless`, `begin`, `do`, `set!`, macros (`define-macro`, `define-syntax`),
 `vector-ref`, `vector-set!`, `vector-length`, `make-vector`, `list`,
 `make-list`, `list-ref`, `car`, `cdr`, `cons`, `display`, `newline`,
 `string-append`, `not`, `zero?`, the numeric operators and comparisons, the
 usual transcendental functions, `delay`/`force` and delayed streams,
 `make-hash`, `hash-ref`, `hash-set!`, `hash-has-key?`, `hash-count`.
 
+A macro is defined at the top level, before or after its uses:
+`define-macro` in both its spellings, `defmacro`, `define-syntax` with
+`syntax-rules` or a procedure, `define-syntax-rule`.  Where a parameter, a
+local variable or an inner function has a macro's name, that name is not
+the macro; and a variable that the template of a `define-syntax` makes is
+not the one of its name in the use (`probe/patterns-macros.scm`).
+
 Also `case` and quasiquote (rewritten by the pre-pass into `cond` over
-the key bound once and into `list` / `append`), quoted symbols,
+the key bound once and into `list` / `append`), quoted symbols and lists,
 `symbol->string`, `string->symbol`, `error`, `dynamic-wind`,
 `vector-map`, `vector-for-each`, `vector-fill!`, and `map` /
 `for-each` over one list; and the characters and strings:
@@ -353,7 +360,36 @@ double, as what `/` makes of two integers is: `1/3` is written
 integer it holds, so `(quotient 7.0 2)` is 3; what they return is an
 integer.  A `(vector ..)` literal with one double in it holds doubles
 only, and so do all the rows of a literal matrix
-(`probe/patterns-expr-2.scm`).
+(`probe/patterns-expr-2.scm`).  A variable that starts as an integer and
+is given a real anywhere, in a later turn of its loop or by a function
+called, is a double from the start, and so is whatever is given its
+value; what an integer variable gives a real one stays an integer where
+it was, and can still be an index there
+(`probe/patterns-widen-2.scm`).
+
+A vector is a `std::array<double,3>` where its length is a constant, else a
+`std::vector<double>`.  A variable, a row, an entry of a table or the value
+of a function that is given vectors of several lengths holds a
+`std::vector`: a vector grows by `(set! v (push v x))`, and the rows of an
+array may have a length each.  A vector is one and the same wherever it is
+put, so its elements have one type in all those places: a vector of integers
+that stands beside one of reals anywhere holds doubles.  A vector and what is
+no vector, `#f` or 0, do not go into one place; an array that gets its rows
+later starts with the empty vector, `(vector)`, in them
+(`probe/patterns-lengths.scm`).
+
+A list that `map`, `for-each` or a loop goes through, that `cons` or
+`append` makes, or that stands where one of another length does, has one
+type of element, `std::list<T>`: doubles, as soon as one of the elements
+is a real.  A list that is only taken apart, by `car`, `cdr` or
+`(list-ref l 1)`, may hold a number, a string and a vector side by side
+(`boost::fusion::list`), and is a way to return several values.  `cons`
+onto a list of integers makes a new list, of doubles if need be, and the
+old one keeps its integers.  A list with a string and a number in it that
+is gone through all the same gets a warning, and C++ that does not
+compile.  The empty list has no type: `null?` asks for it, but as a value
+`'()` stops the translation; a list that grows starts with an element
+(`probe/patterns-lists.scm`).
 
 C++ runs `main`, and the statements of the top level run there.  A
 program may define `main` and leave it at that, or call `(main)` itself;
@@ -507,9 +543,10 @@ C entry under `-M`.
 
 ### The array and fold layer
 
-Every translation unit is seeded with a set of built-in `define-macro`
-forms -- `array-macros.scm` is the authoritative reference, and a file
-defining a macro of the same name shadows the built-in.  Storage stays
+Every program has a set of macros without defining them --
+`array-macros.scm` is the authoritative reference -- and a macro or a
+function that it does define under one of their names takes that one's
+place.  Storage stays
 one flat vector per array and every subscript one affine expression, so
 the generated C++ is the loop nest the flat kernels write by hand, and
 the updating forms expand to exactly the shapes the derivation
@@ -527,7 +564,7 @@ algebra from it.
 | `(array-inc! y e)`, `(array-dec! y e)` | elementwise `y += e` / `-= e` for a vector expression `e` |
 | `(array-mul! a i j e)`, `(array-div! a i j e)` | `a[i,j] *= e` / `/= e` |
 | `(array-mul! y e)`, `(array-div! y e)` | elementwise `y *= e` / `/= e` for a vector expression or a scalar `e` (a 2-D `y` with a matrix expression or a scalar likewise); with a `(matmul a b)` the product is formed in a temporary of `y`'s shape first, and `--blas` / `--cublas` lower that product as they lower `array-set!`'s |
-| `(array-sum e)` | sum of a vector expression |
+| `(array-sum e)` | sum of a vector expression, or of all the elements of a matrix expression |
 | `(array-reduce op id e)` | the same fold under `+` `*` `min` `max` with identity `id` |
 | `(array-set! s i j (array-sum (box v i j)))` | prefix box sum: `s[i,j]` gets the fold of `v` over `[0,i]x[0,j]` |
 | `(array-sum (sub a lo1 hi1 ...))` | sum over the hyperrectangle -- numpy's `a[lo1:hi1, ...].sum()` |
@@ -551,7 +588,19 @@ scalar multiple named as such.  A *matrix expression* is a declared
 2-D name or `(+ - *)` and `(scale c m)` over such.  The expression
 tree stays visible until expansion, so the derivation can act on the
 algebra: `y -= coef*u` is `(array-dec! y (scale coef u))`, not a fused
-primitive hiding its own structure.  The `matmul` forms are what the
+primitive hiding its own structure.
+
+A form is evaluated as numpy evaluates it: the right side is what it was
+before the array on the left is given anything.  `(array-div! u (vector-ref
+u 0))` divides all of `u` by one number, `(row-inc! g 1 (col g 0))` adds
+the column as it stood, `(array-set! g (matmul g g))` is the square of `g`.
+Where a loop would read elements that it has already written, the right side
+is made in an array of its own first; `(array-inc! u (scale c v))` needs
+none.  An index, or a number in an expression, is evaluated once, whatever it
+calls, and so are the bounds and the vector of a `for` clause.  Two names are
+taken for two arrays, as BLAS takes them.
+
+The `matmul` forms are what the
 derivation writes for the products it hoists, and what `--blas` /
 `--cublas` replace by one library call each (the loop nest is the
 meaning; the call is the same product from a library).
@@ -560,8 +609,10 @@ meaning; the call is the same product from a library).
 
 - No union types: "a vector or `#f`" does not translate.  Use a
   preallocated buffer plus a 0/1 flag.
-- No heterogeneous pair returns: `(cons vec num)` as a result does not
-  translate.  Use an out-parameter plus a scalar return.
+- Several values are returned as a list, `(list vec num)`, taken apart by
+  `car`, `cadr`, .. or `(list-ref l 1)`.  A pair whose second part is no
+  list, `(cons vec num)`, does not translate, nor does the empty list
+  `'()` as a value.
 - Loops are `do` or named `let`; a loop's non-recursive tail is `#f`
   by convention.
 - Plain arrays are flat with explicit index arithmetic
@@ -581,7 +632,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=448 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=464 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs
@@ -607,10 +658,11 @@ $ racket test-oracle.rkt run bench/sqrttest.scm        # what Racket prints
 $ racket test-oracle.rkt diff racket.out cpp.out       # compare two outputs
 ```
 
-It reads a program the way the translator's pre-pass does rather than the way
-`#lang racket/base` would: `define-macro` is expanded, a one-armed `(if c t)`
-is legal, `force` accepts a bare thunk, and `make-promise` takes a thunk and
-memoises it as `scm2cpp.hpp` does. Numbers are compared to a relative
+It evaluates the program in `racket/base`, with what the subset has beside
+that: `define-macro`, the array and fold layer (`for/sum` and the like are
+Racket's own there), a one-armed `(if c t)`, a `force` that accepts a bare
+thunk, and a `make-promise` that takes a thunk and memoises it as
+`scm2cpp.hpp` does. Racket expands the macros. Numbers are compared to a relative
 tolerance (`SCM2CPP_TOL`, default `1e-5`) because C++ prints six significant
 digits where Racket prints all of them -- `2.0` and `2`, or
 `3.00009155413138` and `3.00009`, agree; everything else must match exactly.

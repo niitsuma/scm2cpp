@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=448 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 382)
+$ ./run-tests.sh                         # PASS=464 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 398)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -217,10 +217,10 @@ $ racket scm2cpp-file.scm -t scm2c.typ --llm-hints ./llm-hint-cmd sample.scm
 $ racket scm2cpp-file.scm -t scm2c.typ --llm-hints "ask-local -n 100" sample.scm
 ```
 
-1 つの列の複数の文が同じ配列に対する箱和の入れ子であり、その間の区間が
-その配列について書き込み無しだと解析が示せるとき (`set!` なし、
-`vector-set!` なし、ある関数が書き込む引数を通じてそこに届く呼び出しもなし)、
-最初の入れ子で 1 つのテーブルを作り、残りが共有します。間に書き込みがあれば
+1 つの列の複数の文が同じ配列に対する箱和の入れ子であり、その間に
+その配列が変わらないと解析が示せるとき (その名前でも別の名前でも、入れた先の
+配列の行や表の値としても、呼び出した関数の中でも書かれず、名前に別の配列も
+入らない)、最初の入れ子で 1 つのテーブルを作り、残りが共有します。間に書き込みがあれば
 入れ子は単に分かれ、それぞれが自分のテーブルを持ちます。同じ関数単位の書き込み
 解析は、関数が決して書かないコンテナ引数を、生成される署名で `const ... &` と
 印づけるのにも使われます。
@@ -281,15 +281,21 @@ memo-propose: accepted -> faster.scm
 ## 対応している部分集合
 
 `define`、`lambda`、`let`、名前付き `let`、`letrec`、`if`、`cond`、`when`、
-`unless`、`begin`、`do`、`set!`、`define-macro`、`define-syntax`、
+`unless`、`begin`、`do`、`set!`、マクロ(`define-macro`、`define-syntax`)、
 `vector-ref`、`vector-set!`、`vector-length`、`make-vector`、`list`、
 `make-list`、`list-ref`、`car`、`cdr`、`cons`、`display`、`newline`、
 `string-append`、`not`、`zero?`、数値演算子と比較、通常の初等超越関数、
 `delay`/`force` と遅延ストリーム、`make-hash`、`hash-ref`、`hash-set!`、
 `hash-has-key?`、`hash-count`。
 
+マクロはトップレベルで定義します。使う所の前でも後でもかまいません。`define-macro`
+(2 通りの書き方)、`defmacro`、`syntax-rules` か手続きによる `define-syntax`、
+`define-syntax-rule` が使えます。仮引数、局所変数、内側の関数がマクロと同じ名前なら、
+その範囲ではマクロではありません。`define-syntax` の雛形が作る変数は、使う側に同じ名前の
+変数があっても別の変数です(`probe/patterns-macros.scm`)。
+
 ほかに `case` と準クォート(前処理で、キーを 1 度だけ束縛した `cond` と、
-`list` / `append` に書き換えます)、クォートしたシンボル、`symbol->string`、
+`list` / `append` に書き換えます)、クォートしたシンボルとリスト、`symbol->string`、
 `string->symbol`、`error`、`dynamic-wind`、`vector-map`、`vector-for-each`、
 `vector-fill!`、1 本のリストに対する `map` / `for-each`、そして文字と文字列:
 `string-length`、`string-ref`、`substring`、`string-copy`、`make-string`、
@@ -323,7 +329,29 @@ return でも例外でも実行されます。
 それが表す整数として受け取ります。`(quotient 7.0 2)` は 3 で、返す値は整数
 です。`(vector ..)` リテラルに double が 1 つでもあれば要素はすべて double
 になり、リテラルで書いた行列ではどの行もそうなります
-(`probe/patterns-expr-2.scm`)。
+(`probe/patterns-expr-2.scm`)。整数で始まる変数も、どこかで実数を受け取るなら
+(ループの次の回でも、呼んだ関数の中でも)最初から double で、その値を受け取る
+ものも double になります。整数の変数の値を実数の変数に入れても、もとの変数は
+整数のままで、添字に使えます(`probe/patterns-widen-2.scm`)。
+
+ベクタは、長さが定数なら `std::array<double,3>`、そうでなければ
+`std::vector<double>` です。変数、配列の行、表の値、関数の値に長さの違うベクタが
+入るなら、そこは `std::vector` になります。`(set! v (push v x))` でベクタを伸ばす
+ことも、行ごとに長さの違う配列も書けます。ベクタは、どこに入れても同じ 1 つの
+ベクタなので、要素の型はそれが入る場所すべてで共通です。どこかで実数のベクタと
+並ぶなら、整数で作ったベクタも要素は double になります。ベクタと、ベクタでないもの
+(`#f` や 0)は同じ場所に入りません。行をあとから入れる配列は、空のベクタ `(vector)`
+を入れて始めてください(`probe/patterns-lengths.scm`)。
+
+`map`、`for-each`、ループでたどるリスト、`cons` や `append` で作るリスト、長さの
+違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`std::list<T>`)で、
+要素に実数が 1 つでもあれば double です。`car`、`cdr`、`(list-ref l 1)` で取り出す
+だけのリストには、数と文字列とベクタを並べて入れられます(`boost::fusion::list`)。
+複数の値を返すのにも使えます。整数のリストへの `cons` は新しいリストを作り(必要なら
+double の)、もとのリストは整数のままです。文字列と数の混じったリストをたどると、
+警告が出て、C++ はコンパイルできません。空のリストには型がありません。`null?` で
+調べることはできますが、値としての `'()` では翻訳が止まります。伸びていくリストは
+要素を 1 つ入れて始めてください(`probe/patterns-lists.scm`)。
 
 C++ は `main` を実行し、トップレベルの文もそこで動きます。プログラムは
 `main` を定義するだけでも、自分から `(main)` と呼んでも構いません。呼んだ
@@ -462,9 +490,9 @@ void count( const std::unordered_map< std::int64_t,scm2cpp::box< std::vector<dou
 
 ### 配列と fold の層
 
-すべての翻訳単位には組み込みの `define-macro` 群が種として与えられます
-— 正典は `array-macros.scm` で、同名マクロを定義するファイルは組み込みを
-上書きできます。格納は配列 1 つにつきフラットなベクタ 1 本、添字は常に
+どのプログラムでも、定義しなくても使えるマクロがあります — 正典は
+`array-macros.scm` で、プログラムが同じ名前でマクロか関数を定義すれば、
+そちらが使われます。格納は配列 1 つにつきフラットなベクタ 1 本、添字は常に
 1 つのアフィン式なので、生成される C++ は手書きのフラットカーネルと同じ
 ループネストになり、更新形式は導出(`--derive`)が持ち上げるちょうどの形に
 展開されます — この層で書いた掃引が導出から代数を隠すことはありません。
@@ -480,7 +508,7 @@ void count( const std::unordered_map< std::int64_t,scm2cpp::box< std::vector<dou
 | `(array-inc! y e)` / `(array-dec! y e)` | ベクタ式 `e` の要素ごと `y += e` / `-= e` |
 | `(array-mul! a i j e)` / `(array-div! a i j e)` | `a[i,j] *= e` / `/= e` |
 | `(array-mul! y e)` / `(array-div! y e)` | ベクタ式またはスカラ `e` の要素ごと `y *= e` / `/= e`(2 次元 `y` と行列式またはスカラも同様)。`(matmul a b)` なら積を `y` と同形の一時配列に作ってから掛け、`--blas` / `--cublas` はその積を `array-set!` のものと同じく下ろす |
-| `(array-sum e)` | ベクタ式の総和 |
+| `(array-sum e)` | ベクタ式の総和。行列式なら全要素の総和 |
 | `(array-reduce op id e)` | `+` `*` `min` `max` と単位元 `id` による同じ fold |
 | `(array-set! s i j (array-sum (box v i j)))` | 前置 box 和: `s[i,j]` に `[0,i]×[0,j]` 上の fold |
 | `(array-sum (sub a lo1 hi1 ...))` | 超矩形上の和 — numpy の `a[lo1:hi1, ...].sum()` |
@@ -503,7 +531,16 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 宣言済みの 2 次元名と、その上の `(+ - *)` / `(scale c m)`。式の木は展開まで
 見えたままなので、導出は代数に対して働けます: `y -= coef*u` は
 `(array-dec! y (scale coef u))` であり、構造を隠す融合プリミティブでは
-ありません。`matmul` の各形は導出が外へ出す積をそのまま書いたもので、
+ありません。
+
+形式の評価は numpy と同じです。右辺は、左辺の配列に何かを入れる前の値で決まります。
+`(array-div! u (vector-ref u 0))` は `u` の全要素を 1 つの数で割り、`(row-inc! g 1 (col g 0))` は
+元の列を足し、`(array-set! g (matmul g g))` は `g` の 2 乗です。ループが、自分の書いた要素を
+後で読むことになる形では、右辺を先に別の配列へ作ります(`(array-inc! u (scale c v))` では要りません)。
+添字や式の中の数は、関数を呼ぶものでも一度だけ評価します。`for` の節の境界とベクタも同じです。
+名前が 2 つあれば配列も 2 つとみなします(BLAS と同じ)。
+
+`matmul` の各形は導出が外へ出す積をそのまま書いたもので、
 `--blas` / `--cublas` はそれぞれをライブラリ呼び出し一回に置き換えます
 (意味はループ入れ子、呼び出しは同じ積をライブラリから)。
 
@@ -511,8 +548,9 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 - union 型なし: 「ベクタまたは `#f`」は翻訳できない。事前確保バッファ +
   0/1 フラグを使う。
-- 異種 pair の返却なし: 結果としての `(cons vec num)` は翻訳できない。
-  出力引数 + スカラ返却を使う。
+- 複数の値はリスト `(list vec num)` で返し、`car`、`cadr`、`(list-ref l 1)` などで
+  取り出す。2 番目がリストでない組 `(cons vec num)` と、値としての空リスト `'()` は
+  翻訳できない。
 - ループは `do` か名前付き `let`。ループの非再帰末尾は慣例として `#f`。
 - 素の配列はフラット + 明示的な添字算術(`(+ (* i n) j)`)— または上の
   配列層(同じものに展開される)。
@@ -528,7 +566,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=448 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=464 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
@@ -552,10 +590,11 @@ $ racket test-oracle.rkt run bench/sqrttest.scm        # Racket が印字する�
 $ racket test-oracle.rkt diff racket.out cpp.out       # 2 つの出力を比較
 ```
 
-このオラクルはプログラムを `#lang racket/base` としてではなく、翻訳器の
-前処理と同じように読みます。`define-macro` は展開され、片腕の `(if c t)` は
-合法で、`force` は裸のサンクを受け取り、`make-promise` はサンクを取って
-`scm2cpp.hpp` と同じように記憶化します。数値は相対許容誤差
+このオラクルはプログラムを `racket/base` で評価します。部分集合がそのほかに
+持つもの、つまり `define-macro`、配列と fold の層(`for/sum` などは Racket 自身の
+もの)、片腕の `(if c t)`、裸のサンクを受け取る `force`、サンクを取って
+`scm2cpp.hpp` と同じように記憶化する `make-promise` を加えてあります。マクロは
+Racket が展開します。数値は相対許容誤差
 (`SCM2CPP_TOL`、既定 `1e-5`) で比較されます。C++ は有効数字 6 桁で印字し、
 Racket はすべて印字するからです — `2.0` と `2`、`3.00009155413138` と
 `3.00009` は一致とみなし、それ以外は厳密に一致しなければなりません。

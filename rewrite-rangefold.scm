@@ -48,13 +48,11 @@
 ;;;; arguments bound once.
 ;;;;
 ;;;; Where the table goes: before the outermost loop around the fold
-;;;; that neither binds the array's name nor writes it -- set!s it,
-;;;; vector-set!s it or a row of it read in that loop, or passes it to a
-;;;; function of the program that writes its arguments.  A fold in no such
-;;;; loop is left alone: one fold costs what forming the table costs.  The
-;;;; folds of one array under one add before one loop share a table.  A
-;;;; write through an alias the check cannot see is what rewriting by
-;;;; default (or naming the array in -I) asserts there is not.
+;;;; that neither binds the array's name nor changes the array, by whatever
+;;;; name and in whatever function it calls (may-change?, vector-flow.scm).  A
+;;;; fold in no such loop is left alone: one fold costs what forming the
+;;;; table costs.  The folds of one array under one add before one loop share
+;;;; a table.
 ;;;;
 ;;;; How often: by default a fold is rewritten only when every loop from
 ;;;; it out to the table's counts -- a do over K from LO by 1 until K + D
@@ -76,7 +74,9 @@
 ;;;; of the additions: exact for integers, rounding-level for doubles.
 
 (require racket/match
-         (only-in (file "sexp-walk.scm") plus minus unit-offset))
+         (only-in (file "sexp-walk.scm") plus minus unit-offset)
+         (only-in (file "write-analysis.scm") compute-param-liveness!)
+         (only-in (file "vector-flow.scm") follow-vectors! may-change?))
 
 (provide lower-range-folds)
 
@@ -403,48 +403,6 @@
                `((<= 0 ,(list-ref ls d)) (<= ,(list-ref ls d) ,(list-ref hs d))
                  (<= ,(list-ref hs d) ,ext)))))))
 
-;; ---- writes ----
-
-;; Does E write V: set! it, vector-set! it or a row of it, or pass it to
-;; a function of the program that writes its arguments (WRITERS)?
-(define (writes? e v writers)
-  (define rows (list v))                ; names bound to rows of v in e
-  (let walk ([e e])
-    (match e
-      [`(quote ,_) #f]
-      [`(set! ,x ,val) (or (memq x rows) (walk val))]
-      [`(,(or 'vector-set! 'vector-fill!) ,t ,args ...)
-       (or (let root ([t t]) (match t
-                               [(? symbol?) (memq t rows)]
-                               [`(vector-ref ,u ,_) (root u)]
-                               [_ #t]))
-           (ormap walk args))]
-      [`(,(or 'let 'let*) ,(? list? bs) ,body ...)
-       (for ([b bs])
-         (when (and (pair? b) (pair? (cdr b)) (mentions? (cadr b) rows))
-           (set! rows (cons (car b) rows))))
-       (or (ormap (lambda (b) (and (pair? b) (pair? (cdr b)) (walk (cadr b)))) bs)
-           (ormap walk body))]
-      [`(,f ,args ...)
-       #:when (and (symbol? f) (memq f writers))
-       (or (ormap (lambda (a) (mentions? a rows)) args) (ormap walk args))]
-      [(? pair?) (ormap walk e)]
-      [_ #f])))
-
-;; functions of the program that may write an argument: any that
-;; vector-set!s or set!s anything but their own fresh locals is counted
-(define (program-writers defs)
-  (for/list ([(f d) defs]
-             #:when (let scan ([e d])
-                      (match e
-                        [`(quote ,_) #f]
-                        [`(,(or 'vector-set! 'vector-fill!) ,(? symbol? t) ,_ ...)
-                         (match d [`(define (,_ ,ps ...) ,_ ...) (and (memq t ps) #t)] [_ #t])]
-                        [`(,(or 'vector-set! 'vector-fill!) ,_ ...) #t]
-                        [(? pair?) (ormap scan e)]
-                        [_ #f])))
-    f))
-
 ;; ---- how often ----
 
 ;; E as a linear form: hash term -> coefficient, the constant under 1.
@@ -522,7 +480,9 @@
   (define defs
     (for/hasheq ([f forms] #:when (match f [`(define (,(? symbol?) ,_ ...) ,_ ...) #t] [_ #f]))
       (values (caadr f) f)))
-  (define writers (program-writers defs))
+  (when (mentions? forms '(%range-fold))
+    (compute-param-liveness! prog)
+    (follow-vectors! prog))
   ;; kernels: name -> (params vparam-index axes add z)
   (define kernels
     (for*/hasheq ([(f d) defs]
@@ -547,7 +507,7 @@
     (string->symbol (format "~a~a" base counter)))
   (define rewritten '())
   (define tables '())
-  (define current-fn #f)
+  (define current-fn 'main)
 
   ;; A site: the array V, axes, add, zero, and the expression to fall
   ;; back on; returns the guarded read or #f.  PATH: frames from the
@@ -563,7 +523,7 @@
                [(cons `(bind ,names) rest)
                 (if (memq v names) best (scan rest best))]
                [(cons `(loop ,form ,box) rest)
-                (if (writes? form v writers) best (scan rest (car path)))]))))
+                (if (may-change? (strip-range-folds form) v current-fn) best (scan rest (car path)))]))))
     ;; the names bound inside the target's loop, and its loops' counts
     (define-values (inside counts)
       (if target

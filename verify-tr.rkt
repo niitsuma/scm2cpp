@@ -29,8 +29,8 @@
 
 (require racket/list
          "type-infer-match.scm"
-         (only-in "scheme-macro-parser.rkt" scheme-code-string-macro-expand)
-         (only-in "scm-include.rkt" read-source-string))
+         (only-in "macro-expand.scm" expand-macros)
+         (only-in "scm-include.rkt" read-source-string read-source-forms))
 
 ;;;; ---- command line ----------------------------------------------------
 
@@ -48,12 +48,7 @@
 
 ;;;; ---- run the front end ------------------------------------------------
 
-(define expanded
-  (call-with-input-string
-   (string-append "(begin "
-                  (scheme-code-string-macro-expand (read-source-string source-file))
-                  ")")
-   read))
+(define expanded (cons 'begin (expand-macros (read-source-forms source-file))))
 
 (define-values (env ret unknowns expr-alpha alpha-inv free-inv)
   (infer-type-from-org-expr expanded))

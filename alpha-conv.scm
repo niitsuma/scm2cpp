@@ -57,9 +57,9 @@
 ;
 
 (define op-float->float '(sin cos tan exp log acos asin atan sqrt))
-(define op-num-num->num  '(+ - * / remainder quotient max min abs power))
+(define op-num-num->num  '(+ - * / remainder quotient max min abs))
 (define op-num-num-num op-num-num->num)
-(define op-num->bool '(zero? positive? negative? exact? inexact?  even? odd?))
+(define op-num->bool '(zero? positive? negative? even? odd?))
 (define op-num-num->bool (append op-num->bool '( =  >  <  <= >= )))
 (define op-num-num-bool op-num-num->bool)
 (define op-any-any->bool '(eq? equal? eqv?))
