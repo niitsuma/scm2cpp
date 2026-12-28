@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=451 FAIL=0 (385 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=454 FAIL=0 (388 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -360,7 +360,12 @@ double, as what `/` makes of two integers is: `1/3` is written
 integer it holds, so `(quotient 7.0 2)` is 3; what they return is an
 integer.  A `(vector ..)` literal with one double in it holds doubles
 only, and so do all the rows of a literal matrix
-(`probe/patterns-expr-2.scm`).
+(`probe/patterns-expr-2.scm`).  A variable that starts as an integer and
+is given a real anywhere, in a later turn of its loop or by a function
+called, is a double from the start, and so is whatever is given its
+value; what an integer variable gives a real one stays an integer where
+it was, and can still be an index there
+(`probe/patterns-widen-2.scm`).
 
 C++ runs `main`, and the statements of the top level run there.  A
 program may define `main` and leave it at that, or call `(main)` itself;
@@ -601,7 +606,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=451 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=454 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

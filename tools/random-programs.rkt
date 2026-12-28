@@ -889,13 +889,24 @@
           (cond [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
                 [else (hash-ref renamed e e)])))))
 
+;; The program with some of its whole reals written as integers, 0 for 0.0, as
+;; one does by hand: variables and vectors that start as integers and come to
+;; hold reals.
+;;[ja] 整数値の実数のいくつかを、手で書くときのように整数で書いたプログラム(0.0 を 0 と書く)。
+;;[ja] 整数で始まり、後から実数が入る変数やベクタができる。
+(define (with-whole-numbers p)
+  (cond [(pair? p) (cons (with-whole-numbers (car p)) (with-whole-numbers (cdr p)))]
+        [(and (flonum? p) (= p (floor p)) (chance 0.5)) (inexact->exact p)]
+        [else p]))
+
 ;;;; ---- one program from the kind and the seed ----
 
 (define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed))
 (define (program kind seed count depth)
   (start-with! seed)
-  (define p ((hash-ref kinds kind) count depth))
-  (if (chance 0.5) (with-few-names p) p))
+  (let* ([p ((hash-ref kinds kind) count depth)]
+         [p (if (chance 0.5) (with-few-names p) p)])
+    (if (chance 0.5) (with-whole-numbers p) p)))
 (define (write-program p) (for ([f p]) (pretty-write f)))
 
 ;;;; ---- translated, run, compared ----

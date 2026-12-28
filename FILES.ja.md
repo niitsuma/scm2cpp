@@ -69,7 +69,7 @@ scm2cpp-file.scm                          コマンドライン
 | ファイル | 役割 | requires |
 |---|---|---|
 | `type-infer-match.scm` | 前段: α 変換、次に HM か relational 橋。結果を出力器が読む環境に変換(`var-env->type`, `type->ctype`)。 | `rel-util`, `type-infer-rel-bridge`, `alist-util`, `cl-util`, `list-util`, `onlisp`, `alpha-conv`, `type-symbols`, `type-infer-util`, `type-infer-hm`, `type-rel-util` |
-| `type-infer-hm.scm` | Hindley-Milner(アルゴリズム W)、`derive-type-hm`: relational の `derive-type` と同じ契約、`--inference hm` 以降の既定。 | `type-symbols`, `custom-binding` |
+| `type-infer-hm.scm` | Hindley-Milner(アルゴリズム W)、`derive-type-hm`: relational の `derive-type` と同じ契約、`--inference hm` 以降の既定。数の型は下限で、あとで実数だと分かれば、その値を受け取るものすべてに伝わる(`flow!`、`above`)。 | `type-symbols`, `custom-binding` |
 | `type-infer-rel-bridge.scm` | `SCM2CPP_RELATIONAL=1`: 読んだままのプログラム(自身のマクロだけ展開し、層のマクロは残す)に `type-infer-rel.scm` を走らせ(ソースファイルを読み直す、だから `SCM2CPP_SOURCE_FILE`)、答えを出力器の語彙に変換。 | `type-infer-rel`, `type-symbols`, `scm-include.rkt`, `macro-expand` |
 | `type-infer-rel.scm` | relational 型推論器: rkanren 上の `conde` 節の山、前向き(項から型)にも後ろ向き(型から項)にも走る。数値塔は 1 つの `number` 型(先頭コメント参照)。 | rkanren (vendor) |
 | `type-infer-util.scm` | 両推論器が共有する環境機構: 未知型変数、環境更新、単一化の補助。 | `alist-util`, `list-util`, `alpha-conv`, `type-symbols`, `schlep-name`, `rel-util`, `onlisp`, `cl-util` |
@@ -135,8 +135,8 @@ scm2cpp-file.scm                          コマンドライン
 
 ## 3. テスト
 
-`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=451 FAIL=0`;
-CUDA デバイスも `cblas.h` も numpy もない CI では 385。`--part 1` と `--part 2` はその半分ずつ、
+`run-tests.sh` が suite(`./run-tests.sh`、期待は `PASS=454 FAIL=0`;
+CUDA デバイスも `cblas.h` も numpy もない CI では 388。`--part 1` と `--part 2` はその半分ずつ、
 `--only REGEX` は名前が合う検査だけ)。検査 1 つが `job` 1 つで、作業ディレクトリに自分の
 ファイルだけを書き、`-j N` 件ずつ並んで走る。他の検査の出力を読む `late` は最後に走る。
 スクリプトに並ぶ順に:
@@ -197,7 +197,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 385。`--part 1` �
 | `test-rel-infer.rkt` | relational 推論器の前向きと後ろ向き。 | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | 各 binding-test プログラムを、Scheme モデルの下と実ヘッダに対し翻訳して、2 回走らせ比較。 | `custom-binding.scm` |
 | `verify-tr.rkt` | 推論した型を Typed Racket の注釈に変えてそこで型検査: HM pass の独立な証人。 | `type-infer-match`, `macro-expand`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=385)。 | |
+| `.github/workflows/tests.yml` | CI: Racket、Boost ヘッダ、astyle、g++; 同梱 rkanren を link; `./run-tests.sh --part 1` と `--part 2` を 2 つのジョブで並べて走らせる(CUDA も cblas も numpy もないので合わせて PASS=388)。 | |
 | `notebooks/compare-sklearn.ipynb` | README の「Open in Colab」バッジの先の Colab ノートブック。パッケージを入れ(CPU ランタイムなら wheel、GPU ランタイムなら CUDA 版つきの sdist)、scikit-learn と時間を比べる: ゼロから解く lasso の格子、LassoCV、L-BFGS ロジスティック回帰、RFE(Ridge)、LassoLarsIC、GridSearchCV と Pipeline の中に置いた推定器、デバイスがあれば DerivedLasso。どれも答えの一致も確かめる。 | |
 | `.github/workflows/wheels.yml` | wheel を手動で作る(`gh workflow run wheels.yml`): cibuildwheel で manylinux x86_64、macOS arm64、Windows AMD64 の `py3-none` wheel を 1 つずつ、OpenBLAS 同梱、CUDA なし。検査は `check-wheel.py`。wheel は実行の成果物として残る。 | |
 | `makefile` | 第 2 節の手書き C++ 例をビルド。 | |

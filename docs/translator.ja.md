@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=451 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 385)
+$ ./run-tests.sh                         # PASS=454 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 388)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -329,7 +329,10 @@ return でも例外でも実行されます。
 それが表す整数として受け取ります。`(quotient 7.0 2)` は 3 で、返す値は整数
 です。`(vector ..)` リテラルに double が 1 つでもあれば要素はすべて double
 になり、リテラルで書いた行列ではどの行もそうなります
-(`probe/patterns-expr-2.scm`)。
+(`probe/patterns-expr-2.scm`)。整数で始まる変数も、どこかで実数を受け取るなら
+(ループの次の回でも、呼んだ関数の中でも)最初から double で、その値を受け取る
+ものも double になります。整数の変数の値を実数の変数に入れても、もとの変数は
+整数のままで、添字に使えます(`probe/patterns-widen-2.scm`)。
 
 C++ は `main` を実行し、トップレベルの文もそこで動きます。プログラムは
 `main` を定義するだけでも、自分から `(main)` と呼んでも構いません。呼んだ
@@ -543,7 +546,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=451 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=454 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ

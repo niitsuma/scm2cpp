@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=451 FAIL=0 (385 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=454 FAIL=0 (388 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=451 FAIL=0 (385 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=454 FAIL=0 (388 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -578,8 +578,14 @@ call (`gram-ridge-solve`); the
    `type-infer-match.scm`) -- alpha-converts (`alpha-conv.scm`), then
    Hindley-Milner (`type-infer-hm.scm`) by default, or the original
    relational inference (rkanren) with `SCM2CPP_RELATIONAL=1`. HM quirks
-   that matter: a comparison by `eq?`, `eqv?` or `equal?` does not make an
-   integer a real (`compared!`); a statement-position `if` does not unify its branches,
+   that matter: a number's type is a lower bound -- a type variable that
+   holds an integer knows the ones that must be as wide (`above`), so a real
+   found later reaches all that takes its value -- and each place (a
+   variable, a parameter, the elements of a vector) has a type variable of
+   its own (`own`): values flow into it (`flow!`), and what they came from
+   stays as narrow as it was; the emitter writes what is put in a place at
+   the type of the place (`cresult`, `cexp-typed`); a comparison does not
+   make an integer a real (`compared!`); a statement-position `if` does not unify its branches,
    so the return type of a loop whose value is unused stays open (the
    emitter closes those to `void`); element types still open after
    inference default to `double`; an index (of `vector-ref`,
