@@ -132,6 +132,7 @@
      [(? string?) String]
      [(? char? e) Char ]
      [(quote (? symbol? )) Symbol]
+     ['(vector) `(make-vector 0 ,Double)]
      [ (list (? op-float->float? ) X) Double]
      [ (list (? op-float->float? ) E ... ) Double]
      [`( ,(? op-num-num-bool? o ) ,E ...) Bool]

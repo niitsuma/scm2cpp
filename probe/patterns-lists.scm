@@ -743,3 +743,19 @@
   (newline)
   0)
 (qo-vector-that-a-closure-replaces-show)
+
+;; qo-cons-onto-a-parameter
+(display "qo-cons-onto-a-parameter") (newline)
+(define (qo-cons-onto-a-parameter-show l) (let ((s 0.0)) (for-each (lambda (e) (set! s (+ (* 10.0 s) e))) l) s))
+(define (qo-cons-onto-a-parameter-longer l n) (cons n l))
+(define (qo-cons-onto-a-parameter-f l n) (let ((k (cons n l)) (m (vector (cons 1 l) (cons 2 l))) (h (make-hash))) (hash-set! h 1 (cons 3 l)) (+ (qo-cons-onto-a-parameter-show (cons n l)) (qo-cons-onto-a-parameter-show k) (qo-cons-onto-a-parameter-show (qo-cons-onto-a-parameter-longer l n)) (qo-cons-onto-a-parameter-show (vector-ref m 1)) (qo-cons-onto-a-parameter-show (hash-ref h 1)))))
+(define (qo-cons-onto-a-parameter-run) (display (qo-cons-onto-a-parameter-f (list 4 5 6) 3)) (display " ") (display (qo-cons-onto-a-parameter-f (list 1 2) 9)) (newline) 0)
+(qo-cons-onto-a-parameter-run)
+
+;; qo-functions-by-name
+(display "qo-functions-by-name") (newline)
+(define (qo-functions-by-name-half x) (* 0.5 x))
+(define (qo-functions-by-name-neg x) (- 0.0 x))
+(define (qo-functions-by-name-f n x) (let ((v (vector qo-functions-by-name-half qo-functions-by-name-neg)) (w (vector (if (> n 2) qo-functions-by-name-neg qo-functions-by-name-half) qo-functions-by-name-half)) (t (list qo-functions-by-name-half n)) (l (list qo-functions-by-name-neg qo-functions-by-name-neg))) (set! l (cons qo-functions-by-name-half l)) (+ ((vector-ref v 0) x) (* 10.0 ((vector-ref w 0) x)) ((car t) (cadr t)) (* 100.0 ((car l) x)) ((cadr l) x))))
+(define (qo-functions-by-name-run) (display (qo-functions-by-name-f 3 2.5)) (display " ") (display (qo-functions-by-name-f 1 7.0)) (newline) 0)
+(qo-functions-by-name-run)

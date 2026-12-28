@@ -134,9 +134,13 @@ using wider_t = typename std::common_type<A, B>::type;
 // (int in an array) is held as a std::int64_t, anything else as it is
 template <class E>
 using held_t = typename std::conditional<std::is_same<E, int>::value, std::int64_t, E>::type;
-// the length of a fixed-size vector type, as the int a length is written as
+// the length of a fixed-size vector type, or of a loop's variable that
+// stands for one (ref, below), as the int a length is written as
+template <class C> struct ref;
+template <class V> struct fixed_length : std::tuple_size<V> {};
+template <class C> struct fixed_length<ref<C>> : std::tuple_size<C> {};
 template <class V>
-constexpr int len_of() { return int(std::tuple_size<V>::value); }
+constexpr int len_of() { return int(fixed_length<V>::value); }
 // A box: one heap cell that every copy of the handle shares.  A variable
 // that a closure captures and set! changes lives in one, so the closure
 // struct, its std::function copies and the defining scope all see the same
@@ -274,25 +278,29 @@ template <class... R> [[noreturn]] inline bottom error(const std::string& msg, c
 // (vector-map f v) and (vector-for-each f v) over one vector.  The
 // result of vector-map converts to whatever container the variable it
 // is bound to was given -- a std::array of the same extent or a
-// std::vector, an integer array of int though f returns std::int64_t
-// -- and can be indexed directly.
+// std::vector, an integer array of int though f returns std::int64_t,
+// one with rows of any length though f's have a constant one -- and can
+// be indexed directly.  These two and nothing else: v = vector_map (f, v)
+// would be ambiguous if it converted to an initializer_list as well.
 // V is a const reference for an lvalue argument and a value for a
 // temporary, so the result never refers to a vector that has gone.
 // F's type says that it may write the row it gets, for a function that
 // is a value has one type wherever it is called; the vector is const
 // where the translator has seen that no row is written.
 template <class T> inline T& writable(const T& x) { return const_cast<T&>(x); }
+template <class T, std::size_t N> inline void resize_to(std::array<T, N>&, std::size_t) {}
+template <class T> inline void resize_to(std::vector<T>& r, std::size_t n) { r.resize(n); }
 template <class F, class V> struct mapped {
   mutable F f; V v;
-  template <class C> operator C() const {
+  template <class C, class = decltype(resize_to(std::declval<C&>(), 0))> operator C() const {
     C r; resize_to(r, v.size());
-    for (std::size_t i = 0; i < v.size(); i++) r[i] = f(writable(v[i]));
+    for (std::size_t i = 0; i < v.size(); i++)
+      if constexpr (std::is_assignable<decltype(r[i]), decltype(f(writable(v[i])))>::value) r[i] = f(writable(v[i]));
+      else r[i] = held_as<typename C::value_type>(f(writable(v[i])));
     return r;
   }
   auto operator[](std::size_t i) const -> decltype(f(writable(v[i]))) { return f(writable(v[i])); }
   std::size_t size() const { return v.size(); }
-  template <class T, std::size_t N> static void resize_to(std::array<T, N>&, std::size_t) {}
-  template <class T> static void resize_to(std::vector<T>& r, std::size_t n) { r.resize(n); }
 };
 template <class F, class V>
 inline mapped<F, V> vector_map(F f, V&& v) { return mapped<F, V>{f, std::forward<V>(v)}; }
@@ -397,11 +405,6 @@ template <> struct std::hash<scm2cpp::symbol>
 #include <boost/fusion/include/push_back.hpp>
 
 #include <boost/variant.hpp>
-
-#define null_P scm2cpp::is_null
-#define eq_P scm2cpp::is_eq
-#define eqv_P scm2cpp::is_eqv
-#define equal_P scm2cpp::is_equal
 
 namespace scm2cpp
 {

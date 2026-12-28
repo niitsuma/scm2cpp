@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=457 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 391)
+$ ./run-tests.sh                         # PASS=460 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 394)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -334,6 +334,15 @@ return でも例外でも実行されます。
 ものも double になります。整数の変数の値を実数の変数に入れても、もとの変数は
 整数のままで、添字に使えます(`probe/patterns-widen-2.scm`)。
 
+ベクタは、長さが定数なら `std::array<double,3>`、そうでなければ
+`std::vector<double>` です。変数、配列の行、表の値、関数の値に長さの違うベクタが
+入るなら、そこは `std::vector` になります。`(set! v (push v x))` でベクタを伸ばす
+ことも、行ごとに長さの違う配列も書けます。ベクタは、どこに入れても同じ 1 つの
+ベクタなので、要素の型はそれが入る場所すべてで共通です。どこかで実数のベクタと
+並ぶなら、整数で作ったベクタも要素は double になります。ベクタと、ベクタでないもの
+(`#f` や 0)は同じ場所に入りません。行をあとから入れる配列は、空のベクタ `(vector)`
+を入れて始めてください(`probe/patterns-lengths.scm`)。
+
 `map`、`for-each`、ループでたどるリスト、`cons` や `append` で作るリスト、長さの
 違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`std::list<T>`)で、
 要素に実数が 1 つでもあれば double です。`car`、`cdr`、`(list-ref l 1)` で取り出す
@@ -557,7 +566,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=457 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=460 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ

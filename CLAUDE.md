@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Scm2Cpp translates a subset of Scheme into human-readable C++. Scheme
 values get no runtime representation: an integer becomes `std::int64_t` (an element of an integer array stays `int`), a vector
-becomes `boost::array<double,N>` or `std::vector<double>`, a promise
+becomes `std::array<double,N>` or `std::vector<double>`, a promise
 becomes a memoising callable. Types come from whole-program inference;
 what inference cannot pin down becomes a C++ template parameter.
 
@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=457 FAIL=0 (391 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=460 FAIL=0 (394 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=457 FAIL=0 (391 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=460 FAIL=0 (394 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -438,7 +438,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    middle of an expression (`tables-by-name`), a function that hands back
    its own argument or a top-level vector (a copy in C++: the call is
    rewritten to name the vector; a function that gives one of several is
-   left to `held-vectors.scm`, below), a second name for a vector given by
+   left to `held-vectors.scm`, below), a copy of a vector made for it, or of
+   a choice (`copies-where-made`: that vector, or a choice between copies), a
+   second name for a vector given by
    a `define` or
    in the middle of an expression (`names-by-let`: a `let` around what
    uses it, the statements of its value before that), a vector, row or
@@ -588,6 +590,13 @@ call (`gram-ridge-solve`); the
    make an integer a real (`compared!`); a list is a tuple, each element with
    a type of its own, until it is gone through, made by `cons`, `append` or
    `map`, or stands where one of another length does (`one-type!`); a
+   vector is one and the same in every place that holds it, so its elements
+   have one type there and where it came from (`put!`), while each place
+   has a length of its own, none where it is given vectors of several
+   (`own-name` for a variable, `elements` for the rows of an array and the
+   vectors of a list); a parameter is a view of what it is handed, the
+   elements the same and the length its own (`argument!`), so what a
+   function gets elsewhere says nothing of its caller's vector; a
    statement-position `if` does not unify its branches,
    so the return type of a loop whose value is unused stays open (the
    emitter closes those to `void`); element types still open after
@@ -769,7 +778,7 @@ array names.
 
 Two tools look for what nobody thought of.  `racket
 tools/random-programs.rkt 1-100` makes a hundred small programs of each
-of five kinds, half of them with a few letters for the names of their
+of six kinds, half of them with a few letters for the names of their
 local variables, translates, compiles and runs them, and compares them
 with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
 on the device; `--print --kind arrays 7`: one program, to look at);

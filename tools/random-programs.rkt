@@ -13,7 +13,7 @@
 ;;;; CHANGES.ja.md, sections 221 to 235, is what they found.  Run some
 ;;;; after a change to the translator.
 ;;;;
-;;;; There are five kinds of program.
+;;;; There are six kinds of program.
 ;;;;   expressions  functions of two integers and two doubles, each one
 ;;;;                expression: arithmetic, let, set!, cond, case, loops,
 ;;;;                short vectors, calls of one another
@@ -27,6 +27,8 @@
 ;;;;                holder to holder (a name, a function, an array, a list,
 ;;;;                a loop ..), writes it at one of them and reads it at
 ;;;;                another, or asks whether the two are one
+;;;;   lengths      functions that hand one another vectors and arrays of
+;;;;                rows whose lengths and elements differ
 ;;;; and three ways to run one: plain; omp, translated with -P omp, every
 ;;;; loop parallel whatever its size; cuda, translated with --cuda, every
 ;;;; loop on the device.
@@ -36,10 +38,11 @@
 ;;;; program about which the translator warned that a vector is a copy, or
 ;;;; may be replaced while a name still stands for it, may differ from
 ;;;; Racket, or stop, and is not counted as a failure.
-;;[ja] 乱数で作った小さなプログラムを翻訳して動かし、Racket の答えと比べる道具。種類は 5 つ:
+;;[ja] 乱数で作った小さなプログラムを翻訳して動かし、Racket の答えと比べる道具。種類は 6 つ:
 ;;[ja] expressions は式だけの関数、arrays は配列を共有する関数、toplevel はトップレベルの文と定義、
 ;;[ja] tables は表・行の配列・リスト・promise・クロージャを通してベクタを共有する関数、
-;;[ja] handed は 1 つのベクタを持ち主から持ち主へ渡し、どれか 1 つで書いて別の所で読む短い関数。
+;;[ja] handed は 1 つのベクタを持ち主から持ち主へ渡し、どれか 1 つで書いて別の所で読む短い関数、
+;;[ja] lengths は長さと要素の型の違うベクタや行の配列を渡し合う関数。
 ;;[ja] 手書きの試験が思い付かない組み合わせを作るためのもので、翻訳器を変えたら各種類を何本か走らせる。
 
 (require "random-choice.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell))
@@ -851,6 +854,111 @@
                (newline)))
         0))))
 
+;;;; ---- vectors of several lengths ----
+
+;; Functions that hand vectors and arrays of rows to one another: of constant
+;; lengths and of lengths known only when the program runs, made of integers and
+;; of reals, all to the same few functions, which stand in any order.  A vector
+;; may have two to four elements wherever it goes, and one more by (longer v x).
+;;[ja] 長さが定数のものと実行時に決まるもの、整数で作ったものと実数で作ったもののベクタや行の配列を、
+;;[ja] 同じ関数どうしで渡し合うプログラム。関数の並ぶ順もまちまち。長さはどこでも 2〜4(longer で 1 つ伸びる)。
+(define signatures '())                 ; ((function KIND ..) ..), a kind one of vec, rows, real
+(define (a-vec d s)                     ; what gives a vector
+  (define (sub) (a-vec (- d 1) s))
+  (define there (some s 'vec 4))
+  (choose
+   [there (any s 'vec)]
+   [(some s 'rows 4) `(vector-ref ,(any s 'rows) ,(random 2))]
+   [(if (> d 0) 1 0) `(if ,(comparison s) ,(sub) ,(sub))]
+   [(if (> d 0) 1 0) `(vector-copy ,(sub))]
+   [(if (> d 0) 1 0) `(same ,(sub))]
+   [(if (and (> d 0) (pair? (hash-ref s 'rows))) 1 0) `(row-of ,(any s 'rows) ,(random 2))]
+   [(if (> d 0) 1 0) `(longer ,(sub) ,(constant))]
+   [(if (> d 0) 1 0) `(scaled ,(sub) ,(constant))]
+   [(- 5 there) (new-vec)]))
+(define (new-vec)
+  (define k (+ 2 (random 3)))
+  (choose
+   [3 `(vector ,@(for/list ([_ k]) (constant)))]
+   [2 `(vector ,@(for/list ([_ k]) (random 9)))]
+   [1 `(make-vector ,k ,(constant))]
+   [2 `(make-vector n ,(constant))]
+   [1 `(make-vector n ,(random 9))]))
+(define (some-rows d s)                 ; ... and an array of them
+  (choose
+   [(some s 'rows 3) (any s 'rows)]
+   [4 `(vector ,(a-vec d s) ,(a-vec d s))]
+   [1 `(vector ,(a-vec d s) ,(a-vec d s) ,(a-vec d s))]
+   [1 `(make-vector 2 ,(a-vec d s))]))
+(define (comparison s) `(,(pick '> '<) ,(a-real 0 s) ,(pick 1.0 2.0 4.0 8.0)))
+(define (a-real d s)
+  (define (sub [s s]) (a-real (- d 1) s))
+  (define deep (if (> d 0) 1 0))
+  (choose
+   [2 `(vector-ref ,(a-vec 0 s) ,(random 2))]
+   [2 `(total ,(a-vec (- d 1) s))]
+   [1 `(vector-length ,(a-vec (- d 1) s))]
+   [(some s 'real 1) (any s 'real)]
+   [deep `(+ ,(sub) (* 0.5 ,(sub)))]
+   [deep `(dot ,(a-vec (- d 1) s) ,(a-vec (- d 1) s))]
+   [(* 4 deep (if (null? signatures) 0 1)) (call-of (one-of signatures) (- d 1) s)]
+   [(* 2 deep) (let ([v (name 'v)]) `(let ((,v ,(a-vec (- d 1) s))) ,@(some-acts (- d 1) (add s 'vec v) (list v)) ,(sub (add s 'vec v))))]
+   [(* 2 deep) (let ([m (name 'm)]) `(let ((,m ,(some-rows (- d 1) s))) ,@(some-acts (- d 1) (add s 'rows m) '()) ,(sub (add s 'rows m))))]
+   [(* 2 deep (some s 'rows 1))         ; over the rows
+    (let ([i (name 'i)] [x (name 'x)] [r (name 'r)] [m (any s 'rows)])
+      `(do ((,i 0 (+ ,i 1)) (,x 0.0 (+ (* 0.5 ,x) (let ((,r (vector-ref ,m ,i))) ,(sub (add s 'vec r)))))) ((= ,i (vector-length ,m)) ,x)))]
+   [deep                                ; a loop's variable, one vector after another
+    (let ([i (name 'i)] [x (name 'x)] [r (name 'r)] [next (name 'next)])
+      (define in (add s 'vec r))
+      `(let ,next ((,i 0) (,r ,(a-vec (- d 1) s)) (,x 0.0))
+         (if (= ,i 3) ,x (,next (+ ,i 1) ,(a-vec (- d 1) in) (+ (* 0.5 ,x) ,(sub in))))))]))
+(define (call-of signature d s)
+  (cons (car signature)
+        (append (for/list ([kind (cdr signature)])
+                  (case kind [(vec) (a-vec d s)] [(rows) (some-rows d s)] [else (a-real d s)]))
+                '(n))))
+(define (some-acts d s names)           ; statements; NAMES may be given another vector
+  (for/list ([_ (random 3)])
+    (choose
+     [2 `(vector-set! ,(a-vec 0 s) ,(random 2) ,(a-real d s))]
+     [1 `(scale! ,(a-vec 0 s) ,(constant))]
+     [1 `(vector-fill! ,(a-vec 0 s) ,(constant))]
+     [(some s 'rows 2) `(vector-set! ,(any s 'rows) ,(random 2) ,(a-vec d s))]
+     [(some s 'rows 1) `(vector-fill! ,(any s 'rows) ,(a-vec d s))]
+     [(if (null? names) 0 2) `(set! ,(one-of names) ,(a-vec d s))])))
+(define (several-lengths count depth)
+  (set! signatures '())
+  (define functions
+    (for/list ([k count])
+      (define f (string->symbol (format "f~a" k)))
+      (define kinds (cons (pick 'vec 'rows) (for/list ([_ (random 3)]) (pick 'vec 'vec 'rows 'real))))
+      (define names (for/list ([kind kinds]) (name (case kind [(vec) 'a] [(rows) 'c] [else 'z]))))
+      (define s (for/fold ([s (hash 'vec '() 'rows '() 'real '())]) ([kind kinds] [n names]) (add s kind n)))
+      (begin0 `(define (,f ,@names n) ,@(some-acts 1 s '()) ,(a-real depth s))
+              (set! signatures (cons (cons f kinds) signatures)))))
+  (define helpers
+    '((define (total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+      (define (dot v w)
+        (do ((i 0 (+ i 1)) (s 0.0 (+ s (* (vector-ref v i) (vector-ref w i))))) ((or (= i (vector-length v)) (= i (vector-length w))) s)))
+      (define (scale! v c) (do ((i 0 (+ i 1))) ((= i (vector-length v))) (vector-set! v i (* c (vector-ref v i)))))
+      (define (same v) v)
+      (define (row-of m i) (vector-ref m i))
+      (define (longer v x)
+        (let ((w (make-vector (+ (vector-length v) 1) x)))
+          (do ((i 0 (+ i 1))) ((= i (vector-length v)) w) (vector-set! w i (vector-ref v i)))))
+      (define (scaled v c)
+        (let ((w (make-vector (vector-length v) 0.0)))
+          (do ((i 0 (+ i 1))) ((= i (vector-length v)) w) (vector-set! w i (* c (vector-ref v i))))))))
+  `(,@(mixed (append helpers functions))
+    (define (main)
+      (let ((n 3))
+        ,@(for/list ([f (reverse signatures)])
+            `(let ((u ,(new-vec)) (w ,(new-vec)) (q (vector ,(new-vec) ,(new-vec))))
+               (display ,(call-of f 0 (hash 'vec '(u w) 'rows '(q) 'real '())))
+               (for-each (lambda (x) (display " ") (display (total x))) (list u w (vector-ref q 0) (vector-ref q 1)))
+               (newline)))
+        0))))
+
 ;;;; ---- one name for several variables ----
 
 ;; The program with the names of most of its local variables out of a few,
@@ -901,7 +1009,7 @@
 
 ;;;; ---- one program from the kind and the seed ----
 
-(define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed))
+(define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed "lengths" several-lengths))
 (define (program kind seed count depth)
   (start-with! seed)
   (let* ([p ((hash-ref kinds kind) count depth)]
@@ -1021,7 +1129,7 @@
   (command-line
    #:program "random-programs.rkt"
    #:once-each
-   [("--kind") k "expressions, arrays, toplevel, tables or handed; else all five" (set! chosen (list (known k kinds)))]
+   [("--kind") k "expressions, arrays, toplevel, tables, handed or lengths; else all six" (set! chosen (list (known k kinds)))]
    [("--mode") m "plain (the default), omp or cuda" (set! mode (known m modes))]
    [("--print") "write the programs and stop" (set! only-print? #t)]
    [("--count") n "functions, or pairs of top-level forms, in a program (8)" (set! count (natural n))]

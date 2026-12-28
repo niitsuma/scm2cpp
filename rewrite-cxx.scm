@@ -17,6 +17,7 @@
 ;;;;   rows-from-the-start     a vector of numbers given rows later
 ;;;;   idle-sets-out           (set! x x), or a second (set! x a): no other vector for x
 ;;;;   returned-parameters     a function handing back its own argument
+;;;;   copies-where-made       a copy of a vector made on the spot, or of a choice
 ;;;;   names-by-let            a name for a vector that is there already
 ;;;;   keep-replaced-vectors   ... where a function called puts another one
 ;;;;   assigned-parameters     a vector parameter that is assigned: a variable
@@ -756,6 +757,25 @@
       [(list* 'do bs (list c rs ..1) b) `(do ,bs (,c ,@(at-end rs)) ,@b)]
       [_ (if (eq? e p) 0 e)]))
   (at-end body))
+
+;; A copy of a vector made on the spot is as good as that vector, and a copy
+;; of one or the other is one copy or the other, each of its own type in C++:
+;;   (vector-copy (if c a (vector 1 2)))  ->  (if c (vector-copy a) (vector 1 2))
+;;[ja] その場で作ったベクタの写しは、そのベクタでよい。どちらかを選んだものの写しは、写しのどちらかを選ぶ形にする。
+(define (copies-where-made prog)
+  (define (copy v)
+    (define (last-copied es) (append (drop-right es 1) (list (copy (last es)))))
+    (match v
+      [(or (? fresh-vector?) (list* 'vector-map _)) v]
+      [(list 'if c a b) `(if ,c ,(copy a) ,(copy b))]
+      [(list 'cond (list cs ess ..1) ... (list 'else es ..1)) #:when (not (memq '=> (append* ess)))
+       `(cond ,@(map (lambda (c es) (cons c (last-copied es))) cs ess) (else ,@(last-copied es)))]
+      [(list 'begin es ..1) (cons 'begin (last-copied es))]
+      [(list (and h (or 'let 'let* 'letrec)) (? list? bs) es ..1) (list* h bs (last-copied es))]
+      [_ `(vector-copy ,v)]))
+  (define (walk e) (match (map-subexprs walk e) [(list 'vector-copy v) (copy v)] [w w]))
+  (define forms (program-forms prog))
+  (if (sexp-has? forms '(vector-copy)) (with-forms prog (map walk forms)) prog))
 
 ;; (set! x E) where E comes to x itself changes nothing: E is evaluated,
 ;; and that is all.  Taken for a variable that is given another vector, x
@@ -2071,7 +2091,7 @@
 (define (same-in-cxx prog)
   (define passes
     (list list-elements idle-sets-out tables-by-name own-functions-apart fold-big-constants fractions-to-doubles
-          one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters
+          one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters copies-where-made
           names-by-let keep-replaced-vectors assigned-parameters value-or do-results order-arguments
           distinct-names locals-off-globals globals-first))
   (unresolve-scopes (for/fold ([p (resolve-scopes prog)]) ([pass passes]) (pass p))))
@@ -2266,6 +2286,14 @@
               (define (k) (let ((r (vector-ref m 0))) (row! 1) (vector-set! r 0 5.0) 0)))
   (check-match (last (kept '(define g (make-vector 5 1.0)) '(define (new! x) (set! g (make-vector 5 x)) x) '(define (f) (vector-set! g 0 (new! 2.0)) 0)))
                `(define (f) (let ((,old (scm2cpp-kept g))) (vector-set! ,old 0 (new! 2.0))) 0))
+  ;; a copy of what is made there is that; of one or the other, one copy or the other
+  (check-equal? (run '(begin (define (f c a) (vector-copy (if c a (vector 1 2)))) (define (g a) (vector-copy (let ((b (vector-ref a 0))) (display 1) b)))))
+                '(begin (define (f c a) (if c (vector-copy a) (vector 1 2))) (define (g a) (let ((b (vector-ref a 0))) (display 1) (vector-copy b)))))
+  (check-equal? (run '(begin (define (f c a) (vector-copy (cond ((= c 1) (make-vector 3 0)) ((= c 2) a) (else (vector-map abs a)))))))
+                '(begin (define (f c a) (cond ((= c 1) (make-vector 3 0)) ((= c 2) (vector-copy a)) (else (vector-map abs a))))))
+  ;; ... where a function only hands it on, too
+  (check-equal? (run '(begin (define (same v) v) (define (f n) (vector-copy (same (make-vector n 3)))) (define (g a) (vector-copy (same a)))))
+                '(begin (define (same v) v) (define (f n) (make-vector n 3)) (define (g a) (vector-copy a))))
   ;; an accessor is read in place, a top-level vector's too
   (check-equal? (run '(begin (define g (vector (vector 1 2) (vector 3 4)))
                              (define (row i) (vector-ref g i))
