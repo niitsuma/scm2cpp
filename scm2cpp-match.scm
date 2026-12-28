@@ -4151,7 +4151,7 @@
 ;; text is the same on every run.
 (module+ test
   ;; the tests of the modules this file is built on run with its own
-  (require (submod "scope.scm" test) (submod "macro-expand.scm" test) (submod "rewrite-cxx.scm" test)
+  (require (submod "scope.scm" test) (submod "array-macros.scm" test) (submod "macro-expand.scm" test) (submod "rewrite-cxx.scm" test)
 	   (submod "rewrite-forms.scm" test) (submod "held-vectors.scm" test) (submod "closure-boxes.scm" test) (submod "shape-templates.scm" test)
 	   (submod "write-analysis.scm" test) (submod "vector-flow.scm" test) (submod "loop-dependence.scm" test)
 	   (submod "integral-image.scm" test) (submod "sexp-walk.scm" test)))

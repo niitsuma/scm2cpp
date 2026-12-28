@@ -486,7 +486,7 @@ void count( const std::unordered_map< std::int64_t,scm2cpp::box< std::vector<dou
 | `(array-inc! y e)` / `(array-dec! y e)` | ベクタ式 `e` の要素ごと `y += e` / `-= e` |
 | `(array-mul! a i j e)` / `(array-div! a i j e)` | `a[i,j] *= e` / `/= e` |
 | `(array-mul! y e)` / `(array-div! y e)` | ベクタ式またはスカラ `e` の要素ごと `y *= e` / `/= e`(2 次元 `y` と行列式またはスカラも同様)。`(matmul a b)` なら積を `y` と同形の一時配列に作ってから掛け、`--blas` / `--cublas` はその積を `array-set!` のものと同じく下ろす |
-| `(array-sum e)` | ベクタ式の総和 |
+| `(array-sum e)` | ベクタ式の総和。行列式なら全要素の総和 |
 | `(array-reduce op id e)` | `+` `*` `min` `max` と単位元 `id` による同じ fold |
 | `(array-set! s i j (array-sum (box v i j)))` | 前置 box 和: `s[i,j]` に `[0,i]×[0,j]` 上の fold |
 | `(array-sum (sub a lo1 hi1 ...))` | 超矩形上の和 — numpy の `a[lo1:hi1, ...].sum()` |
