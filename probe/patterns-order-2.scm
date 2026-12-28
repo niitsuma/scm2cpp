@@ -74,6 +74,11 @@
 (define (pq-c-or-more-h x) (or (and (not (= x 0)) (pq-c-or-more-sign x)) 9))
 (define (pq-c-or-more-main) (display (pq-c-or-more-h -4)) (newline) (display (pq-c-or-more-h 0)) (newline) 0)
 
+;; pq-c-length: the length of a vector, beside an argument that gives the variable another
+(define (pq-c-length-pair a b) (+ (* 10 a) b))
+(define (pq-c-length-run n) (let ((v (make-vector n 1))) (pq-c-length-pair (begin (set! v (make-vector (+ n 4) 0)) 1) (vector-length v))))
+(define (pq-c-length-main) (display (pq-c-length-run 3)) (newline) 0)
+
 ;; pq-c-same-name
 (define (pq-c-same-name-each f n) (do ((i 0 (+ i 1))) ((= i n)) (f i)))
 (define (pq-c-same-name-run n) (let ((s 0)) (pq-c-same-name-each (lambda (i) (set! s (+ s i))) n) s))
@@ -111,6 +116,8 @@
   (pq-c-capture-widen-main)
   (display "pq-c-or-more") (newline)
   (pq-c-or-more-main)
+  (display "pq-c-length") (newline)
+  (pq-c-length-main)
   (display "pq-c-same-name") (newline)
   (pq-c-same-name-main)
   0)

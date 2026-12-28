@@ -108,6 +108,15 @@
 ;; checked: a scale whose first operand is an array is refused, where *
 ;; would have read a misspelled name as a scalar.
 ;;
+;; A form is evaluated as numpy evaluates it.  The right side is what it
+;; was before the array on the left is given anything: (array-div! u
+;; (vector-ref u 0)) divides all of u by one number, (row-inc! g 1 (col
+;; g 0)) adds the column as it stood, and (array-set! g (matmul g g)) is
+;; the square of g.  Where a loop would read elements that it has already
+;; written, the right side is made in an array of its own first.  An
+;; index, or a number in an expression, is evaluated once, whatever it
+;; calls.  Two names are taken for two arrays, as BLAS takes them.
+;;
 ;; Storage stays one flat vector per array and every subscript stays one
 ;; affine expression, so the generated C++ is the loop nest the flat
 ;; kernels wrote by hand -- verified bit-for-bit on the lasso kernels.
@@ -128,6 +137,12 @@
 ;; the variables of an expansion: a symbol of its own for each, which
 ;; macro-expand.scm spells
 (define (fresh . stems) (apply values (map gensym stems)))
+;; Names for values that are to be there once: (name stem e) is a new one, for
+;; that of E, and (bindings) are those of all that were given, in order.
+(define (names-for-values)
+  (define given '())
+  (values (lambda (stem e) (define x (gensym stem)) (set! given (cons (list x e) given)) x)
+	  (lambda () (reverse given))))
 
 ;; (int64-elements name ..): the integer arrays bound to these names --
 ;; parameters and make-vector locals, anywhere in the program -- hold
@@ -181,7 +196,9 @@
 ;;;; A clause is (x (in-vector v)), (x (in-vector v lo)), (x (in-vector v lo
 ;;;; hi)), (i (in-range n)) or (i (in-range a b)).  The for/ forms step their
 ;;;; clauses together and stop at the first to run out; the for*/ forms nest
-;;;; them, a later clause seeing the variables of the earlier ones.  Each is
+;;;; them, a later clause seeing the variables of the earlier ones.  A clause
+;;;; evaluates its vector and its bounds once, before its loop, so the rounds
+;;;; are the same whatever the body assigns.  Each is
 ;;;; one counting do loop, bounded by >=, and the variable of an in-vector
 ;;;; clause is bound by vector-ref, so
 ;;;;
@@ -210,11 +227,9 @@
 (define (for-fold nested? accs clauses body)
   (match accs
     [`((,acc ,init))
-     (define cs (map read-clause clauses))
-     (define next `(set! ,acc ,(block body)))
-     `(let ((,acc ,init))
-	,(if (or nested? (<= (length cs) 1)) (one-in-another cs next) (side-by-side cs next))
-	,acc)]
+     (define arranged (if (or nested? (<= (length clauses) 1)) one-in-another side-by-side))
+     (define-values (before loops) (arranged (map read-clause clauses) `(set! ,acc ,(block body))))
+     `(let ((,acc ,init) ,@before) ,loops ,acc)]
     [_ (error "for/fold: one accumulator ((acc init))" accs)]))
 
 (define (block body)			; its value
@@ -223,61 +238,51 @@
     [(list e) e]
     [_ `(let () ,@body)]))
 
-;; A clause: the loop's variable COUNTER goes from LO up to HI, and VAR is
-;; that, or the element there of VECTOR, if this is not #f.  BEFORE: the
-;; bindings of what is evaluated once, before the loop.
-(struct clause (var counter lo hi vector before))
+;; A clause: the loop counts from LO up to HI, and VAR is the counter, or the
+;; element there of VECTOR, if this is not #f.  BEFORE: the bindings of what is
+;; evaluated once, before the loop, and where the accumulator is not seen.  (A
+;; name that is of no use, macro-expand.scm takes away again.)
+(struct clause (var vector lo hi before))
 (define (read-clause c)
-  (define (counting var counter lo hi [vector #f] [before '()])
-    (let-values ([(lo lo-before) (once 'bound lo simple?)] [(hi hi-before) (once 'bound hi simple?)])
-      (clause var counter lo hi vector (append before lo-before hi-before))))
+  (define (read x v lo hi)
+    (define-values (name bindings) (names-for-values))
+    (define (once stem e) (if (or (not e) (number? e)) e (name stem e)))
+    (let* ([v (once 'vec v)] [lo (once 'bound lo)] [hi (once 'bound hi)])
+      (clause x v lo (or hi `(vector-length ,v)) (bindings))))
   (match c
-    [`(,i (in-range ,hi)) (counting i i 0 hi)]
-    [`(,i (in-range ,lo ,hi)) (counting i i lo hi)]
-    [`(,_ (in-range ,_ ,_ ,_ ...)) (error "for: in-range takes no step" c)]
-    [`(,_ (in-vector ,_ ,_ ,_ ,_ ,_ ...)) (error "for: in-vector takes no step" c)]
-    [`(,x (in-vector ,e ,bounds ...))
-     (define-values (v before) (once 'vec e symbol?))
-     (define-values (lo hi)
-       (match bounds
-	 ['() (values 0 `(vector-length ,v))]
-	 [(list lo) (values lo `(vector-length ,v))]
-	 [(list lo hi) (values lo hi)]))
-     (counting x (gensym 'k) lo hi v before)]
+    [`(,i (in-range ,hi)) (read i #f 0 hi)]
+    [`(,i (in-range ,lo ,hi)) (read i #f lo hi)]
+    [`(,x (in-vector ,v)) (read x v 0 #f)]
+    [`(,x (in-vector ,v ,lo)) (read x v lo #f)]
+    [`(,x (in-vector ,v ,lo ,hi)) (read x v lo hi)]
+    [`(,_ (,(and sequence (or 'in-range 'in-vector)) ,_ ,_ ,_ ...)) (error (format "for: ~a takes no step" sequence) c)]
     [_ (error "for: a clause is (x (in-vector v [lo [hi]])) or (i (in-range [a] b))" c)]))
+;; what VAR is when the counter is at PLACE
+(define (value-at c place) (if (clause-vector c) `(vector-ref ,(clause-vector c) ,place) place))
 
-;; E as it stands, or a name for its value and the binding of that
-(define (once stem e as-it-stands?)
-  (cond [(as-it-stands? e) (values e '())]
-	[else (define name (gensym stem))
-	      (values name `((,name ,e)))]))
-;; one that may be evaluated as often as the loop asks for it
-(define (simple? e)
-  (match e
-    [(or (? symbol?) (? number?)) #t]
-    [`(,(or '+ '- '* 'quotient 'vector-length 'vector-ref) ,(? simple?) ...) #t]
-    [_ #f]))
-
+;; Both ways to put the loops of CS around INNER give the bindings that stand
+;; before them all, too.  A later clause of nested loops sees the variables of
+;; the earlier ones, and the accumulator: its bindings are inside.
 (define (one-in-another cs inner)
-  (for/foldr ([inner inner]) ([c cs])
-    (match-define (clause _ k lo hi _ before) c)
-    (bound before `(do ((,k ,lo (+ ,k 1))) ((>= ,k ,hi)) ,(with-element c inner)))))
-;; one counter T, each clause's own being lo + T: the header of a C++ for
+  (match cs
+    ['() (values '() inner)]
+    [(cons (and c (clause x _ lo hi before)) more)
+     (define k (gensym 'k))
+     (define-values (before-more loops) (one-in-another more inner))
+     (values before
+	     `(do ((,k ,lo (+ ,k 1))) ((>= ,k ,hi))
+		(let ((,x ,(value-at c k)))
+		  ,(if (null? before-more) loops `(let ,before-more ,loops)))))]))
+;; one counter T, each clause's own being LO + T: the header of a C++ for
 ;; has room for one declaration
 (define (side-by-side cs inner)
   (define t (gensym 't))
-  (define (at c) (if (eqv? 0 (clause-lo c)) t `(+ ,(clause-lo c) ,t)))
-  (bound (append-map clause-before cs)
-	 `(do ((,t 0 (+ ,t 1)))
-	      ((or ,@(for/list ([c cs]) `(>= ,(at c) ,(clause-hi c)))))
-	    (let ,(for/list ([c cs]) `(,(clause-counter c) ,(at c)))
-	      ,(foldr with-element inner cs)))))
-
-(define (bound bindings e) (if (null? bindings) e `(let ,bindings ,e)))
-(define (with-element c inner)
-  (match c
-    [(clause _ _ _ _ #f _) inner]
-    [(clause x k _ _ v _) `(let ((,x (vector-ref ,v ,k))) ,inner)]))
+  (define (place c) (if (eqv? 0 (clause-lo c)) t `(+ ,(clause-lo c) ,t)))
+  (values (append-map clause-before cs)
+	  `(do ((,t 0 (+ ,t 1)))
+	       ((or ,@(for/list ([c cs]) `(>= ,(place c) ,(clause-hi c)))))
+	     (let ,(for/list ([c cs]) (list (clause-var c) (value-at c (place c))))
+	       ,inner))))
 
 ;;;; ---------------- with-arrays: its forms ----------------
 
@@ -304,21 +309,20 @@
      (prefix-fold s (map walk ixs) '+ 0.0 v (map walk at))]
     [`(array-set! ,(? dims s) ,ixs ... (array-reduce ,(? symbol? op) ,id (box ,(? dims v) ,at ...)))
      (prefix-fold s (map walk ixs) op id v (map walk at))]
-    [`(,(? update? set) ,(? dims a) ,ixs ..1 ,v) (put set a (map walk ixs) (walk v))]
+    [`(,(? update? set) ,(? dims a) ,ixs ..1 ,v)
+     (define (the-put . ixs) (put set a (map walk ixs) (walk v)))
+     (if (operator set) (numbers-first #f ixs the-put) (apply the-put ixs))]	; the place is named twice
 
-    ;; a row or a column, and a fiber of a tensor
-    [`(,(and set (or 'row-inc! 'row-dec!)) ,(? dims a) ,js ..1 ,e) (update-all set `(row ,a ,@js) e 'k)]
-    [`(,(and set (or 'col-inc! 'col-dec!)) ,(? dims a) ,js ..1 ,e) (update-all set `(col ,a ,@js) e 'k)]
-
-    ;; a whole array
-    [`(,(? update? set) ,(? dims y) ,(and e `(,(or 'matmul 'contract) . ,_))) (update-by-product set y e)]
-    [`(,(? update? set) ,(? symbol? y) ,e) (or (update-all set y e) (map walk f))]
+    ;; a whole array; a row or a column of one, or a fiber
+    [`(,(? update? set) ,(? symbol? y) ,e) (or (update set y e) (map walk f))]
+    [`(,(and set (or 'row-inc! 'row-dec!)) ,(? dims a) ,js ..1 ,e) (update set `(row ,a ,@js) e 'k)]
+    [`(,(and set (or 'col-inc! 'col-dec!)) ,(? dims a) ,js ..1 ,e) (update set `(col ,a ,@js) e 'k)]
     [`(array-gather! ,(? dims to) ,(? dims from) ,(? dims idx)) (gather to from idx)]
-    [`(array-permute! ,(? dims a) ,(? dims idx)) (permute a idx)]
+    [`(array-permute! ,(? dims a) ,(? dims idx)) (gather a a idx)]
 
     ;; a number from an array
-    [`(array-sum ,e) (reduce 'sum '+ 0.0 e)]
-    [`(array-dot ,u ,v) (reduce 'sum '+ 0.0 `(* ,u ,v))]
+    [`(array-sum ,e) (sum-of e)]
+    [`(array-dot ,u ,v) (sum-of `(* ,u ,v))]
     [`(array-reduce ,(? symbol? op) ,id ,e) (reduce 'red op (walk id) e)]
 
     [_ (map walk f)]))
@@ -423,31 +427,85 @@
 
 ;;;; ---------------- what the forms stand for ----------------
 
-;; Each element of Y, an array or a vector that is not declared, is given that
-;; of E, or, by *= and /=, the number E.  #f: neither is an array of this scope.
-(define (update-all set y e [stem 'i])
-  (define i (gensym stem))
-  (define (each n) (loop i 0 n (put set y (list i) (element e (list i)))))
-  (match* ((rank y) (rank e))
-    [((or 1 #f) 1) (each (size (first (arrays-in e))))]
-    [(#f _) #f]
-    [(r r) (each (size y))]
-    [(_ #f) #:when (and (scaling? set) (number-like? e)) (each (size y))]
-    [(_ _) (error (format "~a: ~a is not given an array of its shape" set y) e)]))
+;; The form that LOOPS makes of the expressions ES, in which each number is one
+;; for all elements: if it is more than arithmetic, or reads the array TARGET,
+;; which the loops write, it is evaluated once, before them.
+(define (numbers-first target es loops)
+  (define-values (name bindings) (names-for-values))
+  (define (stays? e)
+    (match e
+      [(? symbol?) (not (eq? e target))]
+      [`(,(or '+ '- '* '/ 'array-ref 'vector-ref) ,parts ...) (andmap stays? parts)]
+      [_ (not (pair? e))]))
+  (define (number e) (if (stays? e) e (name 'c (walk e))))
+  (define (settled e)
+    (match e
+      [(? symbol?) e]
+      [`(,(and view (or 'row 'col 'sub)) ,a ,numbers ...) `(,view ,a ,@(map number numbers))]
+      [`(slice ,u ,numbers ...) `(slice ,(settled u) ,@(map number numbers))]
+      [`(scale ,c ,x) `(scale ,(number c) ,(settled x))]
+      [`(,(and op (or '+ '- '* 'matmul 'transpose)) ,parts ...) `(,op ,@(map settled parts))]
+      [`(contract ,ks ,is (,a ,la ...) (,b ,lb ...)) `(contract ,ks ,is (,(settled a) ,@la) (,(settled b) ,@lb))]
+      [_ (number e)]))
+  (define form (apply loops (map settled es)))
+  (if (null? (bindings)) form `(let ,(bindings) ,form)))
+
+;; Y, an array or a vector that is not declared, is given E.  #f: neither is an
+;; array of this scope.
+(define (update set y e [stem 'i])
+  (match e
+    [`(,(or 'matmul 'contract) . ,_) #:when (dims y) (update-by-product set y e)]
+    [_ (update-all set y e stem)]))
+
+;; each element of Y is given that of E, or, by *= and /=, the number E
+(define (update-all set y e stem)
+  (define sized				; the one that says how many
+    (match* ((rank y) (rank e))
+      [((or 1 #f) 1) (lambda (y e) (first (arrays-in e)))]
+      [(#f _) #f]
+      [(r r) (lambda (y e) y)]
+      [(_ #f) #:when (and (scaling? set) (number-like? e)) (lambda (y e) y)]
+      [(_ _) (error (format "~a: ~a is not given an array of its shape" set y) e)]))
+  (and sized
+       (numbers-first (root y) (list y e)
+	 (lambda (y e)
+	   (define n (size (sized y e)))
+	   (define i (gensym stem))
+	   (if (andmap (in-step? y) (arrays-in e))
+	       (loop i 0 n (put set y (list i) (element e (list i))))
+	       (by-way-of-an-array set y e (list n) stem))))))
+
+;; Y is given its elements one after the other: is that of A, an array on the
+;; right, still the one that was there before?  Two rows of one matrix are
+;; one row or have no element in common, and so are two columns.
+(define ((in-step? y) a)
+  (match* (y a)
+    [(same same) #t]
+    [(`(,(and view (or 'row 'col)) ,m ,_ ...) `(,view ,m ,_ ...)) #t]
+    [(_ _) (not (eq? (root y) (root a)))]))
+(define (root a) (if (symbol? a) a (root (second a))))
+;; it is not, or is of no use: all of E is made first, in an array of the extents DS
+(define (by-way-of-an-array set y e ds stem)
+  (define rhs (gensym 'rhs))
+  (parameterize ([declared (cons (list rhs ds) (declared))])
+    `(let ((,rhs (make-vector ,(size rhs) 0.0)))
+       ,(update 'array-set! rhs e stem)
+       ,(update-all set y rhs stem))))
 ;; may E be a number?  It is not if it is one of the forms that stand for an
 ;; array, of a name that is not declared
 (define (number-like? e)
   (not (and (pair? e) (memq (car e) '(matmul contract transpose row col slice scale box sub)))))
 
 (define (gather to from idx)		; to[i] = from[idx[i]]: no round depends on another
+  (define n (first (dims to)))
   (define i (gensym 'gi))
-  (loop i 0 (first (dims to)) `(vector-set! ,to ,i (vector-ref ,from (vector-ref ,idx ,i)))))
-(define (permute a idx)			; by way of a copy: a place may be read after it is written
-  (define-values (copy i j) (fresh 'perm 'gi 'gj))
-  (define n (first (dims a)))
-  `(let ((,copy (make-vector ,n 0.0)))
-     ,(loop i 0 n `(vector-set! ,copy ,i (vector-ref ,a (vector-ref ,idx ,i))))
-     ,(loop j 0 n `(vector-set! ,a ,j (vector-ref ,copy ,j)))))
+  (define (rounds to from) (loop i 0 n `(vector-set! ,to ,i (vector-ref ,from (vector-ref ,idx ,i)))))
+  (cond [(eq? to from)			; but one reads what another writes
+	 (define-values (made j) (fresh 'perm 'gj))
+	 `(let ((,made (make-vector ,n 0.0)))
+	    ,(rounds made from)
+	    ,(loop j 0 n `(vector-set! ,to ,j (vector-ref ,made ,j))))]
+	[else (rounds to from)]))
 
 ;; The fold of E, an expression over arrays or a (sub a lo hi ..), under OP, an
 ;; operator written into the loop.  A sub has a loop for each axis, however
@@ -455,16 +513,19 @@
 (define (reduce stem op id e)
   (define (over i n [acc 'r])
     (lambda (x) (let ([r (gensym acc)]) (fold stem i n r id `(,op ,r ,x)))))
-  (match e
-    [`(sub ,(? dims a) ,bounds ...)
-     #:when (= (length bounds) (* 2 (length (dims a))))
-     (define axes (for/list ([b (in-slice 2 bounds)]) (cons (gensym 'i) (map walk b))))
-     (for/foldr ([inner (element a (for/list ([x axes]) `(+ ,(second x) ,(first x))))]) ([x axes])
-       (match-define (list i lo hi) x)
-       ((over i `(- ,hi ,lo) 'acc) inner))]
-    [(? (of-rank #f)) (error "neither an array expression nor a sub" e)]
-    [_ (define i (gensym 'i))
-       ((over i (size (first (arrays-in e)))) (element e (list i)))]))
+  (define (folds e)
+    (match e
+      [`(sub ,(? dims a) ,bounds ...)
+       #:when (= (length bounds) (* 2 (length (dims a))))
+       (define axes (for/list ([b (in-slice 2 bounds)]) (cons (gensym 'i) (map walk b))))
+       (for/foldr ([inner (element a (for/list ([x axes]) `(+ ,(second x) ,(first x))))]) ([x axes])
+	 (match-define (list i lo hi) x)
+	 ((over i `(- ,hi ,lo) 'acc) inner))]
+      [(? (of-rank #f)) (error "neither an array expression nor a sub" e)]
+      [_ (define i (gensym 'i))
+	 ((over i (size (first (arrays-in e)))) (element e (list i)))]))
+  (numbers-first #f (list e) folds))
+(define (sum-of e) (reduce 'sum '+ 0.0 e))
 
 ;; (array-set! s i j (array-sum (box v i j))) in the loops of i and j: s[i,j] is
 ;; the fold of v over [0,i]x[0,j].  This is the plain nest on purpose: what it
@@ -487,18 +548,16 @@
 ;;;; (rewrite-blas.scm).
 
 (define (update-by-product set y e)
-  (match* (set e)
-    ;; y is scaled by the whole product: that is made first, in an array of
-    ;; y's shape
-    [((? scaling?) _)
-     (define whole (gensym 'prod))
-     (walk `(let ((,whole (make-vector ,(size y) 0.0)))
-	      (with-arrays ((,whole ,(dims y)))
-		(array-set! ,whole ,e)
-		(,set ,y ,whole))))]
-    [(_ `(contract ,ks ,is (,a ,la ...) (,b ,lb ...))) (contraction set y ks is a la b lb)]
-    [(_ `(matmul ,a ,b)) (product set y a b)]
-    [(_ _) (error "a product is (matmul a b) or (contract (k ..) (i ..) (a la ..) (b lb ..))" e)]))
+  (numbers-first y (list e)
+    (lambda (e)
+      (match e
+	;; the whole product is made first where Y is scaled by it, or read for it
+	[(or `(matmul ,a ,b) `(contract ,_ ,_ (,a ,_ ...) (,b ,_ ...)))	; (a label may have Y's name)
+	 #:when (or (scaling? set) (memq y (flatten (list a b))))
+	 (by-way-of-an-array set y e (dims y) 'i)]
+	[`(contract ,ks ,is (,a ,la ...) (,b ,lb ...)) (contraction set y ks is a la b lb)]
+	[`(matmul ,a ,b) (product set y a b)]
+	[_ (error "a product is (matmul a b) or (contract (k ..) (i ..) (a la ..) (b lb ..))" e)]))))
 
 ;; Y, of N rows, is symmetric: the upper triangle is given E, its cell at I J,
 ;; and each cell of it goes to its mirror, too -- half the work, the same digits.
@@ -539,7 +598,7 @@
   (define (columns m) (second (shape (first (arrays-in m)))))
   (define-values (k1 k2 i) (fresh 'k 'k 'i))
   (define set? (eq? set 'array-set!))
-  (define (dot u v) (reduce 'sum '+ 0.0 `(* ,u ,v)))
+  (define (dot u v) (sum-of `(* ,u ,v)))
   ;; Y is made of rows added up: it is zero first, unless it is added to
   (define (adding-up zero adding) (if set? `(begin ,zero ,adding) adding))
   (define add (if (eq? set 'array-dec!) 'array-dec! 'array-inc!))
@@ -568,7 +627,7 @@
     ;; residual is written
     [(`(transpose ,(? name? a)) (? (of-rank 1)))
      (adding-up (loop i 0 (columns a) (put 'array-set! y (list i) 0.0))
-		(loop k1 0 (rows a) (update-all add y `(scale ,(element b (list k1)) (row ,a ,k1)))))]
+		(loop k1 0 (rows a) (update-all add y `(scale ,(element b (list k1)) (row ,a ,k1)) 'i)))]
     ;; a' b, a an expression: a[j,k] times the row j of b, added to the row k of y
     ;; -- the same for a residual that is a matrix
     [(`(transpose ,(? matrix? a)) (? name?))
@@ -584,7 +643,7 @@
   (define (opened use) ((hash-ref layer-macros (car use)) use))
 
   ;; what a form is written as, the made names numbered: U and V are vectors of
-  ;; n, X is an (n p) matrix
+  ;; n, W is one of p, X is an (n p) matrix
   (define (written form)
     (define names (make-hasheq))
     (define counts (make-hash))
@@ -592,7 +651,7 @@
       (define stem (regexp-replace #px"[0-9]+$" (symbol->string s) ""))
       (hash-update! counts stem add1 0)
       (string->symbol (format "~a~a" stem (hash-ref counts stem))))
-    (match-define `(begin ,e) (opened `(with-arrays ((u (n)) (v (n)) (x (n p))) ,form)))
+    (match-define `(begin ,e) (opened `(with-arrays ((u (n)) (v (n)) (w (p)) (x (n p))) ,form)))
     (let walk ([e e])
       (cond [(pair? e) (let ([a (walk (car e))]) (cons a (walk (cdr e))))]
 	    [(and (symbol? e) (not (symbol-interned? e))) (hash-ref! names e (lambda () (name-of e)))]
@@ -611,6 +670,28 @@
    [(array-sum (slice u 1 n 2))
     (let sum1 ((i1 0) (r1 0.0))
       (if (= i1 (quotient (+ (- n 1) (- 2 1)) 2)) r1 (sum1 (+ i1 1) (+ r1 (vector-ref u (+ 1 (* i1 2)))))))]
+   ;; more than arithmetic is evaluated once, and so is what reads the array that
+   ;; is written; the place of a cell is named twice
+   [(array-dec! u (scale (g c) v))
+    (let ((c1 (g c)))
+      (do ((i1 0 (+ i1 1))) ((= i1 n))
+	(vector-set! u i1 (- (vector-ref u i1) (* (vector-ref v i1) c1)))))]
+   [(array-mul! u (vector-ref u 0))
+    (let ((c1 (vector-ref u 0)))
+      (do ((i1 0 (+ i1 1))) ((= i1 n)) (vector-set! u i1 (* (vector-ref u i1) c1))))]
+   [(array-inc! u (g c) 1.0) (let ((c1 (g c))) (vector-set! u c1 (+ (vector-ref u c1) 1.0)))]
+   ;; one element reads what another has written: all of the right side first
+   [(row-inc! x i (slice x 0 p))
+    (let ((rhs1 (make-vector (- p 0) 0.0)))
+      (do ((k1 0 (+ k1 1))) ((= k1 (- p 0))) (vector-set! rhs1 k1 (vector-ref x (+ 0 k1))))
+      (do ((k2 0 (+ k2 1))) ((= k2 (- p 0)))
+	(vector-set! x (+ (* i p) k2) (+ (vector-ref x (+ (* i p) k2)) (vector-ref rhs1 k2)))))]
+   ;; a label is no array, though it is spelled like one
+   [(array-inc! u (contract (u) (i) (x i u) (w u)))
+    (do ((y1 0 (+ y1 1))) ((= y1 n))
+      (vector-set! u y1 (+ (vector-ref u y1)
+			   (let fold1 ((k1 0) (sum1 0.0))
+			     (if (= k1 p) sum1 (fold1 (+ k1 1) (+ sum1 (* (vector-ref x (+ (* y1 p) k1)) (vector-ref w k1)))))))))]
    ;; Y and Z are no arrays of this scope: a vector may be given one all the same
    [(array-set! y (scale 2.0 z)) (array-set! y (scale 2.0 z))]
    [(array-set! y (scale 2.0 u))
@@ -655,7 +736,7 @@
        (define ds (dims-of a))
        (fill ds (lambda (ix) (vector-ref (hash-ref store a) (for/fold ([at 0]) ([d ds] [i ix]) (+ (* at d) i)))))]
       [(? symbol?) (hash-ref env e (lambda () (hash-ref extents e)))]
-      [`(array-ref ,a ,ixs ...) ((table-at (m a)) (map m ixs))]
+      [`(,(or 'array-ref 'vector-ref) ,a ,ixs ...) ((table-at (m a)) (map m ixs))]
       [`(row ,a ,js ...) (match-define (table ds at) (m a)) (fill (list (last ds)) (lambda (ix) (at (append (map m js) ix))))]
       [`(col ,a ,js ...) (match-define (table ds at) (m a)) (fill (list (first ds)) (lambda (ix) (at (append ix (map m js)))))]
       [`(slice ,u ,lo ,hi ,step ...)
@@ -741,14 +822,19 @@
 		(w (matmul (transpose x) u)) (w (matmul (transpose x) (- u (col y 2)))) (z (matmul (transpose (+ x y)) s))
 		(s (contract (k) (i j) (x i k) (x j k))) (g (contract (k) (i j) (x k i) (x k j))) (s (contract (k) (i j) (x i k) (y j k)))
 		(u (contract (k) (i) ((+ x y) i k) (w k))) (t (contract () (i j k) (t i j k) (r i j k)))
-		(u (contract (k) (i) (x i k) ((row g 1) k))))]
-	 #:unless (and (memq set '(array-set! array-inc! array-dec!)) (equal? y+e '(x (matmul s (- y (scale 2.0 x)))))))
+		(u (contract (k) (i) (x i k) ((row g 1) k)))
+		;; the array that is written on the right, too
+		(u (scale (array-ref u 1) v)) (u (+ u (array-sum u))) (x (- y (scale (array-ref x 0 0) x))) (u (* (vector-ref u 2) (col s 0)))
+		(s (matmul s (transpose s))) (s (matmul s s)) (x (matmul s x)) (g (matmul (transpose g) g))
+		(u (matmul s u)) (g (contract (k) (i j) (g k i) (g j k))) (u (matmul s (scale (vector-ref u 3) v))))])
     (check-computed `(,set ,@y+e)))
   (for ([form '((array-mul! u 2.0) (array-div! x (array-ref w 0)) (array-mul! t (+ 1.0 (array-ref w 1)))
 		(array-set! x 1 2 5.0) (array-inc! t 1 0 (- c 1) (array-sum u)) (array-div! g 0 0 (array-dot u v))
 		(row-inc! x 2 w) (row-dec! x (- n 1) (scale 3.0 (row y 0))) (col-inc! x 1 u) (col-dec! g 0 (+ w 1.0))
 		(row-inc! t 2 1 (scale 0.5 (row r 0 1))) (col-dec! t 1 4 (+ w (col r 0 0)))
-		(array-gather! u v which) (array-permute! u which)
+		(array-gather! u v which) (array-permute! u which) (array-gather! u u which)
+		(row-inc! s 1 (col s 2)) (row-dec! s 2 (row s 1)) (col-inc! g 0 (scale (array-ref g 0 0) (row g 2)))
+		(row-inc! g 1 (slice (row g 0) 0 3)) (col-dec! s 3 (- (row s 0) (col s 3)))
 		(range-for (i n) (range-for (j p) (array-set! y i j (array-sum (box x i j)))))
 		(range-for (i p) (range-for (j p) (array-set! g i j (array-reduce max -9.0 (box x i j)))))
 		;; a number out of an array

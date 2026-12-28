@@ -422,7 +422,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    variable's instead.  A symbol that a macro makes, by `gensym` or as a
    name in the template of a `define-syntax`, is a variable of its own,
    spelled `k1`, `k2`, .. as counted in each function: the C++ of a
-   function does not depend on what stands around it.  The oracle shares
+   function does not depend on what stands around it.  What a macro wants
+   evaluated once it gives a name; one that makes no difference goes again
+   (`without-idle-names`), and the loop reads as if written by hand.  The oracle shares
    the layer's definitions and nothing else of this: Racket expands there.
 2. **What C++ would read differently** (`same-in-cxx`, `rewrite-cxx.scm`)
    -- source-to-source passes on the expanded program, each leaving it

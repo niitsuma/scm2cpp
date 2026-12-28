@@ -4,7 +4,12 @@
 ;; loop, the two- and three-argument range-for, the whole-vector
 ;; forms: array-dot, range-sum, array-dec-scaled!, and the *= /=
 ;; updates array-mul!/array-div! by a cell, a scalar, a vector and a
-;; matrix expression.
+;; matrix expression, and forms whose right side reads the array that is
+;; written, or calls a function: all of it is evaluated once, before.
+
+(define calls 0)
+(define (factor x) (set! calls (+ calls 1)) x)
+(define (cell i) (set! calls (+ calls 10)) i)
 
 (define (main)
   (let ((rows 3) (cols 2))
@@ -84,5 +89,23 @@
         (array-inc! s2 a)
         (array-mul! s2 s2)
         (array-div! s2 2.0)
-        (display (array-sum (sub s2 0 3 0 2))) (newline))))
+        (display (array-sum (sub s2 0 3 0 2))) (newline)
+        ;; the array on both sides: a number of it, a column into a row
+        (array-set! x 0 2.0)
+        (array-set! x 1 6.0)
+        (array-div! x (array-ref x 0))
+        (display (array-ref x 0)) (display " ") (display (array-ref x 1)) (newline)
+        (array-inc! x (- x (array-sum x)))
+        (display (array-ref x 0)) (display " ") (display (array-ref x 1)) (newline)
+        (with-arrays ((q (2 2)))
+          (let ((q (vector 1.0 2.0 3.0 4.0)))
+            (row-inc! q 1 (col q 0))
+            (col-dec! q 1 (scale (array-ref q 0 1) (row q 1)))
+            (range-for (i 4) (display (vector-ref q i)) (display " "))
+            (newline)
+            ;; a function in a number, and in the index of a cell
+            (array-inc! x (scale (factor 0.5) (row q 0)))
+            (array-mul! x (cell 1) 4.0)
+            (display (array-ref x 0)) (display " ") (display (array-ref x 1)) (newline)
+            (display calls) (newline))))))
   0)

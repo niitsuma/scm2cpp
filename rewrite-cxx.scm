@@ -44,7 +44,7 @@
 (provide same-in-cxx note-big-elements
          ;; the passes one by one, for tests
          list-elements tables-by-name idle-sets-out own-functions-apart fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters names-by-let keep-replaced-vectors assigned-parameters moving-assignments value-or do-results
-         order-arguments distinct-names locals-off-globals globals-first
+         order-arguments effects-in distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
          vref-root vref-depth may-be-same? puts-another? fresh-vector? sexp-has? flatten-symbols param-names names-bound-in
          walk-forms walk-in-order map-subexprs program-forms with-forms with-names value-tails vector-variables vector-operators
@@ -1766,15 +1766,15 @@
     [(list* 'do bs (list t r1 r2 rs ...) body) `(do ,bs (,t (begin ,r1 ,r2 ,@rs)) ,@body)]
     [x x]))
 
-;; Scheme (Racket) evaluates arguments from left to right; C++ leaves the
-;; order open, and evaluates the right side of an assignment first.  A
-;; call whose arguments affect one another gets them bound in order:
-;;   (g (tick) (tick))  ->  (let* ((a (tick)) (b (tick))) (g a b))
-;; Effects are the variables an expression assigns, %vec for a write
-;; into a container it did not make, %io for output.
-;;[ja] 引数の評価順。C++ では不定なので、副作用が互いに影響する引数だけ
-;;[ja] let* で左から順に束縛する。影響しなければ何も変えない。
-(define (order-arguments prog)
+;; What evaluating an expression of PROG does that another one can see: the
+;; variables it assigns, %vec for a write into a container it did not make,
+;; %io for output.  Two procedures: (effects E) is the list of these, what the
+;; functions called do included, and (seen-by? E EFFECTS) asks whether E may
+;; have another value after them.
+;;[ja] 式の評価が残す影響。(effects E) は、代入する変数、自分で作ったのではない配列などへの
+;;[ja] 書き込み(%vec)、出力(%io)の一覧で、呼ぶ関数の分も含む。(seen-by? E EFFECTS) は、
+;;[ja] その影響で E の値が変わりうるか。
+(define (effects-in prog)
   (define table (make-hasheq))		; function name -> effects
   (define closure-effects '())
   (define bodies '())			; (name-or-#f ps body), every function of the program
@@ -1834,13 +1834,46 @@
     (match e
       [(? symbol?) (and (memq e eff) #t)]
       [(? (lambda (x) (not (pair? x)))) #f]
-      [(list* (or 'quote 'lambda 'delay 'vector-length) _) #f]
+      [(list* (or 'quote 'lambda 'delay) _) #f]
+      [(list 'vector-length (? symbol? v)) (seen-by? v eff)]
       [(list* (or 'vector-ref 'list-ref 'car 'cdr 'hash-ref 'hash-count 'hash-has-key? 'string-ref 'vector-copy 'scm2cpp-kept) es)
        (or (and (memq '%vec eff) #t) (ormap (lambda (x) (seen-by? x eff)) es))]
       [(list* (? symbol? h) es)
        (or (and (or (hash-has-key? table h) (hash-ref bound h #f)) #t)
 	   (and (list? es) (ormap (lambda (x) (seen-by? x eff)) es)))]
       [_ #t]))
+  (for-each collect forms)
+  (for* ([f forms] [x (names-bound-in f)]) (hash-set! bound x #t))
+  ;; a top-level function's own name is no closure
+  (for ([f forms]) (match f [(list* 'define (cons n _) _) (hash-remove! bound n)] [_ (void)]))
+  (for ([b bodies]) (when (car b) (hash-set! table (car b) '())))
+  (define values-used
+    (let ([h (make-hasheq)])
+      (for ([f forms])
+	(let walk ([e f])
+	  (map-subexprs (lambda (x) (if (symbol? x) (hash-set! h x #t) (walk x)) x) e)
+	  (void)))
+      h))
+  (let loop ()
+    (define before (list (hash-copy table) closure-effects))
+    (for ([b bodies])
+      (let ([eff (effects `(let ,(map (lambda (p) (list p 0)) (param-names (cadr b))) ,@(caddr b)))])
+	(when (car b) (hash-update! table (car b) (lambda (o) (union eff o))))
+	(when (or (not (car b)) (hash-ref values-used (car b) #f))
+	  (set! closure-effects (union eff closure-effects)))))
+    (unless (and (= (length closure-effects) (length (cadr before)))
+		 (for/and ([(k v) table]) (= (length v) (length (hash-ref (car before) k)))))
+      (loop)))
+  (values effects seen-by?))
+
+;; Scheme (Racket) evaluates arguments from left to right; C++ leaves the
+;; order open, and evaluates the right side of an assignment first.  A
+;; call whose arguments affect one another gets them bound in order:
+;;   (g (tick) (tick))  ->  (let* ((a (tick)) (b (tick))) (g a b))
+;;[ja] 引数の評価順。C++ では不定なので、副作用が互いに影響する引数だけ
+;;[ja] let* で左から順に束縛する。影響しなければ何も変えない。
+(define (order-arguments prog)
+  (define-values (effects seen-by?) (effects-in prog))
   (define not-a-call
     '(quote quasiquote lambda define let let* letrec letrec* do cond case if when unless begin and or not set!
       delay force make-promise display newline memo-call memo-range cons-stream))
@@ -1897,32 +1930,7 @@
 			`(begin ,@(map (lambda (b) (cons 'define (cdr b))) bs) ,call)
 			`(let* ,(map cdr bs) ,call)))))]))]
       [_ (map-subexprs (lambda (x) (in-order x loops header?)) e)]))
-  (for-each collect forms)
-  (for* ([f forms] [x (names-bound-in f)]) (hash-set! bound x #t))
-  ;; a top-level function's own name is no closure
-  (for ([f forms]) (match f [(list* 'define (cons n _) _) (hash-remove! bound n)] [_ (void)]))
-  (for ([b bodies]) (when (car b) (hash-set! table (car b) '())))
-  (define values-used
-    (let ([h (make-hasheq)])
-      (for ([f forms])
-	(let walk ([e f])
-	  (map-subexprs (lambda (x) (if (symbol? x) (hash-set! h x #t) (walk x)) x) e)
-	  (void)))
-      h))
-  (let loop ()
-    (define before (list (hash-copy table) closure-effects))
-    (for ([b bodies])
-      (let ([eff (effects `(let ,(map (lambda (p) (list p 0)) (param-names (cadr b))) ,@(caddr b)))])
-	(when (car b) (hash-update! table (car b) (lambda (o) (union eff o))))
-	(when (or (not (car b)) (hash-ref values-used (car b) #f))
-	  (set! closure-effects (union eff closure-effects)))))
-    (unless (and (= (length closure-effects) (length (cadr before)))
-		 (for/and ([(k v) table]) (= (length v) (length (hash-ref (car before) k)))))
-      (loop)))
-  (if (and (null? closure-effects) (for/and ([(k v) table]) (null? v))
-	   (not (sexp-has? prog '(set! vector-set! hash-set!))))
-      prog
-      (with-forms prog (map (lambda (f) (in-order f '())) forms))))
+  (with-forms prog (map (lambda (f) (in-order f '())) (program-forms prog))))
 
 ;; Two names of one function, or one of them the program's, that C++
 ;; would spell alike -- a-b and a_b, ok and ok! -- and functions named
@@ -2138,6 +2146,24 @@
   (check-match (run '(begin (define (f v p) (+ (vector-ref v 0) (force p))) (define (g v) (f v (delay (begin (vector-set! v 0 5.0) 2.0))))))
                `(begin (define (f v p) (let* ((,a (vector-ref v 0)) (,b (force p))) (+ ,a ,b))) ,_))
   (let ([p '(begin (define (f v p) (+ (vector-ref v 0) (force p))) (define (g v) (f v (delay 2.0))))]) (check-equal? (run p) p))
+  ;; ... the length of a vector, too, if its variable is given another one
+  (define (with-length-first . body)
+    (last (run `(begin (define w (vector 1 2)) (define (change! n) ,@body n) (define (f n) (+ (vector-length w) (change! n)))))))
+  (check-match (with-length-first '(set! w (make-vector n 0)))
+               `(define (f n) (let* ((,a (vector-length w)) (,b (change! n))) (+ ,a ,b))))
+  (check-equal? (with-length-first '(vector-set! w 0 n)) '(define (f n) (+ (vector-length w) (change! n))))
+  ;; what evaluating an expression does, and what may have another value then
+  (let-values ([(effects seen-by?)
+                (effects-in '(begin (define count 0) (define (tick) (set! count (+ count 1)) count) (define (put v) (vector-set! v 0 1))
+                                    (define (show x) (display x) x) (define (more x) (+ x 1))))])
+    (for ([e '((tick) (put v) (show 1) (more 2) (set! v w) (let ((v 1)) (set! v 2)) (let ((u (vector 1))) (vector-set! u 0 2)) (lambda () (tick)))]
+          [does '((count) (%vec) (%io) () (v) () () ())])
+      (check-equal? (effects e) does (~s e)))
+    (for ([does '((count) (v) (%vec))]
+          [seen '((count (more count) (vector-ref v count)) (v (+ (vector-length v) 1) (vector-ref v 0)) ((vector-ref v 0) (vector-copy v)))]
+          [not-seen '((v (+ v 1) (vector-ref v 0) (lambda () count) 2) (count (* w 2) (vector-ref w 0)) (v (vector-length v) (* count 2)))])
+      (for ([e seen]) (check-true (seen-by? e does) (~s e does)))
+      (for ([e not-seen]) (check-false (seen-by? e does) (~s e does)))))
   ;; a variable goes before the function that reads it, unless a definition
   ;; that it would pass may change what its value reads
   (check-equal? (run '(begin (define (f i) (* d i)) (define c 2.0) (define d (* c 3.0))))

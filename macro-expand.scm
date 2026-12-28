@@ -18,7 +18,7 @@
 
 (provide expand-macros)
 
-(require "scope.scm" (only-in "array-macros.scm" layer-macros))
+(require "scope.scm" (only-in "array-macros.scm" layer-macros) (only-in "rewrite-cxx.scm" effects-in))
 
 (define (expand-macros forms #:layer [layer layer-macros])
   (define-values (definitions program) (partition macro-definition? forms))
@@ -26,7 +26,7 @@
   (define (expansion use)
     (define macro (hash-ref macros (car use) #f))
     (if macro (open macro use) use))
-  (cdr (unresolve-scopes (name-the-made (resolve-scopes (cons 'begin program) expansion)))))
+  (cdr (unresolve-scopes (name-the-made (without-idle-names (resolve-scopes (cons 'begin program) expansion))))))
 
 (define (open macro use)
   (with-handlers ([exn:fail? (lambda (e) (error 'scm2cpp "macro expansion failed: ~a\n  in ~.s" (exn-message e) use))])
@@ -91,12 +91,64 @@
       [(cons a d) (cons (walk a) (walk d))]
       [_ (syntax->datum (datum->syntax #f x))])))
 
+;; A macro gives a name to whatever it wants evaluated once, and its loops
+;; count by names of their own.  A name that makes no difference goes, and the
+;; loop is the one that would be written by hand:
+;;
+;;   (let ((x1 y)) E)                nothing in E changes y, or x1: y for x1
+;;   (let ((x1 (- y 1))) E)          and so here, if E has x1 in one place
+;;   (do ((k1 0 (+ k1 1))) (T)       nothing in E changes i: i for k1
+;;     (let ((i k1)) E))
+;;[ja] マクロは、一度だけ評価したい値に名前を付け、ループは自分の変数で数える。
+;;[ja] あってもなくても同じ名前は取り除いて、手で書いたのと同じループに戻す。
+(define (without-idle-names program)
+  (define-values (effects seen-by?) (effects-in program))
+  (define instead (make-hasheq))	; a name that goes -> what is in its place
+  (define (made? x) (and (symbol? x) (scope-binding x) (not (symbol-interned? (binding-name (scope-binding x))))))
+  (define (arithmetic? e)
+    (match e
+      [(? pair?) (and (memq (car e) '(+ - * quotient vector-length)) (andmap arithmetic? (cdr e)))]
+      [_ (or (symbol? e) (number? e))]))
+  (define (idle? b body)
+    (match b
+      [(list (? made? x) (? arithmetic? e))
+       (and (or (not (pair? e)) (= 1 (count (lambda (y) (eq? x y)) (flatten body))))
+            (not (assigned? x body)) (not (held? x body)) (not (seen-by? e (effects `(begin ,@body)))))]
+      [_ #f]))
+  (define (scope bindings body)
+    (if (and (null? bindings) (= 1 (length body))) (first body) `(let ,bindings ,@body)))
+  (let walk ([e program])
+    (match e
+      [(? symbol?) (hash-ref instead e e)]
+      [`(quote ,_) e]
+      [`(let ,(? list? bindings) ,body ...) #:when (ormap (lambda (b) (idle? b body)) bindings)
+       (define-values (idle kept) (partition (lambda (b) (idle? b body)) bindings))
+       (for ([b idle]) (hash-set! instead (first b) (walk (second b))))
+       (scope (walk kept) (walk body))]
+      [`(do ((,(? made? k) ,lo ,step)) ,test (let (,b ... (,(? symbol? i) ,k) ,c ...) ,body ...)) #:when (not (assigned? i body))
+       (hash-set! instead k i)
+       (map walk `(do ((,k ,lo ,step)) ,test ,(scope (append b c) body)))]
+      [(? list?) (map walk e)]
+      [(cons a d) (cons (walk a) (walk d))]
+      [_ e])))
+
+(define (assigned? x e)
+  (match e
+    [`(set! ,y ,v) (or (eq? x y) (assigned? x v))]
+    [(cons a d) (or (assigned? x a) (assigned? x d))]
+    [_ #f]))
+;; by a function that E makes: it may be called when E is done
+(define (held? x e)
+  (match e
+    [(or `(,(or 'lambda 'delay 'cons-stream) . ,_) `(define (,_ . ,_) . ,_) `(let ,(? symbol?) . ,_)) (and (memq x (flatten e)) #t)]
+    [(cons a d) (or (held? x a) (held? x d))]
+    [_ #f]))
+
 ;; PROGRAM, its scopes resolved, with a spelling for each symbol that a macro
 ;; made: k1, k2, .., counted in each function, so that a function reads the
-;; same whatever stands around it.  One that is bound nowhere is the
-;; program's function, or the builtin, of its spelling.
+;; same whatever stands around it.
 ;;[ja] マクロが作った記号に綴りを付ける(k1、k2、..)。関数ごとに数えるので、ほかの関数が
-;;[ja] 変わっても同じ名前になる。どこにも束縛のない記号は、その綴りの大域の関数か組み込み。
+;;[ja] 変わっても同じ名前になる。
 (define (name-the-made program)
   (define taken (list->mutable-seteq (map scope-spelling (filter symbol? (flatten program)))))
   (define numbers (make-hash))		; (function . stem) -> the last one given
@@ -109,7 +161,7 @@
                   name])))
   (define (named s)
     (define b (scope-binding s))
-    (cond [(not b) (string->symbol (symbol->string s))]
+    (cond [(not b) (string->symbol (symbol->string s))]	; quoted
           [(symbol-interned? (binding-name b)) s]
           [else (scope-respell s (spelling s (binding-owner b)))]))
   (define names (make-hasheq))
@@ -130,6 +182,29 @@
        ,sum))
   (check-equal? (expanded (total 'f 'v) (total 'g 'k1))
                 `((define (f v n) ,(loop 'v 'sum1 'k2)) (define (g k1 n) ,(loop 'k1 'sum1 'k2))))
+  ;; a name for a value stays where the value could be another by the next
+  ;; round, and the counter's own where the body assigns the variable; else the
+  ;; loop is the one written by hand
+  (define (summed clause . body) (expanded `(define (f n v w) (for/sum (,clause) ,@body))))
+  (define (as-loop counter lo hi next #:names [names '()] #:reads [reads '()])
+    (define step `(set! sum1 (+ sum1 ,next)))
+    `((define (f n v w)
+        (let ((sum1 0) ,@names)
+          (do ((,counter ,lo (+ ,counter 1))) ((>= ,counter ,hi)) ,(if (null? reads) step `(let ,reads ,step)))
+          sum1))))
+  (check-equal? (summed '(i (in-range (- n 1))) 'i) (as-loop 'i 0 '(- n 1) 'i))
+  (check-equal? (summed '(x (in-vector v)) '(* x n)) (as-loop 'k1 0 '(vector-length v) '(* x n) #:reads '((x (vector-ref v k1)))))
+  (check-equal? (summed '(i (in-range (- n 1))) '(set! n 9) 'i)
+                (as-loop 'i 0 'bound1 '(let () (set! n 9) i) #:names '((bound1 (- n 1)))))
+  (check-equal? (summed '(i (in-range (vector-ref w 0))) '(vector-set! w 0 i) 'i)
+                (as-loop 'i 0 'bound1 '(let () (vector-set! w 0 i) i) #:names '((bound1 (vector-ref w 0)))))
+  (check-equal? (summed '(x (in-vector v)) '(set! v w) 'x)
+                (as-loop 'k1 0 '(vector-length vec1) '(let () (set! v w) x) #:names '((vec1 v)) #:reads '((x (vector-ref vec1 k1)))))
+  (check-equal? (summed '(i (in-range n)) '(set! i (* i i)) 'i)
+                (as-loop 'k1 0 'n '(let () (set! i (* i i)) i) #:reads '((i k1))))
+  ;; a function that a macro makes has the value of the time it was made
+  (check-equal? (expanded '(define-syntax-rule (constantly e) (let ((t e)) (lambda () t))) '(define (f x) (constantly x)))
+                '((define (f x) (let ((t1 x)) (lambda () t1)))))
   ;; ways to define a macro; the place does not matter, the names of the
   ;; program's own functions go before the layer's
   (for ([definition (list square

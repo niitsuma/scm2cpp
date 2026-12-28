@@ -104,7 +104,12 @@
       (record! u x kind owner fn index)
       u))
   (define (extend env xs us) (append (map cons xs us) env))
-  (define (look x env) (cond [(assq x env) => cdr] [else x]))
+  ;; what X means here; a symbol that a macro made, and that nothing binds, is
+  ;; the program's function, or the builtin, of its spelling
+  (define (look x env)
+    (cond [(assq x env) => cdr]
+          [(or (symbol-interned? x) (hash-has-key? tab x)) x]
+          [else (string->symbol (symbol->string x))]))
   (define (rename-formals ps env)
     (cond [(pair? ps) (cons (rename-formals (car ps) env) (rename-formals (cdr ps) env))]
           [(symbol? ps) (look ps env)]

@@ -65,6 +65,23 @@
 (define-base ten add-ten 10)
 (define-base two add-two 2)
 
+;; a for loop evaluates its bounds and its vector once, before the accumulator
+;; is there; of nested clauses a later one's at each entry.  The body may
+;; assign their variables, the loop's own too, and so may what it calls.
+(define kept (make-vector 40 1))
+(define used 3)
+(define (keep! x) (vector-set! kept used x) (set! used (+ used 1)) x)
+(define (kept-again) (for/sum ((i (in-range used))) (keep! (+ i (vector-ref kept i)))))
+(define-macro (bump! x) `(set! ,x (+ ,x 1)))
+(define (bound-moves n) (for/fold ((s 0)) ((i (in-range n))) (bump! n) (if (> s 50) s (+ s 1))))
+(define (bound-written v) (for/sum ((i (in-range (vector-ref v 0)))) (vector-set! v 0 1) i))
+(define (outer-name acc) (for/fold ((acc 0)) ((i (in-range acc))) (+ acc i)))
+(define (counter-moves n) (for/sum ((i (in-range n))) (bump! i) (* i i)))
+(define (both-move v) (for/fold ((s 0)) ((i (in-range 10)) (x (in-vector v 1))) (set! i (+ i x)) (+ s i)))
+(define (vector-moves v w) (for/sum ((x (in-vector v))) (set! v w) x))
+(define (later-bound n) (for*/fold ((acc 1)) ((i (in-range n)) (j (in-range acc))) (+ acc 1)))
+(define (no-clause x) (for/fold ((a 1)) () (+ a x)))
+
 (define (main)
   (display (nine)) (newline)
   (display (called plus-one 4)) (newline)
@@ -88,4 +105,13 @@
   (display (+ (tenfold 5) (tenfold 1))) (newline)
   (display (rounds 5)) (newline)
   (display (squares 4)) (newline)
-  (display (+ (* 100 (add-ten 1)) (add-two ten))) (newline))
+  (display (+ (* 100 (add-ten 1)) (add-two ten))) (newline)
+  (display (kept-again)) (display " ") (display used) (newline)
+  (display (bound-moves 5)) (newline)
+  (display (bound-written (vector 4 7))) (newline)
+  (display (outer-name 5)) (newline)
+  (display (counter-moves 4)) (newline)
+  (display (both-move (vector 1 2 3))) (newline)
+  (display (vector-moves (vector 1 2 3) (vector 10 20 30 40))) (newline)
+  (display (later-bound 3)) (newline)
+  (display (no-clause 2)) (newline))

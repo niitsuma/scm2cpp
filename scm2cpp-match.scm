@@ -4154,7 +4154,7 @@
   (require (submod "scope.scm" test) (submod "array-macros.scm" test) (submod "macro-expand.scm" test) (submod "rewrite-cxx.scm" test)
 	   (submod "rewrite-forms.scm" test) (submod "held-vectors.scm" test) (submod "closure-boxes.scm" test) (submod "shape-templates.scm" test)
 	   (submod "write-analysis.scm" test) (submod "vector-flow.scm" test) (submod "loop-dependence.scm" test)
-	   (submod "integral-image.scm" test) (submod "sexp-walk.scm" test)))
+	   (submod "integral-image.scm" test) (submod "sexp-walk.scm" test) (submod "rewrite-blas.scm" test)))
 (module+ test
   (require racket/runtime-path)
   (define (translate src types)

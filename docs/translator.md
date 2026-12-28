@@ -559,7 +559,19 @@ scalar multiple named as such.  A *matrix expression* is a declared
 2-D name or `(+ - *)` and `(scale c m)` over such.  The expression
 tree stays visible until expansion, so the derivation can act on the
 algebra: `y -= coef*u` is `(array-dec! y (scale coef u))`, not a fused
-primitive hiding its own structure.  The `matmul` forms are what the
+primitive hiding its own structure.
+
+A form is evaluated as numpy evaluates it: the right side is what it was
+before the array on the left is given anything.  `(array-div! u (vector-ref
+u 0))` divides all of `u` by one number, `(row-inc! g 1 (col g 0))` adds
+the column as it stood, `(array-set! g (matmul g g))` is the square of `g`.
+Where a loop would read elements that it has already written, the right side
+is made in an array of its own first; `(array-inc! u (scale c v))` needs
+none.  An index, or a number in an expression, is evaluated once, whatever it
+calls, and so are the bounds and the vector of a `for` clause.  Two names are
+taken for two arrays, as BLAS takes them.
+
+The `matmul` forms are what the
 derivation writes for the products it hoists, and what `--blas` /
 `--cublas` replace by one library call each (the loop nest is the
 meaning; the call is the same product from a library).

@@ -34,6 +34,16 @@
     (array-set! w (contract (k) (l i j) (e l i k) (e l j k)))
     0))
 
+;; a product into one of its operands: the operand is what it was before
+(define (into-operands g h n p)
+  (with-arrays ((g (n n)) (h (p n)))
+    (array-set! g (matmul g (transpose g)))    ; g = g g'
+    (array-inc! h (matmul h g))                ; h += h g
+    (array-set! g (contract (k) (i j) (g k i) (g k j)))     ; g = g' g
+    (array-dec! g (matmul (transpose h) h))    ; no operand is written: g -= h' h
+    (array-mul! g (matmul g (- g (scale 0.5 g))))
+    0))
+
 (define (main)
   (let ((n 4) (p 3) (q 2)
         (a (vector 1.0 2.0 0.0 -1.0
@@ -73,4 +83,10 @@
     (newline)
     (do ((i 0 (+ i 1))) ((= i 18)) (display (vector-ref w i)) (display " "))
     (newline)
+    (let ((g (vector 0.5 1.0 0.25 -0.5)) (h (vector 1.0 0.0 0.5 0.5 -1.0 0.0)))
+      (into-operands g h 2 3)
+      (do ((i 0 (+ i 1))) ((= i 4)) (display (vector-ref g i)) (display " "))
+      (newline)
+      (do ((i 0 (+ i 1))) ((= i 6)) (display (vector-ref h i)) (display " "))
+      (newline))
     0))

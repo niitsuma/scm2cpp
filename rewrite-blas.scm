@@ -304,30 +304,64 @@
                                        (wrapl (wrapr `(blas-gemm! ,y ,dl ,dr ,alpha ,beta ,ta ,tb ,m ,n ,k))))))]
                              [else #f])))))))))
 
+  (define (update? op) (memq op '(array-set! array-inc! array-dec! array-mul! array-div!)))
   (define (stmt e decls device ro)
     (match e
-      [`(,(and op (or 'array-set! 'array-inc! 'array-dec!)) ,(? symbol? y) (matmul ,a ,b))
+      [`(,(? update? op) ,(? symbol? y) (matmul ,a ,b))
        #:when (assq y decls)
        (let ([c (matmul->contract a b decls)])
          (if c (stmt `(,op ,y ,c) decls device ro) e))]
-      [`(,(and op (or 'array-set! 'array-inc! 'array-dec!)) ,(? symbol? y)
-         (contract ,(? list? ks) ,(? list? ys) ,oa ,ob))
+      ;; y *= a b, y /= a b, and a product that reads y itself, y = y b: the
+      ;; product goes to a temporary of y's shape first (array-macros.scm does
+      ;; the same when nothing is lowered), and the array-set! of that
+      ;; temporary is lowered
+      [`(,(? update? op) ,(? symbol? y)
+         ,(and product `(contract ,(? list? ks) ,(? list? ys) ,(and oa `(,a ,_ ...)) ,(and ob `(,b ,_ ...)))))
        #:when (assq y decls)
-       (or (lower-contract op y ks ys oa ob decls device ro) e)]
-      ;; y *= a b, y /= a b: the product goes to a temporary of y's
-      ;; shape first (array-macros.scm does the same when nothing is
-      ;; lowered), and the array-set! of that temporary is then lowered
-      ;; by the clauses above
-      [`(,(and op (or 'array-mul! 'array-div!)) ,(? symbol? y) (,(or 'matmul 'contract) ,_ ...))
-       #:when (assq y decls)
-       (let* ([d (decl-dims y decls)] [tmp (gensym 'prod)])
-         (stmt `(let ((,tmp (make-vector ,(prod d) 0.0)))
-                  (with-arrays ((,tmp ,d))
-                    (array-set! ,tmp ,(caddr e))
-                    (,op ,y ,tmp)))
-               decls device ro))]
+       (cond [(or (memq op '(array-mul! array-div!)) (memq y (flatten (list a b)))) ; (a label may have y's name)
+              (let* ([d (decl-dims y decls)] [tmp (gensym 'prod)])
+                (stmt `(let ((,tmp (make-vector ,(prod d) 0.0)))
+                         (with-arrays ((,tmp ,d))
+                           (array-set! ,tmp ,product)
+                           (,op ,y ,tmp)))
+                      decls device ro))]
+             [else (or (lower-contract op y ks ys oa ob decls device ro) e)])]
       [`(with-arrays ,(? list? inner) ,body ...) (scope inner body decls)]
       [(? pair?) (map (lambda (s) (stmt s decls device ro)) e)]
       [_ e]))
 
   (map walk forms))
+
+(module+ test
+  (require rackunit)
+  ;; what a statement is lowered to where every operation is declared, the
+  ;; numbers of the made names taken off: G and K are (n n), X is (n p)
+  (define (lowered form)
+    (match-define `((with-arrays ,_ ,e))
+      (lower-blas-forms `((with-arrays ((g (n n)) (k (n n)) (x (n p)) (u (n)) (v (p))) ,form)) (lambda (op) #t)))
+    (let walk ([e e])
+      (cond [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
+            [(and (symbol? e) (not (symbol-interned? e)))
+             (string->symbol (regexp-replace #px"[0-9]+$" (symbol->string e) ""))]
+            [else e])))
+  (define-syntax-rule (check-lowered [form e] ...) (begin (check-equal? (lowered 'form) 'e) ...))
+  (check-lowered
+   [(array-set! g (matmul x (transpose x))) (blas-syrk! g x 1.0 0.0 0 n p)]
+   [(array-dec! u (matmul x v)) (blas-gemv! u x v -1.0 1.0 0 n p)]
+   [(array-inc! g (contract (l) (i j) (x i l) (x j l))) (blas-syrk! g x 1.0 1.0 0 n p)]
+   ;; a label is no array, though it is spelled like one
+   [(array-set! k (contract (k) (i j) (x i k) (x j k))) (blas-syrk! k x 1.0 0.0 0 n p)]
+   ;; Y in its own product, and Y scaled by a product: the product is made first
+   [(array-set! g (matmul g k))
+    (let ((prod (make-vector (* n n) 0.0)))
+      (with-arrays ((prod (n n)))
+        (blas-gemm! prod g k 1.0 0.0 0 0 n n n)
+        (array-set! g prod)))]
+   [(array-div! g (matmul x (transpose x)))
+    (let ((prod (make-vector (* n n) 0.0)))
+      (with-arrays ((prod (n n)))
+        (blas-syrk! prod x 1.0 0.0 0 n p)
+        (array-div! g prod)))]
+   ;; no contraction, and no form of one
+   [(array-set! g k) (array-set! g k)]
+   [(array-set! g (contract (l) (i j) x x)) (array-set! g (contract (l) (i j) x x))]))
