@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=460 FAIL=0 (394 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=464 FAIL=0 (398 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -239,10 +239,10 @@ $ racket scm2cpp-file.scm -t scm2c.typ --llm-hints "ask-local -n 100" sample.scm
 ```
 
 When several statements of one sequence are box-sum nests over the same
-array and the analysis can show the span between them is write-free for
-that array -- no `set!`, no `vector-set!`, no call that reaches it through
-a parameter some function writes to -- one table is built at the first
-nest and shared by the rest. A write in between simply keeps the nests
+array and the analysis can show that nothing between them changes that
+array -- by its name or another one, as a row of an array or an entry of a
+table it was put into, in a function called, or by giving the name another
+array -- one table is built at the first nest and shared by the rest. A write in between simply keeps the nests
 separate, each with its own table. The same per-function write analysis
 also marks container parameters a function never writes as `const ... &`
 in the generated signature.
@@ -632,7 +632,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=460 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=464 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

@@ -32,9 +32,13 @@
 ;;;;                 mentions, and those it assigns or may write into, the
 ;;;;                 functions it calls included
 ;;;;   fn-acts-unseen   the functions that do what no table tells: they
-;;;;                 print, force a promise, or call a function value that
-;;;;                 may be anything, or name a function that does
+;;;;                 force a promise, or call a function value that may be
+;;;;                 anything, or name a function that does (#t), or they do
+;;;;                 no more than print (prints)
 ;;;;
+;;;; may-change? is the question that a value kept for later has to ask, a
+;;;; table of sums (rewrite-rangefold.scm, integral-image.scm): does this code
+;;;; leave that vector as it is?
 ;;;; The statements of the top level, and the values of its definitions, are
 ;;;; main's in all of these.  The tables of write-analysis.scm come first
 ;;;; (compute-param-liveness!).
@@ -52,21 +56,24 @@
 ;;[ja] 大域変数どうしの関係はどの関数でも成り立つ。表・リスト・promise・箱の配列が持つベクタと、関数が箱で返す
 ;;[ja] ベクタは、どの 2 つも同じかもしれないので、まとめて in-holders という 1 つの名前で呼び、大域変数として扱う。
 ;;[ja] fn-globals-*: 関数が(呼び出し先も含めて)触る大域変数と、書く大域変数。
-;;[ja] fn-acts-unseen: 表に出ないことをする関数。出力、promise の force、中身の分からない関数値の呼び出し。
+;;[ja] fn-acts-unseen: 表に出ないことをする関数。promise の force と、中身の分からない関数値の呼び出しは #t、出力だけなら prints。
+;;[ja] may-change?: この式はあのベクタを書き換えることがあるか。あとで使うために取っておく値(和の表)が問う。
 ;;[ja] トップレベルの文と定義の値は main のものとする。write-analysis.scm の表が先に要る。
 
 (require (only-in "rewrite-cxx.scm" vref-root sexp-has? flatten-symbols value-tails map-subexprs program-forms names-bound-in))
-(require (only-in "write-analysis.scm" row-alias-root alias-roots value-names value-roots non-mutating-heads kind-by-type))
+(require (only-in "write-analysis.scm" row-alias-root row-roots alias-roots value-names value-roots non-mutating-heads kind-by-type
+                  stmt-writes? mutation-summary top-function-forms top-other-forms))
+(require (only-in "custom-binding.scm" binding-op?))
 (require (only-in "alpha-conv.scm" translated-primitive?))
 
-(provide follow-vectors! one-vector in-holders fn-globals-read fn-globals-written fn-acts-unseen output-heads calling-heads)
+(provide follow-vectors! one-vector may-change? in-holders fn-globals-read fn-globals-written fn-acts-unseen output-heads calling-heads)
 
 (define in-holders '|what a holder has|)
 (define same-vector (make-hasheq))      ; function, or #t for every function -> name -> names
 (define given (make-hasheq))            ; function -> name -> (group . name) ..
 (define fn-globals-read (make-hasheq))
 (define fn-globals-written (make-hasheq))
-(define fn-acts-unseen (make-hasheq))   ; function -> #t
+(define fn-acts-unseen (make-hasheq))   ; function -> #t, or prints
 (define classes (make-hash))            ; (function . name) -> what ONE-VECTOR found
 (define (near table f x) (hash-ref (hash-ref table f #hasheq()) x '()))
 (define output-heads '(display write newline write-string print))
@@ -90,6 +97,65 @@
         (for* ([t (list f #t)] [y (near same-vector t x)]) (reach y through))
         (for ([g (near given f x)] #:unless (memq (car g) through)) (reach (cdr g) (cons (car g) through))))))
   (reverse found))
+
+;; May E, in the function F, change the vector X, or give the name X another?
+;; By one of the vector's names, in a function that E calls, in one of F's own
+;; that E calls as a value, or in one that may be anything.
+;;[ja] 関数 f の中の式 e が、ベクタ x を書き換えるか、名前 x に別のベクタを入れることがあるか。別の名前を通した
+;;[ja] 書き込みも、呼び出した関数がする書き込みも数える。中身の分からない関数を呼ぶなら、あるとする。
+(define (may-change? e x f)
+  (define names (remove-duplicates (append-map (lambda (r) (one-vector f r)) (row-roots x f))))
+  (define (program-function? g) (hash-has-key? mutation-summary g))
+  (define (function-does? g)
+    (or (eq? (hash-ref fn-acts-unseen g #f) #t)
+        (ormap (lambda (y) (memq y names)) (hash-ref fn-globals-written g '()))))
+  (define (text-does? e)
+    (or (ormap (lambda (y) (stmt-writes? e y f)) names)
+        (and (memq in-holders names) (stmt-writes? (held-by-name e) in-holders f))
+        (ormap function-does? (filter program-function? (flatten-symbols e)))))
+  (and (or (text-does? e)
+           (and (calls-a-value? e program-function?)
+                (or (eq? (hash-ref fn-acts-unseen f #f) #t)
+                    (ormap text-does? (functions-inside (cons (hash-ref top-function-forms f #f) (if (eq? f 'main) top-other-forms '())))))))
+       #t))
+;; E with IN-HOLDERS for each vector that comes out of a holder there
+(define (held-by-name e)
+  (match e
+    [`(quote ,_) e]
+    [`(scm2cpp-unbox ,(? pair?)) in-holders]
+    [(cons a b) (cons (held-by-name a) (held-by-name b))]
+    [_ e]))
+;; Does E call what is neither a function of the program, nor a loop of E's, nor
+;; known to the translator?
+(define (calls-a-value? e program-function?)
+  (let walk ([e e] [loops '()])
+    (define (all es) (ormap (lambda (x) (walk x loops)) es))
+    (match e
+      [`(quote ,_) #f]
+      [`(let ,(? symbol? loop) ((,_ ,inits) ...) ,body ...)
+       (or (all inits) (ormap (lambda (x) (walk x (cons loop loops))) body))]
+      [`(,(or 'let 'let* 'letrec) ((,_ ,inits) ...) ,body ...) (or (all inits) (all body))]
+      [`(do ((,_ ,vs ...) ...) ,test ,body ...) (or (all (append* vs)) (all test) (all body))]
+      [`(cond ,clauses ...) (ormap all clauses)]
+      [(or `(lambda ,_ ,body ...) `(define (,_ . ,_) ,body ...)) (all body)]
+      [`(,(or 'define 'set!) ,_ ,v) (walk v loops)]
+      [`(,(? (lambda (h) (memq h calling-heads))) ,g ,es ...)
+       (or (if (symbol? g) (not (program-function? g)) (walk g loops)) (all es))]
+      [`(,(? symbol? h) ,es ...)
+       (or (eq? h 'force)
+           (not (or (memq h loops) (program-function? h) (translated-primitive? h) (memq h non-mutating-heads) (binding-op? h)))
+           (all es))]
+      [`((lambda ,_ ,body ...) ,es ...) (or (all body) (all es))]
+      [(cons (? pair?) _) #t]
+      [_ #f])))
+;; the lambdas, local functions and named lets in E, of one inside another both
+(define (functions-inside e)
+  (match e
+    [`(quote ,_) '()]
+    [(or `(lambda ,_ ,body ...) `(define (,_ . ,_) ,body ...) `(let ,(? symbol?) ,_ ,body ...))
+     (cons (cons 'begin body) (append-map functions-inside body))]
+    [(cons a b) (append (functions-inside a) (functions-inside b))]
+    [_ '()]))
 
 ;; The variables that take each other's vectors in E, (let ((t a)) (set! a b)
 ;; (set! b t) REST ..), and REST, which has no t; or #f.  No two of them are
@@ -228,7 +294,8 @@
                 (define any `(cond ,@(map (lambda (a) `(else ,a)) args) (else (scm2cpp-unbox (an element)))))
                 (for* ([a (if (memq h calling-heads) (take args 1) args)] [t (value-tails (list a))] #:when t)
                   (call! t (lambda (ps) (map (lambda (p) any) ps))))]
-               [(memq h (cons 'force output-heads)) (hash-set! fn-acts-unseen f #t)])
+               [(eq? h 'force) (hash-set! fn-acts-unseen f #t)]
+               [(memq h output-heads) (hash-ref! fn-acts-unseen f 'prints)])
          ;; a call that may write an argument, or a write form
          (unless (memq h non-mutating-heads)
            (set! touched (cons (cons f (append-map (lambda (a) (argument-names #f a)) args)) touched))
@@ -368,8 +435,9 @@
         (define old (hash-ref t f '()))
         (note! t f (hash-ref t g '()))
         (unless (= (length old) (length (hash-ref t f '()))) (set! more? #t)))
-      (when (and (hash-ref fn-acts-unseen g #f) (not (hash-ref fn-acts-unseen f #f)))
-        (hash-set! fn-acts-unseen f #t)
+      (define does (hash-ref fn-acts-unseen g #f))
+      (when (and does (not (memq (hash-ref fn-acts-unseen f #f) (list #t does))))
+        (hash-set! fn-acts-unseen f does)
         (set! more? #t)))
     (when more? (fix))))
 
@@ -462,6 +530,29 @@
            '(define (own l) (let ((k (lambda (x) (sq x)))) (let ((m (if (> 1 0) k sq))) (map m l) (map (let ((n (lambda (x) x))) n) l) (+ (k 1) (m 2) ((lambda (x) x) 3)))))
            '(define (loops n) (let turn ((k 0)) (if (< k n) (+ 1 (turn (+ k 1))) 0))))
   (check-equal? (sort (hash-keys fn-acts-unseen) symbol<?) '(calls calls-global calls-row changed forces hands maps prints through))
+  (check-equal? (map (lambda (f) (hash-ref fn-acts-unseen f)) '(prints hands forces calls-global)) '(prints prints #t #t))
+  ;; may a statement of F change its vector A?  By another name, in what it
+  ;; calls; a copy, another vector, a vector that is only read or printed are none
+  (define (changing x statements . forms)
+    (apply follow! forms)
+    (map (lambda (e) (may-change? e x 'f)) statements))
+  (define (in-body params . statements)
+    (changing 'a statements `(define (f ,@params) ,@statements) '(define top (make-vector 9 0.0)) '(define (put! v) (vector-set! v 0 1.0)) '(define (sum v) (vector-ref v 0))
+              '(define (second! u v) (put! v) (sum u)) '(define (put-top!) (vector-set! top 0 1.0)) '(define (main) (f top (make-vector 9 0.0)))))
+  (check-equal? (in-body '(a b) '(vector-set! b 0 (vector-ref a 0)) '(let ((d (vector-copy a))) (vector-set! d 0 1.0)) '(put! b) '(second! a b) '(display (sum a))) '(#f #f #f #f #f))
+  (check-equal? (in-body '(a b) '(vector-set! a 0 1.0) '(vector-fill! a 0.0) '(let ((d a)) (vector-set! d 0 1.0)) '(put! a) '(second! b a) '(put-top!)) '(#t #t #t #t #t #t))
+  (check-equal? (in-body '(a b) '(set! a (make-vector 9 1.0)) '(vector-set! b 0 1.0)) '(#t #f))
+  ;; ... in a function of F's own, as far as those write it; in one that may be anything, a promise
+  (define (by-value . statements)
+    (changing 'a statements `(define (f a b) (let ((w (lambda (i) (vector-set! a i 1.0)))) ,@statements)) '(define (sum v) (vector-ref v 0))))
+  (check-equal? (by-value '(w 0) '(for-each w (list 1 2)) '(sum a) '(let go ((i 0)) (if (< i 3) (go (+ i 1)) (sum b)))) '(#t #t #f #f))
+  (check-equal? (changing 'a '((r 0)) '(define (f a) (let ((r (lambda (i) (vector-ref a i)))) (r 0)))) '(#f))
+  (check-equal? (changing 'a '((k 0) (vector-ref a 0)) '(define (f a k) (k 0) (vector-ref a 0))) '(#t #f))
+  (check-equal? (changing 'a '((force p)) '(define (f a p) (force p) (vector-ref a 0))) '(#t))
+  ;; ... and one from a table may be any other from there
+  (check-equal? (changing 'a '((vector-set! b 0 1.0) (vector-ref b 0) (vector-set! c 0 1.0))
+                          '(define (f h c) (let ((a-box (hash-ref h 0)) (b-box (hash-ref h 1))) (let ((a (scm2cpp-unbox a-box)) (b (scm2cpp-unbox b-box))) (vector-set! b 0 1.0) (vector-ref b 0) (vector-set! c 0 1.0)))))
+                '(#t #f #f))
   ;; many loops over the same vectors: an answer in time, too many names
   ;; rather than too few
   (follow! `(define (f a b)

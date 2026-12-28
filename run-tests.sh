@@ -640,6 +640,8 @@ kernel_shows() {   # what the translator's log and the C++ must show
         changepoint)
             n=5; [ $round = tables ] || n=0
             need "the sums are not table reads under -I alone" [ "$(grep -c '^range-fold: ' "$f.log")" = $n ] || return;;
+        patterns-tables)
+            need "no table" grep -q 'scm2cpp::integral_image' "$f.hpp" || return;;
         sparse)
             need "the row pointers are not int64" grep -q 'cspan<std::int64_t> rp,' "$f.hpp" || return;;
     esac
@@ -753,6 +755,7 @@ kernel changepoint "plain tables"     # change points under the least-squares co
                                       # segment; -I must turn the five sums into reads of running-sum tables
                                       # formed before the searches (none without it: the searches' loops do not
                                       # count their trips)
+kernel patterns-tables tables         # the tables of -I while the array changes in another way than by its name
 kernel omp-template "plain omp"       # a directive inside a function template
 kernel matmul "blas cublas"           # every matmul shape the lowering knows
 kernel auto-lasso "plain blas cublas" # lasso-auto.scm: the Gram route or the residual route by n > p, the products

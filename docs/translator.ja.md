@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=460 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 394)
+$ ./run-tests.sh                         # PASS=464 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 398)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -217,10 +217,10 @@ $ racket scm2cpp-file.scm -t scm2c.typ --llm-hints ./llm-hint-cmd sample.scm
 $ racket scm2cpp-file.scm -t scm2c.typ --llm-hints "ask-local -n 100" sample.scm
 ```
 
-1 つの列の複数の文が同じ配列に対する箱和の入れ子であり、その間の区間が
-その配列について書き込み無しだと解析が示せるとき (`set!` なし、
-`vector-set!` なし、ある関数が書き込む引数を通じてそこに届く呼び出しもなし)、
-最初の入れ子で 1 つのテーブルを作り、残りが共有します。間に書き込みがあれば
+1 つの列の複数の文が同じ配列に対する箱和の入れ子であり、その間に
+その配列が変わらないと解析が示せるとき (その名前でも別の名前でも、入れた先の
+配列の行や表の値としても、呼び出した関数の中でも書かれず、名前に別の配列も
+入らない)、最初の入れ子で 1 つのテーブルを作り、残りが共有します。間に書き込みがあれば
 入れ子は単に分かれ、それぞれが自分のテーブルを持ちます。同じ関数単位の書き込み
 解析は、関数が決して書かないコンテナ引数を、生成される署名で `const ... &` と
 印づけるのにも使われます。
@@ -566,7 +566,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=460 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=464 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ

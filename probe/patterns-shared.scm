@@ -141,3 +141,71 @@
   (display "pr-row-named-in-make-vector") (newline)
   (pr-row-named-in-make-vector-main)
   0)
+
+;; pr-array-given: an array without a name, given to a function that writes one row and reads the other; also chosen by a test, from a list, in the middle of an expression
+(display "pr-array-given") (newline)
+(define (pr-array-given-f m x) (vector-set! (vector-ref m 1) 0 x) (vector-ref (vector-ref m 0) 0))
+(define (pr-array-given-g m x) (pr-array-given-f m x))
+(define (pr-array-given-run) (let ((r (make-vector 3 1.0)) (q (make-vector 3 2.0))) (vector-set! q 1 0.5) (display (pr-array-given-f (vector r r) 7.0)) (display " ") (display (pr-array-given-g (vector r r) 8.0)) (display " ") (display (pr-array-given-f (vector q r) 9.0)) (display " ") (display (pr-array-given-f (if (> (vector-ref r 0) 0.0) (vector r r) (vector q q)) 2.0)) (display " ") (display (pr-array-given-f (list-ref (list (vector r r) (vector q q)) 1) 3.0)) (display " ") (display (+ (pr-array-given-f (vector r r) 4.0) (pr-array-given-f (vector q q) 5.0)))) (newline) 0)
+(pr-array-given-run)
+
+;; pr-array-given-three-rows: three rows, of which two are one or all
+(display "pr-array-given-three-rows") (newline)
+(define (pr-array-given-three-rows-f m x) (vector-set! (vector-ref m 0) 0 x) (+ (vector-ref (vector-ref m 1) 0) (* 10.0 (vector-ref (vector-ref m 2) 0))))
+(define (pr-array-given-three-rows-run) (let ((r (make-vector 3 1.0)) (q (make-vector 3 2.0))) (vector-set! q 1 0.5) (display (pr-array-given-three-rows-f (vector r q r) 7.0)) (display " ") (display (pr-array-given-three-rows-f (vector r r q) 6.0)) (display " ") (display (pr-array-given-three-rows-f (vector r r r) 5.0)) (display " ") (display (pr-array-given-three-rows-f (vector q r r) 4.0))) (newline) 0)
+(pr-array-given-three-rows-run)
+
+;; pr-array-given-by-a-closure: what a closure gives, and a vector made in each round of a loop
+(display "pr-array-given-by-a-closure") (newline)
+(define (pr-array-given-by-a-closure-f m x) (vector-set! (vector-ref m 1) 0 x) (vector-ref (vector-ref m 0) 0))
+(define (pr-array-given-by-a-closure-run) (let ((r (make-vector 3 1.0)) (q (make-vector 3 2.0))) (vector-set! q 1 0.5) (let ((g (lambda () (vector r r)))) (display (pr-array-given-by-a-closure-f (g) 7.0))) (do ((i 0 (+ i 1))) ((= i 3)) (let ((t (make-vector 2 (* 1.0 i)))) (display " ") (display (pr-array-given-by-a-closure-f (vector t t) (+ i 7.0)))))) (newline) 0)
+(pr-array-given-by-a-closure-run)
+
+;; pr-array-in-an-array: arrays of arrays, both with the row
+(display "pr-array-in-an-array") (newline)
+(define (pr-array-in-an-array-f z x) (vector-set! (vector-ref (vector-ref z 1) 0) 0 x) (vector-ref (vector-ref (vector-ref z 0) 0) 0))
+(define (pr-array-in-an-array-pair r) (vector r r))
+(define (pr-array-in-an-array-run) (let ((r (make-vector 3 1.0)) (q (make-vector 3 2.0))) (vector-set! q 1 0.5) (display (pr-array-in-an-array-f (vector (vector r) (vector r)) 7.0)) (display " ") (display (pr-array-in-an-array-f (vector (pr-array-in-an-array-pair r) (pr-array-in-an-array-pair r)) 8.0)) (display " ") (display (pr-array-in-an-array-f (vector (pr-array-in-an-array-pair r) (pr-array-in-an-array-pair q)) 9.0))) (newline) 0)
+(pr-array-in-an-array-run)
+
+;; pr-rows-of-another-array: an array that has the rows of another one, in which one vector is every row: by vector-copy, by vector-map with a lambda and with a function's name
+(display "pr-rows-of-another-array") (newline)
+(define (pr-rows-of-another-array-f m x) (vector-set! (vector-ref m 1) 0 x) (vector-ref (vector-ref m 0) 0))
+(define (pr-rows-of-another-array-same v) v)
+(define (pr-rows-of-another-array-marked! v) (vector-set! v 1 3.0) v)
+(define (pr-rows-of-another-array-run) (let ((r (make-vector 3 1.0)) (q (make-vector 3 2.0))) (vector-set! q 1 0.5) (let ((a (vector r r)) (b (make-vector 2 q))) (display (pr-rows-of-another-array-f (vector-copy a) 7.0)) (display " ") (display (pr-rows-of-another-array-f (vector-map (lambda (v) v) a) 8.0)) (display " ") (display (pr-rows-of-another-array-f (vector-map pr-rows-of-another-array-same b) 9.0)) (display " ") (display (pr-rows-of-another-array-f (vector-map pr-rows-of-another-array-marked! b) 4.0)) (display " ") (display (vector-ref (vector-ref b 0) 0)) (display " ") (display (pr-rows-of-another-array-f (vector-copy (vector r q)) 5.0)) (display " ") (display (pr-rows-of-another-array-f (vector-map pr-rows-of-another-array-same (vector r q)) 6.0)))) (newline) 0)
+(pr-rows-of-another-array-run)
+
+;; pr-rows-of-another-array-by-a-loop: ... by a loop, a name for the row in it, a function, a function for each row
+(display "pr-rows-of-another-array-by-a-loop") (newline)
+(define (pr-rows-of-another-array-by-a-loop-f m x) (vector-set! (vector-ref m 1) 0 x) (vector-ref (vector-ref m 0) 0))
+(define (pr-rows-of-another-array-by-a-loop-rows! b a n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! b i (vector-ref a i))))
+(define (pr-rows-of-another-array-by-a-loop-put! b i v) (vector-set! b i v))
+(define (pr-rows-of-another-array-by-a-loop-row a i) (vector-ref a i))
+(define (pr-rows-of-another-array-by-a-loop-rows-by-put! b a n) (do ((i 0 (+ i 1))) ((= i n)) (pr-rows-of-another-array-by-a-loop-put! b i (pr-rows-of-another-array-by-a-loop-row a i))))
+(define (pr-rows-of-another-array-by-a-loop-run) (let ((r (make-vector 3 1.0)) (q (make-vector 3 2.0))) (vector-set! q 1 0.5) (let ((a (vector r r)) (b (vector q q)) (c (vector q q)) (d (vector q q)) (e (vector q q))) (do ((i 0 (+ i 1))) ((= i 2)) (vector-set! b i (vector-ref a i))) (do ((i 0 (+ i 1))) ((= i 2)) (let ((v (vector-ref a i))) (vector-set! c i v))) (pr-rows-of-another-array-by-a-loop-rows! d a 2) (pr-rows-of-another-array-by-a-loop-rows-by-put! e a 2) (display (pr-rows-of-another-array-by-a-loop-f b 7.0)) (display " ") (display (pr-rows-of-another-array-by-a-loop-f c 8.0)) (display " ") (display (pr-rows-of-another-array-by-a-loop-f d 9.0)) (display " ") (display (pr-rows-of-another-array-by-a-loop-f e 4.0)))) (newline) 0)
+(pr-rows-of-another-array-by-a-loop-run)
+
+;; pr-one-row-again-and-again: a function that puts one vector into every place, itself or by another one
+(display "pr-one-row-again-and-again") (newline)
+(define (pr-one-row-again-and-again-f m x) (vector-set! (vector-ref m 1) 0 x) (vector-ref (vector-ref m 0) 0))
+(define (pr-one-row-again-and-again-put-all! b r n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! b i r)))
+(define (pr-one-row-again-and-again-both! b r n) (pr-one-row-again-and-again-put-all! b r n))
+(define (pr-one-row-again-and-again-filled r q n) (let ((b (make-vector n q))) (pr-one-row-again-and-again-put-all! b r n) b))
+(define (pr-one-row-again-and-again-run) (let ((r (make-vector 3 1.0)) (q (make-vector 3 2.0))) (vector-set! q 1 0.5) (let ((b (make-vector 2 (make-vector 3 0.0))) (c (vector q q))) (pr-one-row-again-and-again-put-all! b r 2) (pr-one-row-again-and-again-both! c r 2) (display (pr-one-row-again-and-again-f b 7.0)) (display " ") (display (pr-one-row-again-and-again-f c 8.0)) (display " ") (display (pr-one-row-again-and-again-f (pr-one-row-again-and-again-filled r q 2) 9.0)))) (newline) 0)
+(pr-one-row-again-and-again-run)
+
+;; pr-array-of-another-length: an array of rows in two places that is given another one, of another length
+(display "pr-array-of-another-length") (newline)
+(define (pr-array-of-another-length-f m x) (vector-set! (vector-ref m 1) 0 x) (vector-ref (vector-ref m 0) 0))
+(define (pr-array-of-another-length-filled r n) (make-vector n r))
+(define (pr-array-of-another-length-run) (let ((r (make-vector 3 1.0)) (q (make-vector 3 2.0))) (vector-set! q 1 0.5) (let ((b (vector q q))) (display (pr-array-of-another-length-f b 7.0)) (set! b (pr-array-of-another-length-filled r 3)) (display " ") (display (pr-array-of-another-length-f b 8.0)) (display " ") (display (vector-ref (vector-ref b 2) 0)))) (newline) 0)
+(pr-array-of-another-length-run)
+
+;; pr-array-by-map-of-a-made-one: an array without a name, by vector-map from one that has what a function made of the vectors
+(display "pr-array-by-map-of-a-made-one") (newline)
+(define (pr-array-by-map-of-a-made-one-made a b) (vector a b))
+(define (pr-array-by-map-of-a-made-one-written z) (vector-set! (vector-ref (vector-ref z 0) 0) 0 5.5) 0)
+(define (pr-array-by-map-of-a-made-one-f v w) (begin (pr-array-by-map-of-a-made-one-written (vector-map (lambda (r) r) (vector (pr-array-by-map-of-a-made-one-made v w)))) (vector-ref v 0)))
+(define (pr-array-by-map-of-a-made-one-run) (display (pr-array-by-map-of-a-made-one-f (make-vector 4 0.25) (make-vector 4 0.5))) (newline))
+(pr-array-by-map-of-a-made-one-run)

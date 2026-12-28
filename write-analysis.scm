@@ -24,6 +24,7 @@
 (require srfi/1)
 (require (only-in "rewrite-cxx.scm" vref-root vref-depth puts-another? sexp-has? flatten-symbols value-tails))
 (require (only-in "custom-binding.scm" binding-op? binding-op-mutates))
+(require (only-in "alpha-conv.scm" translated-primitive?))
 
 (provide
  ;; the tables
@@ -413,10 +414,9 @@
 ;;[ja] 関数や binding 宣言の mutates 節を介した間接の書き込みも数える。
 ;;[ja] 未知の呼び出し先には渡した引数すべてを書くと仮定する。
 (define (expr-mutated-params expr params [fn #f])
-  (define (roots x) (alias-roots x fn))
-  (define (handed as)                   ; to a callee not known: it may write any of them
-    (filter (lambda (a) (memq a params)) (append-map roots (append (handed-over as) (append-map holders as)))))
-  (define (written a) (filter (lambda (r) (memq r params)) (append (roots a) (append-map roots (holders a)))))
+  (define (those es) (filter (lambda (r) (memq r params)) (append-map (lambda (e) (alias-roots e fn)) es)))
+  (define (written a) (those (cons a (holders a))))
+  (define (handed as) (those (append (handed-over as) (append-map holders as)))) ; to a callee not known: it may write any of them
   (let walk ([expr expr])
    (match expr
     [`(quote ,_) '()]
@@ -425,7 +425,7 @@
      (append (if (memq x params) (list x) '())
 	     (walk e))]
     [`(,(? (lambda (h) (memq h '(vector-set! vector-fill! set-car! set-cdr! hash-set! memo-call))) _) ,x ,es ...)
-     (append (filter (lambda (r) (memq r params)) (roots x))
+     (append (written x)
 	     (walk x)
 	     (append-map walk es))]
     [(app binding-form (cons bs es))
@@ -452,6 +452,9 @@
 		      (if (< i (length args)) (written (list-ref args i)) '()))
 		    (binding-op-mutates f))]
        [(or (memq f non-mutating-heads) (named-let? f fn)) '()]
+       ;; Another builtin writes nothing, either.  Its arguments count for a
+       ;; box that is opened: the vector may go on to a callee not known.
+       [(translated-primitive? f) (those (handed-over args))]
        ;; Unknown callee -- a closure held in a variable, say: assume it
        ;; writes every parameter it is handed.
        [else (handed args)])
@@ -736,16 +739,16 @@
 ;; (vector-set! (vector-ref m i) j x) writes m: the root of the chain
 ;; (vref-root, rewrite-cxx.scm)
 (define (stmt-writes? stmt v [fn #f])
-  (define (roots x) (alias-roots x fn))
-  (define (handed? as) (and (memq v (append-map roots (append (handed-over as) (append-map holders as)))) #t))
-  (define (written? a) (or (memq v (roots a)) (memq v (append-map roots (holders a)))))
+  (define (one-of? es) (and (memq v (append-map (lambda (e) (alias-roots e fn)) es)) #t))
+  (define (written? a) (one-of? (cons a (holders a))))
+  (define (handed? as) (one-of? (append (handed-over as) (append-map holders as))))
   (let walk ([stmt stmt])
    (match stmt
     [`(quote ,_) #f]
     [(or `(lambda ,_ ,es ...) `(define (,_ . ,_) ,es ...)) (ormap walk es)] ; a list of parameters is no call
     [`(set! ,x ,e) (or (eq? x v) (walk e))]
     [`(,(? (lambda (h) (memq h '(vector-set! vector-fill! set-car! set-cdr! hash-set!))) _) ,x ,es ...)
-     (or (memq v (roots x)) (walk x) (ormap walk es))]
+     (or (written? x) (walk x) (ormap walk es))]
     [(app binding-form (cons bs es))
      (or (ormap (lambda (b) (or (handed? (names-unknown b bs es fn)) (ormap walk (cdr b)))) bs) (ormap walk es))]
     [`(cond (,ess ...) ...) (ormap walk (append* ess))]
@@ -758,6 +761,7 @@
 	  [(binding-op? f)
 	   (ormap (lambda (i) (and (< i (length args)) (written? (list-ref args i)))) (binding-op-mutates f))]
 	  [(or (memq f non-mutating-heads) (named-let? f fn)) #f]
+	  [(translated-primitive? f) (one-of? (handed-over args))]
 	  [else (handed? args)])
 	 (ormap walk args))]
     [`((,_ ...) ,args ...) (or (handed? args) (ormap walk stmt))]
@@ -854,8 +858,12 @@
            (define (in-list a-box b-box) (let ((l (list a-box b-box))) (let ((k-box (list-ref l 1))) (vector-set! (scm2cpp-unbox k-box) 0 6))))
            (define (in-table a-box b-box) (let ((h (make-hash))) (hash-set! h 0 b-box) (vector-set! (scm2cpp-unbox (hash-ref h 0)) 0 6)))
            (define (counted a-box b-box) (let ((m (vector a-box b-box))) (vector-length m)))
+           (define (fetched m) (vector-ref (scm2cpp-unbox (vector-ref m 1)) 0))
+           (define (listed l) (fetched (vector (list-ref l 0) (scm2cpp-box (vector-copy (scm2cpp-unbox (list-ref l 1)))))))
+           (define (longer l) (append (cdr l) (list (scm2cpp-box (vector 1 2)))))
+           (define (called k m) (k (scm2cpp-unbox (vector-ref m 1))))
            (define (by-call a-box) (let ((l (pair))) (vector-set! (scm2cpp-unbox (list-ref l 0)) 0 3)))))
-  (check-equal? (map function-written-params '(in-array in-list in-table counted by-call)) '((0 1) (0 1) (1) () ()))
+  (check-equal? (map function-written-params '(in-array in-list in-table counted fetched listed longer called by-call)) '((0 1) (0 1) (1) () () () () (1) ()))
   (check-equal? (hash-ref boxes-by-call 'pair) '(g-box))
   (check-not-false (stmt-writes? '(vector-set! (scm2cpp-unbox (list-ref l 0)) 0 3) 'g-box 'by-call))
   (check-false (stmt-writes? '(vector-set! (scm2cpp-unbox (list-ref l 0)) 0 3) 'g-box 'in-list))

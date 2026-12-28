@@ -1902,20 +1902,41 @@
     (map-subexprs (lambda (x) (collect x) x) e)
     (void))
   (define (union a b) (remove-duplicates (append a b)))
-  (define (fresh-names e)
+  ;; the vectors that E makes for its own names, (name depth value first?) ..: what
+  ;; the name is given, 0, first by its binding, and what is put into it as an
+  ;; element, 1, ..
+  (define (made-in e)
     (define acc '())
+    (define (add! x depth v [first? #f]) (set! acc (cons (list x depth v first?) acc)))
     (let walk ([e e])
       (match e
 	[(list* (or 'let 'let* 'letrec) (? list? bs) _)
-	 (for ([b bs]) (match b [(list x (? fresh-vector?)) (set! acc (cons x acc))] [_ (void)]))]
-	[(list 'define (? symbol? x) (? fresh-vector?)) (set! acc (cons x acc))]
+	 (for ([b bs]) (match b [(list x (? fresh-vector? v)) (add! x 0 v #t)] [_ (void)]))]
+	[(list 'define (? symbol? x) (? fresh-vector? v)) (add! x 0 v #t)]
+	[(list 'set! x v) (add! x 0 v)]
+	[(or (list 'vector-set! a _ v) (list 'vector-fill! a v)) (add! (vref-root a) (+ 1 (vref-depth a)) v)]
 	[_ (void)])
       (map-subexprs (lambda (x) (walk x) x) e)
       (void))
     acc)
+  ;; Is the vector X, a name or a row, one of those, MADE?  A row is where every
+  ;; one that is put there was made for it: (let ((m (vector a b))) ..) has a and b.
+  ;;[ja] 名前か行 X が、その式の中で作られたベクタか。行は、そこに入るものがすべてその場で作られたときだけ。
+  (define (made-here? x made)
+    (define (new? v depth)		; does V make all, down to the vectors DEPTH deep in it?
+      (and (fresh-vector? v)
+	   (or (zero? depth)
+	       (match v
+		 [(list* 'vector vs) (andmap (lambda (v) (new? v (- depth 1))) vs)]
+		 [(list 'make-vector _ v) (new? v (- depth 1))]
+		 [_ #f]))))
+    (define puts (filter (lambda (m) (eq? (car m) (vref-root x))) made))
+    (define depth (vref-depth x))
+    (and (ormap cadddr puts)
+	 (for/and ([m puts] #:when (<= (cadr m) depth)) (new? (caddr m) (- depth (cadr m))))))
   (define (calls-at-once? h) (memq h '(map for-each vector-map vector-for-each)))
   (define (effects e)
-    (define fresh (fresh-names e))
+    (define made (made-in e))
     (define local (names-bound-in e))
     (define acc '())
     (define (add! xs) (set! acc (union xs acc)))
@@ -1927,7 +1948,7 @@
 	 (match e
 	   [(list 'set! x _) (add! (list x))]
 	   [(list* (or 'vector-set! 'vector-fill! 'vector-map! 'set-car! 'set-cdr! 'hash-set! 'mat-set!) x _)
-	    (unless (memq (vref-root x) fresh) (add! (if (eq? (car e) 'hash-set!) '(%vec %table) '(%vec))))]
+	    (unless (made-here? x made) (add! (if (eq? (car e) 'hash-set!) '(%vec %table) '(%vec))))]
 	   [(list* (or 'display 'newline 'write 'print 'error) _) (add! '(%io))]
 	   [(list* 'force _) (add! closure-effects)]
 	   [(list* (? calls-at-once?) (list* 'lambda _ body) _) (for-each walk body)]
@@ -2295,6 +2316,20 @@
     (check-equal? (puts-another? s '(vector-ref m 0)) above?))
   (for ([s '((vector-set! m 1 v) (vector-set! (vector-ref m 0) 2 v) (vector-set! (vector-ref m 1) 1 v) (vector-fill! (vector-ref m 1) v))])
     (check-false (puts-another? s '(vector-ref (vector-ref m 0) 1))))
+  ;; what an argument writes: an array that it makes for itself is nobody else's, but
+  ;; the vectors that it puts there are
+  (let-values ([(effects seen-by?) (effects-in '(begin))])
+    (for ([e '((let ((m (make-vector 2 a))) (vector-set! (vector-ref m 1) 0 x) 1)
+               (let ((m (vector b a))) (vector-fill! (vector-ref m 1) x) 1)
+               (let ((m (vector (vector b a) (vector a b)))) (vector-set! (vector-ref (vector-ref m 0) 1) 0 x) 1)
+               (let ((m (vector (vector 1 2) (vector 3 4)))) (vector-set! m 1 a) (vector-set! (vector-ref m 1) 0 x) 1)
+               (let ((v (vector 1 2))) (set! v a) (vector-set! v 0 x) 1)
+               (let ((v a)) (vector-set! v 0 x) (set! v (vector 1 2)) 1))])
+      (check-equal? (effects e) '(%vec)))
+    (for ([e '((let ((m (make-vector 2 a))) (vector-set! m 1 b) 1)
+               (let ((m (vector (vector 1 2) (vector 3 4)))) (vector-set! (vector-ref m 1) 0 x) 1)
+               (let ((v (vector 1 2))) (set! v (make-vector 3 x)) (vector-set! v 0 x) 1))])
+      (check-equal? (effects e) '())))
   ;; a function under a builtin's name goes by its own: top-level, inner,
   ;; a parameter that is called, a loop; a variable of that name stays
   (check-equal? (run '(begin (define (abs x) (* x 2.0)) (define (f x) (abs (abs x)))))

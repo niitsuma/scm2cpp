@@ -319,6 +319,8 @@
   (define current-top-fn #f)
   ;; does STMT, of that function, possibly write V?
   (define (writes? stmt v) (stmt-writes? stmt v current-top-fn))
+  ;; ... may it change the array V, by whatever name (vector-flow.scm)?
+  (define (changes? stmt v) (may-change? stmt v (or current-top-fn 'main)))
 
   ;; Threads are not free: spawning them costs microseconds and a short loop
   ;; is over in nanoseconds. When the count is a literal the decision is made
@@ -978,7 +980,7 @@
   ;;[ja] 文 expr が -I の対象の箱畳み込み入れ子なら、表を使う C++ を返す(integral-image.scm)。
   ;;[ja] そうでなければ #f を返し、通常の for ループ出力に任せる。
   (define (boxsum-nest expr)
-    (let ([code (integ-boxsum-nest expr cname cexp orgn)])
+    (let ([code (integ-boxsum-nest expr cname cexp orgn changes?)])
       (when code (c-includes-adds (list "<vector>" "\"scm2cpp.hpp\"")))
       code))
   ;; (do ((i 0 (+ i 1))) ((= i N) _) (set! acc (+ acc (vector-ref v i)))
@@ -2368,7 +2370,25 @@
         [`(vector ,v ,vs ...) `(make-vector ,(+ 1 (length vs)) ,(all-double v))]
         [(? (lambda (e) (or (row? e) (and (pair? e) (container-type? (expr->type e)))))) (expr->type e)] ; (a row of an array, too)
         [_ Double]))
+    ;; the type of the elements where they are rows of several lengths, or have such
+    ;; rows: one that has a constant length is an std::array otherwise
+    ;;[ja] 要素が長さの違う行のとき(または、そういう行を持つとき)、その要素の型。長さが定数の行も std::vector にする。
+    (define (row-of-any-length)
+      (define (fixed? own t)		; at a place where the elements have none
+	(match* (own t)
+	  [(`(make-vector ,n ,own) `(make-vector ,m ,t)) (or (and (number? n) (eq? m 'unsized)) (fixed? own t))]
+	  [(_ _) #f]))
+      (define (rows? e1) (or (row? e1) (and (pair? e1) (not (number-kind e1)) (container-type? (expr->type e1)))))
+      (match e
+	[`(vector ,(? rows? E1) ,Es ...)
+	 (match (expr->type e)
+	   [`(make-vector ,_ ,(and t `(make-vector ,_ ,_)))
+	    #:when (ormap (lambda (e) (fixed? (if (symbol? e) (vtype e) (expr->type e)) t)) (cons E1 Es))
+	    (if double? (reals t) t)]
+	   [_ #f])]
+	[_ #f]))
     (match e
+      [(app (lambda (_) (and (not elem) (row-of-any-length))) (? values t)) (cliteral e double? t)]
       [`(vector ,E1 ,Es ...)
        (c-includes-adds (list "<boost/array.hpp>" "\"scm2cpp.hpp\""))
        ;; the first element's type is the array's unless it is named here;
@@ -2873,10 +2893,6 @@
      [`(define ,(? symbol? X) (scm2cpp-unbox ,(? symbol? B)))
       #:when (hash-ref global-variable-names X #f)
       (format "~a & ~a = ~a" (sexp->cpptype X) (cexp X) (cexp `(scm2cpp-unbox ,B)))]
-     ;; Boxes are of the one type that the array has them by.
-     [`(define ,(? symbol? X) ,(and E `(vector ,_ ,_ ...)))
-      #:when (match (vtype X) [`(make-vector ,_ (scm2cpp-box ,_)) #t] [_ #f])
-      (format "~a ~a = ~a" (sexp->cpptype X) (cexp X) (cliteral E (literal-double? E) (caddr (vtype X))))]
      [`(define ,(? symbol? X) ,E)
       ;; A local whose type the inference did not settle has no name to be
       ;; declared with: the type is either an unknown that never got
@@ -3588,7 +3604,7 @@
      [`(begin ,E ...)
       ;(begin-inc-dev-lv
       (declare-defined! E)
-      (with-integ-share-plan E cname orgn (lambda () (cstats E cterm-stat)))]
+      (with-integ-share-plan E cname orgn changes? (lambda () (cstats E cterm-stat)))]
      ;; [`(begin ,E ...) (cstat-semi expr)]
      [`(define (,F ,params ...) ,E ... ) 
       (clambda 
@@ -3803,7 +3819,7 @@
      expr
      [`(begin ,E ...)
       (declare-defined! E)
-      (with-integ-share-plan E cname orgn (lambda () (cstats E cstat-semi)))]
+      (with-integ-share-plan E cname orgn changes? (lambda () (cstats E cstat-semi)))]
      [ _
        (cuda-wrap
         expr
@@ -4052,6 +4068,7 @@
      (match (vtype x) [`(scm2cpp-box ,t) (has-box? t)] [t (has-box? t)])))
   (compute-param-liveness! expr-alpha)
   (follow-vectors! expr-alpha)
+  (integ-reset!)
 
   (capi-reset!)
 
@@ -4852,6 +4869,11 @@
   ;; an element before it; functions by name where C++ takes the type from them
   (check-texts (string-append total "(define (f) (let ((m (vector (vector (vector 1 2) (vector 0.5)) (vector (vector 0.25) (vector 3 4 5))))) (total (vector-ref (vector-ref m 1) 1)))) (define (main) (display (f)) 0)")
 	       "std::array<std::array<std::vector<double>,2>,2> m = scm2cpp::make_array(scm2cpp::make_array(scm2cpp::held_as<std::vector<double>>(scm2cpp::make_array<double>(1,2)),")
+  (check-texts (string-append total "(define (f) (let ((a (vector 1.0 2.0 5.0)) (b (vector 3.0 4.0))) (total (vector-ref (vector b a) 1)))) (define (main) (display (f)) 0)")
+	       "total(scm2cpp::make_array<std::vector<double>>(scm2cpp::held_as<std::vector<double>>(b),scm2cpp::held_as<std::vector<double>>(a))[1])")
+  (check-texts (string-append total "(define top (vector 0.0 0.0)) (define (keep! v) (set! top v) (vector-set! top 0 9.0) 1.0) (define (g) (keep! (vector 1.0 2.0 3.0)))"
+			      " (define (f) (let ((a (vector 1.0 2.0)) (b (vector 3.0 4.0))) (let ((m (vector b a))) (+ (total (vector-ref m 1)) (keep! a))))) (define (main) (display (+ (f) (g))) 0)")
+	       "std::array<double,2> b = " "std::array<std::vector<double>,2> m = ")
   (check-texts (string-append total "(define (f a c) (let ((m (vector (vector (vector 2 3) a) (vector a a)))) (vector-set! (vector-ref (vector-ref m 1) 0) 0 c) (total a))) (define (main) (display (f (vector 0.5 1.5) 2.5)) 0)")
 	       "scm2cpp::make_array(scm2cpp::make_array<scm2cpp::box< std::array<double,2> >>(scm2cpp::make_box (scm2cpp::make_array<double>(2,3)),a_box),")
   (check-texts "(define (show l) (for-each (lambda (e) (display e)) l) 0) (define (f l n) (show (cons n l))) (define (main) (f (list 4 5 6) 3))"

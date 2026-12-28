@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=460 FAIL=0 (394 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=464 FAIL=0 (398 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=460 FAIL=0 (394 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=464 FAIL=0 (398 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -597,7 +597,8 @@ call (`gram-ridge-solve`); the
    have one type there and where it came from (`put!`), while each place
    has a length of its own, none where it is given vectors of several
    (`own-name` for a variable, `elements` for the rows of an array and the
-   vectors of a list); a parameter is a view of what it is handed, the
+   vectors of a list) or a vector that has none itself in the end, when all
+   the calls are read (`close-arguments!`); a parameter is a view of what it is handed, the
    elements the same and the length its own (`argument!`), so what a
    function gets elsewhere says nothing of its caller's vector; a
    statement-position `if` does not unify its branches,
@@ -724,10 +725,14 @@ inside `scm2cpp-match.scm`:
   row in two arrays, a row that a name stands for when another takes its
   place -- so that a matrix stays an array of arrays.  An array that no
   name stands for, made where it is used or given by a call, has a symbol
-  of its own in the analysis (`made-arrays`).  The question is
+  of its own in the analysis (`made-arrays`); one that has a vector twice
+  (`repeated?`), or gets the rows of an array that has (`twice?`), is a
+  holder where the vector is written at one place and read at the other.  The question is
   about the program as a whole (which expressions may give one vector, a
   union over calls, holders and variables), and is asked again with more
-  holders until no copy is left that matters.  `held-vectors` answers per
+  holders until no copy is left that matters; so is a function given by its
+  name to `map` or `for-each` where boxes are handed on, written as a lambda
+  that calls it.  `held-vectors` answers per
   binding and per expression (`held-variable?`, `held-gives?`,
   `held-fetch?`, `held-put?`); `closure-boxes.scm` writes the boxes.  A
   function that is itself a value takes and gives none, nor does one that
@@ -759,6 +764,14 @@ inside `scm2cpp-match.scm`:
   declared) and rewrites them to summed-area-table build+query.
   Recognition is strict shape-matching; anything else is silently left
   as a plain loop, so wrong hints cannot break a program.
+- **A value kept for later is good while nothing changes what it was made
+  of.**  The table of `-I`, and the one that `rewrite-rangefold.scm` forms
+  before a loop for the sums in it (by default, no option), ask
+  `may-change?` (`vector-flow.scm`) of the code between: may it change the
+  array, by any of its names, in a function it calls or by a value it
+  calls, as a row of an array or an entry of a table, or give the name
+  another array?  A new rewrite that keeps something asks it too;
+  `stmt-writes?` alone knows the names in one function.
 - **Custom bindings** (`custom-binding.scm`, `--binding`): user-declared
   C++ template types and operations, verified two ways (declared model
   against the rule in Racket; model against the real C++ by

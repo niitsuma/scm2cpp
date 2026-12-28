@@ -112,7 +112,7 @@
 (define (put! place t)
   (and (unify! place t)
        (or (number-t? (walk t))
-           (begin0 (unify! t place) (note-kept! place) (note-kept! t)))))
+           (begin0 (unify! t place) (note-kept! place) (note-kept! t) (note-held! place t)))))
 ;; The type of a value that is one of several numbers, or made of them by an
 ;; operator: as wide as the widest.
 (define (widest-of ts)
@@ -474,7 +474,7 @@
   (cond [(eq? (walk tt) Void) (void-if-open! tf) (resolve tf)]
         [(eq? (walk tf) Void) (void-if-open! tt) (resolve tt)]
         [(number-t? (walk tt)) (alike! tt tf) (widest-of (list tt tf))]
-        [else (let ([one (fresh-tvar!)]) (unify! one tt) (put! one tf) (resolve one))]))
+        [else (let ([one (fresh-tvar!)]) (unify! one tt) (note-held! one tt) (put! one tf) (value-of one))]))
 
 ;; The type of the elements, TS, that one vector is made of: as wide as the
 ;; widest when they are numbers.  Rows, tables and boxes are of one C++ type
@@ -962,6 +962,12 @@
 ;; The parameter of the type P gets an argument of the type T; TAKE! is put! where
 ;; it stays, in the variable of a loop.
 (define arguments '())			; (P T TAKE!) of the calls of this round with a vector, or something unknown
+(define held '())			; (P T) of this round: a vector of the type T is in a place of the type P
+(define (note-held! p t) (when (vec-type? (walk t)) (set! held (cons (list p t) held))))
+(define (value-of t)			; the type of a value that comes out of a place of the type T
+  (if (vec-type? (walk t))
+      (let ([v (fresh-tvar!)]) (unify! v (resolve t)) (note-held! v t) v)
+      (resolve t)))
 (define (argument! p t take!)
   (let ([w (walk t)])
     (when (or (vec-type? w) (tvar? w)) (set! arguments (cons (list p t take!) arguments)))
@@ -994,17 +1000,23 @@
       (or new? (not (equal? before (cons (known p) (known t)))))))
   (and new? (begin (settle-arguments!) #t)))
 ;; ... and at the very end: a vector whose length nobody has said may have any, and
-;; two things of which nothing is known are one
+;; two things of which nothing is known are one.  A place has no constant length
+;; where a vector in it has none, also when that came out later, by what a call
+;; says of the vector; the rows in the two are of one C++ type
+;;[ja] 最後に。長さを誰も言わなかったベクタは、どんな長さでもよい。何も分からない 2 つは同じ型。中のベクタの長さが
+;;[ja] 決まらない場所は、それが後の呼び出しで分かったのでも、長さを決めない。中の行は、どちらでも C++ の型が 1 つ。
 (define (close-arguments!)
-  (define opened?
-    (for/fold ([opened? #f]) ([c arguments])
-      (define-values (p t) (values (walk (car c)) (walk (cadr c))))
-      (cond [(and (tvar? p) (tvar? t)) (unify! p t) opened?]
-            [(and (vec-type? p) (vec-type? t) (exact-integer? (cadr p)) (eq? (cadr t) 'unsized))
-             (open-length! p)
-             (or opened? (not (eq? (walk (car c)) p)))] ; (no variable has it: the type of a part of the program is asked for)
-            [else opened?])))
-  (when opened? (close-arguments!)))
+  (define (narrower? a b) (and (exact-integer? (cadr a)) (eq? (cadr b) 'unsized)))
+  (define (close! p0 t0 rows?)		; is something new?
+    (define-values (p t) (values (walk p0) (walk t0)))
+    (cond [(and (tvar? p) (tvar? t)) (unless rows? (unify! p t)) #f]
+          [(or (eq? p t) (not (vec-type? p)) (not (vec-type? t))) #f]
+          [else (let ([new? (cond [(narrower? p t) (open-length! p)]
+                                  [(and rows? (narrower? t p)) (open-length! t)]
+                                  [else #f])])
+                  (or (close! (caddr p) (caddr t) #t) new?))]))
+  (when (for/fold ([new? #f]) ([c (append arguments held)]) (or (close! (car c) (cadr c) #f) new?))
+    (close-arguments!)))
 ;; A vector of integers that a function takes as one of reals is one of reals.  A
 ;; function called with both kinds has a copy for each by now (derive-call-shapes),
 ;; so this is where its body, or another call, has made the parameter's elements
@@ -1020,9 +1032,9 @@
           [else #f]))
   (when (for/fold ([new? #f]) ([c arguments] #:when (vec-type? (walk (car c)))) (or (widen! (car c) (cadr c)) new?))
     (widen-arguments!)))
-(define (open-length! t)			; whatever has the vector type T has no length, for good
+(define (open-length! t)			; whatever has the vector type T has no length, for good; is there something?
   (let ([open (open-vector (caddr t))])
-    (for ([(k v) subst]) (when (eq? v t) (hash-set! subst k open)))))
+    (for/fold ([any? #f]) ([(k v) subst] #:when (eq? v t)) (hash-set! subst k open) #t)))
 (define (infer-call env e)
   (match e
     ;; inside a body read for one call (infer-call-body!): the calls
@@ -1048,7 +1060,7 @@
   (let ([w (walk ft)])
     (cond [(and (fun-type? w) (= (length (cadr w)) (length ats)))
            (for ([p (cadr w)] [t ats]) (argument! p t (if (hash-ref loops w #f) put! unify!)))
-           (resolve (caddr w))]
+           (value-of (caddr w))]
           [else (let ([ps (map (lambda (_) (fresh-tvar!)) ats)] [rt (fresh-tvar!)])
                   (unify! ft (list 'lambda ps rt))
                   (for ([p ps] [t ats]) (argument! p t unify!))
@@ -1284,6 +1296,7 @@
   (define ret
     (let round ([i 1])
       (set! arguments '())
+      (set! held '())
       (set! open-conses '())
       (define t (for/fold ([t Void]) ([f forms]) (infer env1 f)))
       (open-entry-params!)

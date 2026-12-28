@@ -532,6 +532,32 @@
 	(let-values ([(boxed gives kept calls notes later) (long-lived forms)])
 	  (held-vectors forms (filter (lambda (x) (not (hash-ref no-vectors x #f))) (append (hash-keys boxed) (map car notes))) later))
 	(held-vectors forms)))
+  (define by-lambda (if (held-any? H) (handed-by-lambda H forms) forms))
+  (if (eq? by-lambda forms)
+      (boxes-written prog resolved forms H)
+      (long-lived-vectors (unresolve-scopes (with-forms resolved by-lambda)))))
+;; A function that a builtin is given by name takes no box from it, and may
+;; give one where the builtin takes the vector itself.  Where H has boxes for
+;; what it is handed, or for what it gives, the builtin is given
+;; (lambda (x) (f x)): f is called by the program alone then, and takes
+;; what x has.
+;;[ja] map などに名前で渡された関数は箱を受け取れないので、箱が関わるところは (lambda (x) (f x)) にしてから解析し直す。
+(define (handed-by-lambda H forms)
+  (define changed? #f)
+  (define (called f n)
+    (define xs (build-list n (lambda (_) (gensym 'x))))
+    (set! changed? #t)
+    `(lambda ,xs (,f ,@xs)))
+  (define (walk e)
+    (match e
+      [(list (and h (or 'map 'for-each 'vector-map 'vector-for-each)) (? symbol? f) vs ...)
+       #:when (or (held-gives? H f) (ormap (lambda (v) (held-inside? H v)) vs))
+       `(,h ,(called f (length vs)) ,@(map walk vs))]
+      [(list 'dynamic-wind a (? symbol? f) c) #:when (held-gives? H f) `(dynamic-wind ,(walk a) ,(called f 0) ,(walk c))]
+      [_ (map-subexprs walk e)]))
+  (define new (map walk forms))
+  (if changed? new forms))
+(define (boxes-written prog resolved forms H)
   (define-values (boxed gives kept calls notes later)
     (if (or (held-any? H) (closures? prog)) (long-lived forms H) (values (make-hasheq) (make-hasheq) #f #f '() '())))
   (define (said e)			; as it was written; which row of an array a builtin hands on is not known
@@ -629,16 +655,6 @@
       [(list 'vector-ref v i) `(vector-ref ,(keep v) ,i)]
       [_ `(scm2cpp-keep ,c)]))
   (define (keeps? e) (and (list? e) (pair? e) (ormap (lambda (a) (held-replaced? H e a)) (cdr e))))
-  ;; the function F of the builtin call E, which gives it what is INSIDE?
-  ;; a box, or not, for each argument: one named takes no box, and it may
-  ;; give one where the builtin takes the vector itself
-  (define (handed e f inside?)
-    (define xs (map (lambda (_) (gensym 'x)) inside?))
-    (define out? (and (gives? (cons f xs)) (not (held-put? H e))))
-    (define call (cons f (map (lambda (x in?) (if in? `(scm2cpp-unbox ,x) x)) xs inside?)))
-    (if (and (symbol? f) (or out? (ormap values inside?)))
-	`(lambda ,xs ,(if out? `(scm2cpp-unbox ,call) call))
-	(conv f)))
   ;; (let (.. (x (vector-ref E i)) ..) body), E a box's vector, x a row of
   ;; it: E has a name first, and x is a reference to the row
   (define (row-of-box? x v)
@@ -729,9 +745,6 @@
       [(? put?) (put e)]
       [(cons (? symbol? f) (? list? _)) #:when (hash-ref taking f #f) (call e)]	; (a loop's next round, too)
       [(? keeps?) (call e)]
-      [(list (and h (or 'map 'for-each 'vector-map 'vector-for-each)) f vs ...)
-       `(,h ,(handed e f (map (lambda (v) (held-inside? H v)) vs)) ,@(map conv vs))]
-      [(list 'dynamic-wind a b c) `(dynamic-wind ,(conv a) ,(handed e b '()) ,(conv c))]
       [_ (map-subexprs conv e)]))
   (append-map (lambda (f)		; a variable of the top level: its box before it
 		(match f
@@ -946,6 +959,13 @@
   ;; a local function that its closures call has no box: that is said
   (check-regexp-match "a closure calls next after it is gone"
     (warned '(define (mk n) (let ((a (make-vector n 1.5))) (define (next k) (lambda (i) (if (< i 1) (vector-ref a k) ((next (+ k 1)) (- i 1))))) (next 0)))))
+  ;; a function that a builtin is given by name is called by a lambda expression, and has boxes
+  (let ([mapped '(begin (define (same v) v)
+			(define (f a) (let ((b (vector-map same a))) (vector-set! (vector-ref b 0) 0 5.0) (vector-ref (vector-ref a 0) 0)))
+			(define (main) (f (vector (vector 1.0) (vector 2.0)))))])
+    (check-equal? (warned mapped) "")
+    (check-true (sexp-has? (converted mapped) '(lambda)))
+    (check-false (sexp-has? (converted (with-names (lambda (x) (and (eq? x 'vector-set!) 'max)) mapped)) '(lambda))))
   ;; ... and what stays a copy is said
   (check-regexp-match "[(]list a [(]vector 3.0[)][)] has a copy of a, one vector in Scheme"
     (warned '(define (f a) (let ((l (list a (vector 3.0)))) (vector-set! (car l) 0 1.0) (vector-ref a 0)))))
