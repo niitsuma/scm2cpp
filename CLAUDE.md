@@ -385,9 +385,10 @@ there). New subset features get a case under `probe/` and a line in
 `run-tests.sh`'s `CASES=`; a kernel gets a `kernel` line there, which
 names its rounds. `scm2cpp-match.scm` carries `module+ test`
 submodules (`raco test scm2cpp-match.scm`, the suite's `match-unit`)
-for the examples whose output is fixed; an example whose C++ carries
-a numbered template type (`Unknown_typeNNNType`, a counter) stays a
-comment rather than a check.
+for the examples.  The number of a type that is left open
+(`Unknown_type1Type`) is counted in each top-level form, and so is that
+of a name that `case` makes; that of a closure's struct (`lambda734`) is
+not, so a check leaves it out.
 `scribblings/scm2cpp.scrbl` is the manual of the provided interface
 (`read-source-forms`, `scm2cpp-match-list`, ...); its `eval:check`
 examples run when it is built (`raco scribble --dest DIR
@@ -609,8 +610,8 @@ call (`gram-ridge-solve`); the
    unified with `Int`; where inference still finds one floating, it runs
    once more with the variables that index is made of as integers, and
    then that is an error, not a silent truncation; unresolved variables
-   render as
-   `Unknown_typeNNNType` and become template parameters.
+   render as `Unknown_type1Type`, `Unknown_type2Type`, .. and become
+   template parameters.
 5. **Emission** (`scm2cpp-match-port` in `scm2cpp-match.scm`, one large
    scope) -- per top-level form.  Under `--cuda` (SCM2CPP_PARALLEL=cuda)
    a loop that `loop-independent?` (`loop-dependence.scm`) accepts and whose body is scalars

@@ -45,10 +45,8 @@ reader that splices @racket[include] forms, and the translator.
 Every example here is evaluated when the manual is built, and the
 build fails when a checked value differs, so the manual doubles as a
 test of the interface; @tt{run-tests.sh} builds it as its
-@tt{doc-unit}.  Examples whose C++ carries a numbered template
-type (@tt{Unknown_typeNNNType}, a counter) are not checked by text;
-they live as comments in @tt{scm2cpp-match.scm} next to its
-@racket[module+ test] submodules.
+@tt{doc-unit}.  More examples, with the C++ they give, are the checks
+in the @racket[module+ test] submodules of @tt{scm2cpp-match.scm}.
 
 @section{Reading a source program}
 
@@ -137,6 +135,14 @@ is the entry point that @tt{scm2cpp-file.scm} uses.
    (eval:no-prompt (display one))
    (eval:check (regexp-match? #px"std::int64_t *\n *f\\( *std::int64_t +x *\\)" one) #t)
    (eval:check (regexp-match? #px"return \\(1\\+x\\)" one) #t)]
+
+ A type that nothing in the program fixes becomes a parameter of a
+ C++ template.  They are numbered in each function, so the C++ of a
+ function does not depend on what stands around it:
+
+ @examples[#:eval ev #:label #f
+   (define two (translate "(define (f x y) (vector-ref x y)) (define (same x) x)" "()"))
+   (eval:check (regexp-match? #px"Unknown_type1Type *\n *same\\( *Unknown_type1Type +x *\\)" two) #t)]
 
  A source program is given as text, and an @racket[include] has to be
  spliced into it before; a program read from a file goes through

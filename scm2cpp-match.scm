@@ -175,9 +175,7 @@
 
 ;; The examples that used to sit here as comments, run by
 ;; `raco test scm2cpp-match.scm'; a translation never instantiates
-;; the submodule.  Only checks whose answer is fixed live in one: an
-;; example whose output carries a numbered template type stays a
-;; comment (the number is a counter).
+;; the submodule.
 (module+ test
   (require rackunit)
   (check-equal? (sexp-free-var '(let ((x 1) (y 3)) (+ x y))) '())
@@ -1126,26 +1124,28 @@
   ;;    (expr->type expr-local) env-type-local)
   ;; )
   
-  ;; Template parameter names are derived from the variable name, so two
-  ;; distinct type variables from different scopes could collide and be
-  ;; conflated. Assign per type variable and disambiguate on collision.
-  ;;[ja] 型変数 → テンプレート仮引数名、および使用済みの名前の集合。
-  ;;[ja] 変数名由来の名前が別スコープで衝突したら番号で区別する。
+  ;; The template parameter for the type variable V: Unknown_type1Type,
+  ;; Unknown_type2Type, .. for a type that inference left open, as counted in
+  ;; each top-level form (cdefs), so that the C++ of a function does not depend
+  ;; on what stands around it; a type with a variable's name goes by that name,
+  ;; with a number where two variables would have one name.
+  ;;[ja] 型変数 v に対応するテンプレート仮引数名。推論で決まらなかった型には、トップレベルの形ごとに 1 から番号を
+  ;;[ja] 付ける。ほかの関数が変わっても、その関数の C++ は変わらない。変数の名前を持つ型はその名前にし、同じ名前が
+  ;;[ja] 重なるときだけ番号を付ける。
   (define tvar-name-table (make-hasheq))
-  (define tvar-name-used (make-hash))
-  ;;[ja] 型変数 v に対応するテンプレート仮引数名を返す。変数名から
-  ;;[ja] 作った基本名が既に別の型変数に使われていれば番号を付けて
-  ;;[ja] 区別し、同じ型変数には常に同じ名前を返すよう表に記憶する。
+  (define tvar-names '())		; those given in this form, in order
   (define (tvar-name v)
-    (hash-ref!
-     tvar-name-table v
-     (lambda ()
-       (let ([base (var-name-to-template-type-name (cname v))])
-	 (let loop ([n 1])
-	   (let ([cand (if (= n 1) base (format "~a~a" base n))])
-	     (if (hash-ref tvar-name-used cand #f)
-		 (loop (+ n 1))
-		 (begin (hash-set! tvar-name-used cand #t) cand))))))))
+    (hash-ref! tvar-name-table v
+      (lambda ()
+	(define spell
+	  (if (regexp-match? #rx"^Unknown-Type" (symbol->string v))
+	      (lambda (n) (format "Unknown_type~aType" n))
+	      (let ([base (var-name-to-template-type-name (cname v))])
+		(lambda (n) (if (= n 1) base (format "~a~a" base n))))))
+	(let loop ([n 1])
+	  (define name (spell n))
+	  (cond [(member name tvar-names) (loop (+ n 1))]
+		[else (set! tvar-names (append tvar-names (list name))) name])))))
     ;;[ja] 変数 v の C++ 型名。型が確定していなければテンプレート仮引数名
   ;;[ja] (tvar-name)へ。直接型が union 等の複合なら cpptype に委ねる
   ;;[ja] (数値 union は最も広い数値型へ潰れる — C++ の算術変換と同じ)。
@@ -1717,10 +1717,10 @@
   ;;[ja] に単語として現れるものだけを返す。署名に出ない仮引数は推論
   ;;[ja] できず、その関数を呼べなくなるため。
   (define (types->ctemplatedef-used-names vars signature-str)
-    (let ([names (delete-duplicates (map tvar-name vars))])
-      (filter (lambda (n) (regexp-match? (pregexp (string-append "\\b" (regexp-quote n) "\\b"))
-					 signature-str))
-	      names)))
+    (let ([names (map tvar-name vars)])
+      (filter (lambda (n) (and (member n names)
+			       (regexp-match? (pregexp (string-append "\\b" (regexp-quote n) "\\b")) signature-str)))
+	      tvar-names)))
   ;;[ja] λ/named let → operator() を持つ struct。自由変数はメンバとして
   ;;[ja] 捕獲(参照 or 値は free-ref-flag)。再帰用に自分自身も参照で持つ。
   ;;[ja] 返り値型は前段推論の結果を使い、無ければここで導出。
@@ -3852,6 +3852,8 @@
   (define (form-name) (match form-in-hand [`(define ,(or (cons X _) X) ,_ ...) X] [_ #f]))
   (define (cdefs expr)
     (set! form-in-hand expr)
+    (hash-clear! tvar-name-table)
+    (set! tvar-names '())
     (set! assigned-in-form (assigned-names expr))
     (set! bound-in-form (bound-names expr))
     (match 
@@ -4899,57 +4901,18 @@
   (check-texts (string-append "(define (put! h) (hash-set! h 1 2.5) 0) (define (mkh) (let ((h (make-hash))) (hash-set! h 1 0.5) h)) (define (f n g) (let ((t (mkh)) (l (list 1.5 2.5)))"
 			      " (put! (if (> n 2) t (mkh))) (g (if (> n 2) l (list 0.5 4.5))) (hash-ref t 1))) (define (main) (display (f 3 (lambda (l) (for-each (lambda (e) (display e)) l) 0))) 0)")
 	       "put(( (n > 2) ? t : scm2cpp::lv(mkh()) ))" "g(( (n > 2) ? l : scm2cpp::lv(std::list<double> {0.5,4.5}) ))")
+  ;; a type that is left open has a number of its own in each function: what
+  ;; stands in front does not change it
+  (for ([before '("" "(define (g a b) b) ")])
+    (check-texts (string-append before "(define (f x y) y)")
+		 "template< typename Unknown_type1Type,typename Unknown_type2Type > Unknown_type2Type f( Unknown_type1Type x, Unknown_type2Type y )"))
+  (check-texts "(define (f x y) (set! u 20) (+ x y))" "Unknown_type1Type f( Unknown_type1Type x, Unknown_type1Type y )" "u = 20 ;")
+  (check-texts "(define (f x y) (+ 10 (let ((v 3) (u 10)) (set! u 20) (+ u y))))" "std::int64_t f( Unknown_type1Type x, std::int64_t y )" "return (u+y)")
+  (check-texts "(define (f x y) (+ 10 (let ((v (+ x 3)) (u (* 10 y))) (set! u 20) (+ x y))))" "std::int64_t f( std::int64_t x, std::int64_t y )" "(y,x)((x+3),(10*y))")
+  (check-texts "(define (f x y) (let ((z (lambda (x y) (+ x y)))) (lambda (u v) x (+ u v))))"
+	       "std::function< Unknown_type3Type ( Unknown_type3Type,Unknown_type3Type ) > f( Unknown_type1Type x, Unknown_type2Type y )")
   ;; the offset i*p+j is computed in long long; the factors keep their types
   (check-regexp-match
    #px"x\\[\\(\\(\\(long long\\)i\\*p\\)\\+j\\)\\]"
    (apply string-append
           (translate "(define (g x i p j) (+ 1.0 (vector-ref x (+ (* i p) j))))" "()"))))
-
-
-
-
-
-
-
-
-
-
-;; (scm2cpp-match-display '(define (f x y) (set! u 20)  (+ x y)))
-
-;; (scm2cpp-match-display 
-;;  '(define (f x y) 
-;;     (+ 10 (let ( (v (+ x 3)) (u (* 10 y))) 
-;;       (set! u 20)  
-;;       (+ x y))
-;;     )
-;;  ))
-
-;; (scm2cpp-match-display 
-;;  '(define (f x y) 
-;;     (+ 10 (let ( (v 3) (u 10)) 
-;;       (set! u 20)  
-;;       (+ u y))
-;;     )
-;;  ))
-
-;; (scm2cpp-match-display 
-;;  '(define (f x y) 
-;;     (+  10 lambda (x y) (+ x y)) 13)  
-;;     )
-;;  )
-
-;; (scm2cpp-match-display 
-;;  '(define (f x y) 
-;;     (let ((z (lambda (x y) (+ x y))) )
-;;       (lambda (u v) x (+ u v))
-;;     ;0
-;;     )))
-
-
-
-
-
-;; (scm2cpp-match-display '(define (f x) (set! y 10) (+ y x )))
-;;   -- checked in the test submodule after tmp-exp-str; the ones
-;;   above it stay comments: their parameters are unconstrained, so
-;;   their output carries a numbered template type

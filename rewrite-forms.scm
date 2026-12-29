@@ -279,7 +279,16 @@
     [(? symbol?) `(quote ,q)]
     [_ q]))
 
-(define (rewrite-named-let expr)
+;; The names that case makes are counted in each form of the top level: the
+;; C++ of a function does not depend on what stands around it.
+;;[ja] case の作る名前の番号は、トップレベルの形ごとに 1 から数える。前にある関数が変わっても、その関数の C++ は変わらない。
+(define (rewrite-named-let prog)
+  (define (form f) (set! case-key-counter 0) (normalize f))
+  (match prog
+    [(list 'begin forms ...) (cons 'begin (map form forms))]
+    [_ (form prog)]))
+
+(define (normalize expr)
   (match expr
     [(list 'quote _ ...) expr]
     ;; R5RS delay, opened into the promise machinery the runtime already
@@ -287,12 +296,12 @@
     ;; user macro expansion, so a file that defines its own delay macro --
     ;; the stream tests do -- never presents a bare delay here.
     [(list 'delay body ...)
-     `(make-promise (lambda () ,@(map rewrite-named-let body)))]
+     `(make-promise (lambda () ,@(map normalize body)))]
     ;; let* as nested lets, here so that neither inference nor emission
     ;; ever sees it. Both lacked a clause and fell through to the
     ;; application path, which read a binding pair (n 6) as the call n(6).
     [(list 'let* (list bindings ...) body ...)
-     (rewrite-named-let
+     (normalize
       (if (null? bindings)
 	  `(let () ,@body)
 	  (let nest ([bs bindings])
@@ -315,20 +324,20 @@
                       (cons (let ([ts (map test (car c))])
                               (if (= (length ts) 1) (car ts) `(or ,@ts)))
                             (cdr c))))))
-     (rewrite-named-let (if (symbol? key) body `(let ((,k ,key)) ,body)))]
+     (normalize (if (symbol? key) body `(let ((,k ,key)) ,body)))]
     ;; Quasiquote as the list it builds: an unquote is the expression, a
     ;; splice is appended, anything else is quoted (a number or a string
     ;; is itself).  A file with no macros of its own reaches here with
     ;; the quasiquote unexpanded.
-    [(list 'quasiquote q) (rewrite-named-let (quasi->list q))]
+    [(list 'quasiquote q) (normalize (quasi->list q))]
     [(list 'letrec _ ...)
-     (let ([rewritten (letrec->named-let (map rewrite-named-let expr))])
-       (or (and rewritten (rewrite-named-let rewritten))
+     (let ([rewritten (letrec->named-let (map normalize expr))])
+       (or (and rewritten (normalize rewritten))
 	   ;; functions called anywhere in the body: definitions at its head
 	   (match expr
 	     [`(letrec ((,(? symbol? fs) (lambda ,pss ,bodies ...)) ...) ,body ...)
-	      (rewrite-named-let `(let () ,@(map (lambda (f ps b) `(define (,f . ,ps) ,@b)) fs pss bodies) ,@body))]
-	     [_ (map rewrite-named-let expr)])))]
+	      (normalize `(let () ,@(map (lambda (f ps b) `(define (,f . ,ps) ,@b)) fs pss bodies) ,@body))]
+	     [_ (map normalize expr)])))]
     ;;[ja] 値位置ループの正規化: 再帰呼び出しが else 側にある
     ;;[ja] (if TEST FINAL (NAME step...)) を枝交換で (if (not TEST) CALL FINAL)
     ;;[ja] に直す。出力器の IIFE-while 経路は then 側の再帰しか受けないため。
@@ -339,14 +348,14 @@
 		 (not (sexp-occurs? name test))
 		 (not (sexp-occurs? name final))
 		 (not (ormap (lambda (e) (sexp-occurs? name e)) (cdr call))))
-     (rewrite-named-let
+     (normalize
       `(let ,name ,(map list vars inits) (if (not ,test) ,call ,final)))]
     [(list 'let (? symbol? name) (list (list vars inits) ...) body ...)
-     (let* ([inits* (map rewrite-named-let inits)]
-	    [body*  (map rewrite-named-let body)])
+     (let* ([inits* (map normalize inits)]
+	    [body*  (map normalize body)])
        (or (named-let->do name vars inits* body*)
 	   `(let ,name ,(map list vars inits*) ,@body*)))]
-    [(? list?) (map rewrite-named-let expr)]
+    [(? list?) (map normalize expr)]
     [_ expr]))
 
 ;;;; ---------------- a row named by its index ----------------
@@ -890,4 +899,8 @@
    '(begin (define (add! v k) (vector-set! v 0 (+ k (vector-ref v 0))))
            (define (add!_2 v k) (vector-set! v 0 (+ k (vector-ref v 0))))
            (define (main) (let ((t (vector 1 2)) (u (vector 0.5 1.5)))
-                            (add! t 1) (add!_2 u 0.5) (vector-ref u (vector-ref t 0)))))))
+                            (add! t 1) (add!_2 u 0.5) (vector-ref u (vector-ref t 0))))))
+  ;; the names for the values of cases are counted in each form of the top level
+  (check-equal? (rewrite-named-let '(begin (define (f x) (case (h x) ((1) 2) (else 3))) (define (g x) (case (h x) ((4 5) 2) (else 6)))))
+                '(begin (define (f x) (let ((scm2cpp-case-key1 (h x))) (cond ((= scm2cpp-case-key1 1) 2) (else 3))))
+                        (define (g x) (let ((scm2cpp-case-key1 (h x))) (cond ((or (= scm2cpp-case-key1 4) (= scm2cpp-case-key1 5)) 2) (else 6)))))))

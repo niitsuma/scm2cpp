@@ -7269,3 +7269,31 @@ C++ では `std::function` で、ベクタを参照で受け取る。渡す側�
 - 同梱パッケージの C++ は、名前の番号を除いて前と同じ。ヘッダは変わらない。
 - 新しい検査は `probe/patterns-tables.scm`(16 本。`-I` を付けた翻訳でも走らせる)。`probe/patterns-shared.scm`、
   `probe/patterns-order-2.scm`、`probe/patterns-lengths.scm` に、小さなプログラムを 9 本、2 本、2 本足した。
+
+
+### 246. 型の番号を関数ごとに数える
+
+型推論で決まらなかった型は、テンプレート仮引数になる。その名前 `Unknown_type551Type` の番号は、推論が型変数を作った通し番号
+だった。プログラムの先頭に関数を 1 つ足すと、変えていない関数の C++ まで番号が変わる。変数の表をハッシュ表の順にたどって
+いたので、同じプログラムでも、翻訳のたびに番号が変わることがあった。`case` が作る変数 `scm2cpp_case_key1` も、番号は
+プログラムを通して数えていた。
+
+| | 前 | いま |
+|---|---|---|
+| `(define (first-of p) (car p))` | `template< typename Unknown_type551Type,typename Unknown_type552Type >` | `template< typename Unknown_type1Type,typename Unknown_type2Type >` |
+| 同じ関数。前に関数を 1 つ足す | `Unknown_type573Type`、`Unknown_type575Type` | 同じ文面 |
+| `(case (remainder x 3) ..)` の変数。前にも `case` がある | `scm2cpp_case_key2` | `scm2cpp_case_key1` |
+
+番号は、トップレベルの定義ごとに、名前の現れた順に 1 から付ける(`scm2cpp-match.scm` の `tvar-name`、`rewrite-forms.scm` の
+`rewrite-named-let`)。推論の結果をまとめるときも、変数を現れた順にたどる(`type-infer-hm.scm` の `names-bound`)。
+`module+ test` と手引き(`scribblings/`)に、番号の付いた C++ の例を書けるようになった。
+
+残っているもの: ラムダや、式の途中の `let` から作る構造体の名前(`lambda734`、`let5046`)の番号は、いまもプログラム全体で決まる。
+
+確かめたこと:
+
+- `run-tests.sh` が翻訳する 202 本を、1 つのプロセスで、並び順と逆順の 2 通りに翻訳した。構造体の名前の番号を除いて比べると、
+  前は 16 本の文面が違い、いまは 1 本も違わない。
+- 手元のプログラム 6,170 本を逐次・`-P omp`・`--cuda` の 3 通りで翻訳した。出力は、番号のほかはどれも前と同じ(7 本では、
+  テンプレート仮引数の並び順が変わった。番号の順に並べるため)。
+- 同梱パッケージの C++ は、番号を除いて前と同じ。

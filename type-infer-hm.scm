@@ -351,8 +351,13 @@
 ;; form on the way out.
 
 ;; The code generator looks up parameter and local types in the same
-;; environment, so every binding is recorded.
+;; environment, so every binding is recorded, and the names in the order in
+;; which they came: what is done for each of them is done in that order, and
+;; the translation of a program comes out the same every time.
+;;[ja] 束縛はすべて記録する。名前は現れた順にも並べておき、順に処理するときはその順にする。ハッシュ表の順は
+;;[ja] 実行のたびに変わるので、それに従うと同じプログラムの C++ が毎回少しずつ違ってしまう。
 (define all-bindings (make-hasheq))
+(define names-bound '())		; the last one first
 
 ;; Index positions: the argument of vector-ref, vector-set!, list-ref and the
 ;; length of make-vector / make-list. Each is unified with Int, which in this
@@ -402,6 +407,7 @@
 
 (define (env-set env x t)
   (when (int-name? x) (unify! t Int))
+  (unless (hash-has-key? all-bindings x) (set! names-bound (cons x names-bound)))
   (hash-set! all-bindings x t)
   (hash-set env x t))
 (define (env-ref env x)
@@ -1225,6 +1231,7 @@
   (set! int-names ints)
   (set! subst (make-hasheq))
   (set! all-bindings (make-hasheq))
+  (set! names-bound '())
   (set! index-uses '())
   (set! open-beside-void '())
   (set! tuples-only '())
@@ -1317,8 +1324,8 @@
   ;; an element type still unbound here is settled the same way. Only element
   ;; types are defaulted: type variables elsewhere are the polymorphism the
   ;; template parameters exist for.
-  (for ([t (hash-values all-bindings)])
-    (let loop ([t (walk t)])
+  (for ([x (reverse names-bound)])
+    (let loop ([t (walk (hash-ref all-bindings x))])
       (cond [(vec-type? t)
              (let ([et (walk (caddr t))])
                (if (tvar? et) (unify! et Double) (loop et)))]
@@ -1364,7 +1371,7 @@
   ;; Overlaying the top level's environment afterwards would reinstate stale
   ;; types, so it is not done.
   (define env-out
-    (for/list ([x (hash-keys all-bindings)])
+    (for/list ([x (reverse names-bound)])
       (let ([t (export (hash-ref all-bindings x))])
         (if (fun-type? t)
             (list x 'lambda (cadr t) (caddr t))
