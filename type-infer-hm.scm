@@ -22,17 +22,20 @@
 ;;;; ---------------- type variables and substitution ----------------
 
 (define tvar-counter 0)
+(define tvars (make-weak-hasheq))
 (define (fresh-tvar!)
   (set! tvar-counter (+ tvar-counter 1))
-  (string->symbol (format "HMVar~a" tvar-counter)))
-(define (tvar? t)
-  (and (symbol? t) (regexp-match? #px"^HMVar[0-9]+$" (symbol->string t))))
+  (let ([v (string->symbol (format "HMVar~a" tvar-counter))]) (hash-set! tvars v #t) v))
+(define (tvar? t) (hash-ref tvars t #f))
 
-(define subst (make-hasheq))
+(define subst (make-hasheq))		; a type variable -> its type, or another variable
+(define given-to (make-hasheq))		; ... and back: a type -> the variables that got it
+(define (is! v t)			; the variable V has the type T from now on
+  (hash-set! subst v t)
+  (hash-update! given-to t (lambda (vs) (cons v vs)) '()))
+(define (variables-with t) (filter (lambda (v) (eq? (hash-ref subst v #f) t)) (hash-ref given-to t '())))
 
-(define (walk t)
-  (cond [(and (tvar? t) (hash-has-key? subst t)) (walk (hash-ref subst t))]
-        [else t]))
+(define (walk t) (let ([now (hash-ref subst t #f)]) (if now (walk now) t)))
 
 (define program-defined (make-hasheq))	; the names of the program's top level
 (define (fun-type? t) (and (pair? t) (eq? (car t) 'lambda)))
@@ -73,7 +76,7 @@
 (define (raise! v0 n)			; the number that the variable V0 has is as wide as N
   (let* ([v (root v0)] [was (hash-ref subst v #f)] [now (if was (wider-number was n) n)])
     (unless (eq? was now)
-      (hash-set! subst v now)
+      (is! v now)
       (for ([w (hash-ref above v '())]) (raise! w now))
       (unless was (known! v)))))
 (define (flow! from to)			; a number of the type FROM is put in the place of the type TO, a variable
@@ -82,7 +85,7 @@
   (raise! to (walk from)))
 ;; the open variable V is T, a type or another open variable
 (define (bind! v t)
-  (hash-set! subst v t)
+  (is! v t)
   (cond [(tvar? t) (for ([table (list writes waiting)] #:when (hash-ref table v #f))
                      (hash-update! table (root t) (lambda (l) (append (hash-ref table v) l)) '()))]
         [else (known! v)])
@@ -116,10 +119,12 @@
       (let ([v (fresh-tvar!)]) (for ([t ts]) (flow! t v)) v)))
 ;; The type of a variable, or an element, that is given a value of the type T
 ;; first.  A number may become wider there: what gave it stays as it is.  The
-;; elements that an expression E makes have one variable, whenever E is read.
-(define (own t [e #f])
+;; elements that an expression E puts somewhere have one variable, whenever E is
+;; read; MADE?: in a vector that E makes.
+(define (own t [e #f] #:made? [made? #f])
   (cond [(number-t? (walk t))
          (let ([v (if (and e (null? inline-stack)) (hash-ref! element-vars e fresh-tvar!) (fresh-tvar!))])
+           (when made? (hash-set! made-elements v #t))
            (flow! t v)
            v)]
         [else t]))
@@ -145,6 +150,7 @@
     [(cons a b) (append (loop-arguments name i a) (loop-arguments name i b))]
     [_ '()]))
 (define element-vars (make-hasheq))
+(define made-elements (make-hasheq))	; the variables of the numbers in the vectors that an expression makes
 ;; The variables into which a value goes.  The others are guesses: that x is an
 ;; integer in (+ x 1), where x is a parameter and nothing calls the function.
 (define fed (make-hasheq))
@@ -186,7 +192,7 @@
   (let ([a (walk a0)] [b (walk b0)])
     (when (and (vec-type? a) (vec-type? b) (hash-ref kept-open b #f) (not (hash-ref kept-open a #f)))
       (cond [(eq? (cadr a) 'unsized) (hash-set! kept-open a #t)]
-            [(and (tvar? a0) (exact-integer? (cadr a))) (hash-set! subst (root a0) (open-vector (caddr a)))]))))
+            [(and (tvar? a0) (exact-integer? (cadr a))) (is! (root a0) (open-vector (caddr a)))]))))
 (define (open-vector elements)		; the type of a vector whose length is open for good
   (let ([t (list 'make-vector 'unsized elements)]) (hash-set! kept-open t #t) t))
 ;; What two boxes or tables have is of one C++ type, and no view of
@@ -201,7 +207,24 @@
                        [else #f])])
         (when one
           (when both? (unify! (caddr a) (caddr b)) (unify! (caddr b) (caddr a)))
-          (for ([(k v) subst]) (when (or (eq? v a) (eq? v b)) (hash-set! subst k one))))))))
+          (now-is! a one) (now-is! b one))))))
+;; Whatever has the very type T has the type NEW from now on.  T in what NEW has
+;; in it is a program that C++ has no types for: a name of a matrix, and of a row.
+(define (now-is! t new)
+  (unless (occurs? t new)
+    (for ([v (variables-with t)]) (is! v new))
+    (hash-remove! given-to t)))
+;; The vector type A, of no length yet, gets the length of B: from now on it is B.
+;; But the reals that an expression makes for A, as vector-map does, are none of the
+;; integers that B has.  (Those of a parameter are what the caller's vector has: the
+;; body may have taken them for reals.)
+(define (as-long! a b)
+  (define (made-reals? s t)
+    (let ([ws (walk s)] [wt (walk t)])
+      (if (and (vec-type? ws) (vec-type? wt))
+          (made-reals? (caddr ws) (caddr wt))
+          (and (eq? ws Double) (eq? wt Int) (hash-ref made-elements s #f)))))
+  (now-is! a (if (made-reals? a b) (of-length (cadr b) b (caddr a)) b)))
 (define (unify-walked! a b)
     (cond
       [(eq? a b) #t]
@@ -233,10 +256,9 @@
                                (note-write! (caddr b) Double))))])
          ;; (so it is with one that is open for good: the elements are
          ;; what those of the vector are, not what the body made a guess at)
-         (define (now-is! t new) (for ([(k v) subst]) (when (eq? v t) (hash-set! subst k new))))
          (cond [(or (hash-ref kept-open a #f) (hash-ref kept-open b #f))
-                (cond [(unknown-length? a) (now-is! a b)] [(unknown-length? b) (now-is! b a)])]
-               [(and (eq? (cadr a) 'unsized) (not (eq? (cadr b) 'unsized))) (now-is! a b)]
+                (cond [(unknown-length? a) (as-long! a b)] [(unknown-length? b) (now-is! b a)])]
+               [(and (eq? (cadr a) 'unsized) (not (eq? (cadr b) 'unsized))) (as-long! a b)]
                [(and (eq? (cadr b) 'unsized) (not (eq? (cadr a) 'unsized))) (now-is! b a)]
                ;; A constant length and another, or one known only when the
                ;; program runs -- a function handed
@@ -246,21 +268,23 @@
                ;; not compile.
                [(and (or (exact-integer? (cadr a)) (exact-integer? (cadr b))) (not (equal? (cadr a) (cadr b))))
                 (let ([open (open-vector (caddr a))]) ; a later fixed length does not close it
-                  (for ([(k v) subst])
-                    (when (or (eq? v a) (eq? v b)) (hash-set! subst k open))))])
+                  (now-is! a open) (now-is! b open))])
          ok)]
       [(and (list-type? a) (list-type? b)) (unify-lists! a b)]
-      [(and (stream-type? a) (stream-type? b)) (unify! (cadr a) (cadr b))]
+      [(and (stream-type? a) (stream-type? b)) (and (unify! (cadr a) (cadr b)) (unify! (cadr b) (cadr a)))] ; one C++ type, as two lists have
+      [(and (empty-list? a) (stream-type? b)) (unify! (cadr a) (cadr b)) (now-is! a b) #t]
+      [(and (stream-type? a) (empty-list? b)) (unify-walked! b a)]
+      [(or (empty-list? a) (empty-list? b)) (if (empty-list? a) (meet! b a) (meet! a b)) #f]
       [(or (and (box-type? a) (box-type? b)) (and (hash-type? a) (hash-type? b)))
        (one-content! (last a) (last b) #:both? (box-type? a)) ; (first: put! may see to one of several holders only)
-       (andmap put! (cdr a) (cdr b))]
+       (andmap (lambda (p t) (and (put! p t) (unify! t p))) (cdr a) (cdr b))] ; (numbers too: it is the same box)
       ;; Any other compound type constructor -- (matrix Double), say, from a
       ;; user binding -- unifies structurally when the heads agree.
       [(and (pair? a) (pair? b)
 	    (symbol? (car a)) (eq? (car a) (car b))
 	    (= (length a) (length b)))
        (andmap unify! (cdr a) (cdr b))]
-      [else #f]))
+      [else (when (and (scalar-kind a) (scalar-kind b)) (meet! a b)) #f]))
 
 ;; ---- lists ----
 ;; (list T1 .. Tn) has the types of its elements, and C++ two things for it: a
@@ -270,7 +294,7 @@
 ;; elsewhere is the second, and so is what cons, append and map make: (list T).
 (define (one-type! t)			; the one type of its elements, or #f if they cannot have one
   (let ([one (fresh-tvar!)])
-    (if (andmap (lambda (x) (and (unify! one x) (unify! x one))) (cdr t)) one (tuple-only! (cdr t)))))
+    (if (unsaid (lambda () (andmap (lambda (x) (and (unify! one x) (unify! x one))) (cdr t)))) one (tuple-only! (cdr t)))))
 (define (list-of ts)			; a new list of elements of the types TS, or #f
   (let ([one (fresh-tvar!)]) (and (andmap (lambda (t) (put! one t)) ts) (list 'list one))))
 ;; Lists that meet in one place have one C++ type.
@@ -314,26 +338,30 @@
              ;; an extent open for good stays so in the copy
              (when (hash-ref kept-open t #f) (hash-set! kept-open r #t))
              r)]
-          [(list-type? t) (cons 'list (map resolve (cdr t)))]
-          [(stream-type? t) (list 'scm2cpp-stream (resolve (cadr t)))]
+          [(empty-list? t) t0]          ; which may still be the end of a stream
+          [(list-type? t) (cons 'list (map held-type (cdr t)))]
+          [(stream-type? t) (list 'scm2cpp-stream (held-type (cadr t)))]
           [(box-type? t) (list 'scm2cpp-box (held-type (cadr t)))]
           [(hash-type? t) (list 'hash (resolve (cadr t)) (held-type (caddr t)))]
           [else t])))
-;; What a box or a table has, and what a function takes and gives, is of one C++
-;; type wherever that is handed, so a vector's type in it is no copy: whoever learns
+;; What a box, a table or a list has, and what a function takes and gives, is of one
+;; C++ type wherever that is handed, so a vector's type in it is no copy: whoever learns
 ;; its length later (unify! tells the variables) learns it for all.
 (define (held-type t)
   (cond [(not (vec-type? (walk t))) (resolve t)]
         [(tvar? t) t]
-        [else (let ([v (fresh-tvar!)]) (hash-set! subst v t) v)]))
+        [else (let ([v (fresh-tvar!)]) (is! v t) v)]))
 
 ;;;; ---------------- environment ----------------
 ;; The internal environment is a hash; it is converted to the association list
 ;; form on the way out.
 
 ;; The code generator looks up parameter and local types in the same
-;; environment, so every binding is recorded.
+;; environment, so every binding is recorded, and the names in the order in
+;; which they came: what is done for each of them is done in that order, and
+;; the translation of a program comes out the same every time.
 (define all-bindings (make-hasheq))
+(define names-bound '())		; the last one first
 
 ;; Index positions: the argument of vector-ref, vector-set!, list-ref and the
 ;; length of make-vector / make-list. Each is unified with Int, which in this
@@ -380,6 +408,7 @@
 
 (define (env-set env x t)
   (when (int-name? x) (unify! t Int))
+  (unless (hash-has-key? all-bindings x) (set! names-bound (cons x names-bound)))
   (hash-set! all-bindings x t)
   (hash-set env x t))
 (define (env-ref env x)
@@ -446,13 +475,27 @@
 
 ;;;; ---------------- inference ----------------
 
-;; The type of a value that is one of two branches, a TT or a TF.  In statement
-;; position one branch may not yield a value: do not force a match.
-(define (either! tt tf)
-  (cond [(eq? (walk tt) Void) (void-if-open! tf) (resolve tf)]
-        [(eq? (walk tf) Void) (void-if-open! tt) (resolve tt)]
-        [(number-t? (walk tt)) (alike! tt tf) (widest-of (list tt tf))]
-        [else (let ([one (fresh-tvar!)]) (unify! one tt) (note-held! one tt) (put! one tf) (value-of one))]))
+;; The type of the value of E, that of one of two branches, a TT or a TF.  In
+;; statement position one branch may not yield a value: do not force a match.
+(define (either! tt tf e)
+  (define (one-of-both)
+    (cond [(eq? (walk tt) Void) (void-if-open! tf) (value-of tf)]
+          [(eq? (walk tf) Void) (void-if-open! tt) (value-of tt)]
+          [(number-t? (walk tt)) (alike! tt tf) (widest-of (list tt tf))]
+          [else (let ([one (fresh-tvar!)]) (unify! one tt) (note-held! one tt) (put! one tf) (value-of one))]))
+  (if (hash-ref statements e #f) (unsaid one-of-both) (one-of-both)))
+;; The forms whose value nobody takes, as that of an if among the statements of a
+;; body: there (if c 1 #f) does not have two kinds of value in one place.
+(define statements (make-weak-hasheq))
+(define (statement! e)
+  (when (pair? e) (hash-set! statements e #t))
+  (match e
+    [(or `(begin ,_ ... ,l) `(,(or 'let 'let* 'letrec) ,_ ,_ ... ,l)) (statement! l)]
+    [`(if ,_ ,es ...) (for-each statement! es)]
+    [`(cond (,_ ... ,ls) ...) (for-each statement! ls)]
+    [_ (void)]))
+(define (statement-body! f)		; nobody takes what the function F gives
+  (match f [`(lambda ,_ ,_ ... ,l) (statement! l)] [`(let ((,x ,g)) ,x) (statement-body! g)] [_ (void)]))
 
 ;; The type of the elements, TS, that one vector is made of: as wide as the
 ;; widest when they are numbers.  Rows, tables and boxes are of one C++ type
@@ -481,13 +524,13 @@
 (define compared '())			; the pairs of types to look at again
 (define (compared! a b)
   (define (open? t) (let ([w (walk t)]) (or (tvar? w) (number-t? w))))
-  (if (and (open? a) (open? b)) (set! compared (cons (cons a b) compared)) (unify! a b)))
+  (if (and (open? a) (open? b)) (set! compared (cons (cons a b) compared)) (unsaid (lambda () (unify! a b)))))
 (define (settle-compared!)
   (define (guess! t w) (when (and (tvar? t) (not (hash-ref fed (root t) #f)) (not (makes-index? t))) (raise! t w)))
   (for ([p compared])
     (let* ([a (car p)] [b (cdr p)] [wa (walk a)] [wb (walk b)])
       (cond [(and (number-t? wa) (number-t? wb)) (guess! a wb) (guess! b wa)]
-            [else (alike! a b)])))
+            [else (unsaid (lambda () (alike! a b)))])))
   (set! compared '()))
 (define (makes-index? t)
   (let loop ([left (list (root t))] [seen '()])
@@ -529,22 +572,28 @@
 ;; Which form runs, and when: branches and promises.
 (define (infer-control env e)
   (match e
+    [(or ''() `(quote (,(? symbol? _)))) (empty-list e)]
     [`(quote ,_) Symbol]
     [`(begin ,body ...) (infer-body env body)]
     [`(if ,c ,t ,f)
-     (unify! (infer env c) Bool)
-     (let ([tt (infer env t)] [tf (infer env f)]) (either! tt tf))]
-    [`(if ,c ,t) (unify! (infer env c) Bool) (infer env t) Void]
+     (unify! Bool (infer env c))
+     (let ([tt (infer env t)] [tf (infer env f)]) (either! tt tf e))]
+    [`(if ,c ,t) (unify! Bool (infer env c)) (statement! t) (infer env t) Void]
     [`(cond) Void]
     [`(cond (else ,body ...)) (infer-body env body)]
     [`(cond (,c ,body ...) ,rest ...)
-     (unless (eq? c 'else) (unify! (infer env c) Bool))
-     (let ([tt (infer-body env body)] [tr (infer env `(cond ,@rest))]) (either! tt tr))]
-    [`(when ,c ,body ...) (unify! (infer env c) Bool) (infer-body env body) Void]
-    [`(unless ,c ,body ...) (unify! (infer env c) Bool) (infer-body env body) Void]
+     (unless (eq? c 'else) (unify! Bool (infer env c)))
+     (let ([others (cons 'cond rest)])
+       (when (hash-ref statements e #f) (statement! others))
+       (let ([tt (infer-body env body)] [tr (infer env others)]) (either! tt tr e)))]
+    [`(,(or 'when 'unless) ,c ,body ...) (unify! Bool (infer env c)) (infer-statements env body) Void]
     [`(make-promise ,x) (infer env x)]
     [`(delay ,x)
      (let ([t (infer env x)]) (list 'lambda '() (own (held-type t))))]
+    ;; the rest of a stream, by which a parameter that nothing is known of is one
+    [(or `(force (cdr ,l)) `((cdr ,l)))
+     (let ([t (infer env l)] [st (list 'scm2cpp-stream (fresh-tvar!))])
+       (if (unify! t st) t (fresh-tvar!)))]
     [`(force ,x)
      (let ([xt (walk (infer env x))])
        (if (fun-type? xt) (caddr xt) (fresh-tvar!)))]
@@ -563,6 +612,10 @@
        (unify! (infer env a) (copy-tree t)))
      (copy-tree (binding-op-sig-ret bop))]
     [_ #f]))
+
+;; A function, or a loop, whose value has the type RT gives one of the type T.
+;; Of no constant length, where it comes out that this has none.
+(define (gives! rt t) (unify! rt t) (note-held! rt t))
 
 ;; What binds a name, or gives it another value.
 (define (infer-binding-form env e)
@@ -591,8 +644,8 @@
             [loop (list 'lambda ts rt)]
             [env3 (env-set env2 name loop)])
        (hash-set! loops loop #t)
-       (unify! rt (infer-body env3 body))
-       (resolve rt))]
+       (gives! rt (infer-body env3 body))
+       (value-of rt))]
     [`(letrec ((,xs ,vs) ...) ,body ...)
      (let* ([ts (map (lambda (_) (fresh-tvar!)) xs)]
             [env2 (env-set* env xs ts)])
@@ -604,7 +657,7 @@
             [env2 (env-set* env xs its)])
        (for ([s steps] [t its]) (when (pair? s) (put! t (infer env2 (car s)))))
        (infer env2 test)
-       (infer-body env2 body)
+       (infer-statements env2 body)
        (if (pair? res) (infer env2 (car res)) Void))]
     [`(lambda (,ps ...) ,body ...)
      (let* ([pts (param-types e ps)]
@@ -617,7 +670,7 @@
                     (list 'lambda (param-types e ps) (fresh-tvar!)))]
             [pts (cadr ft)] [rt (caddr ft)]
             [env2 (env-set* env ps pts)])
-       (unify! rt (infer-body env2 body))
+       (gives! rt (infer-body env2 body))
        Void)]
     [`(define ,(? symbol? name) ,v)
      (let ([t (or (env-ref env name) (fresh-tvar!))])
@@ -630,6 +683,70 @@
 (define open-conses '())		; (list RESULT CAR CDR), of this round
 (define (settle-conses!)
   (for ([c open-conses]) (unify! (car c) (list 'cons (resolve (cadr c)) (caddr c)))))
+;; ... and one onto what a function defined in a body gives, which is seen to be
+;; a list when all of the body is read, is that list with one more element.
+(define (cons-type at dt) (let ([ts (cons (elements at) (cdr dt))]) (or (list-of ts) (cons 'list ts))))
+(define (settle-list-conses!)
+  (define-values (known open) (partition (lambda (c) (let ([dt (walk (caddr c))]) (and (list-type? dt) (pair? (cdr dt))))) open-conses))
+  (for ([c (reverse known)]) (unify! (car c) (cons-type (cadr c) (walk (caddr c)))))
+  (set! open-conses open))
+;; What is gone through by (map F L) or (for-each F L) and is not known after the
+;; last round, a parameter of a function that nothing calls, is a list of what F takes.
+(define open-walks '())			; (list L F RESULT), of this round
+(define (gone-through! lt ft result) (when (tvar? lt) (set! open-walks (cons (list lt ft result) open-walks))))
+(define (settle-walks!)
+  (for ([w (reverse open-walks)])
+    (define one (fresh-tvar!))
+    (when (unify! (car w) (list 'list one))
+      (match (walk (cadr w))
+        [`(lambda (,p) ,r) (unify! one p) (unify! p one) (when (caddr w) (unify! (caddr w) (list-of (list r))))]
+        [_ (void)]))))
+;; The empty list, '() or by its name '(none12): a list of what the lists have
+;; that stand where it does, or, where a stream stands, the end of one.
+(define empty-lists (make-hasheq))	; the types of those of which that is not known yet
+(define (empty-list? t) (hash-ref empty-lists t #f))
+(define (empty-list e)
+  (define (make)
+    (let ([v (fresh-tvar!)] [t (list 'list (fresh-tvar!))])
+      (hash-set! empty-lists t #t)
+      (bind! v t)
+      v))
+  (match e
+    [`(quote (,x))
+     (or (declared-type x)
+         (let ([v (if (null? inline-stack) (hash-ref! element-vars e make) (make))]) (env-set (hasheq) x v) v))]
+    [_ (make)]))
+;; Two values in one place for which C++ has no one type, by the form of the top
+;; level that says so: the empty list and a number or a vector, a number and #f.
+(define met '())			; (PLACE VALUE NAME), types and the name of the function
+(define form-read #f)
+(define (meet! place value)
+  (set! met (cons (list place value (match form-read [`(define ,(or (cons f _) f) ,_ ...) f] [_ #f])) met)))
+(define (unsaid thunk) (let ([before met]) (begin0 (thunk) (set! met before))))
+(define (scalar-kind t)
+  (cond [(number-t? t) "a number"] [(assq t `((,Bool . "#t or #f") (,Char . "a character") (,String . "a string") (,Symbol . "a symbol"))) => cdr] [else #f]))
+(define (warn-met)
+  (define (kind t)
+    (cond [(empty-list? t) "the empty list"]
+          [(scalar-kind t)]
+          [(vec-type? t) "a vector"]
+          [(hash-type? t) "a table"]
+          [(fun-type? t) "a function"]
+          [else "another value"]))
+  (for ([m (remove-duplicates (for/list ([m (reverse met)]) (list (kind (walk (car m))) (kind (walk (cadr m))) (caddr m)))
+                              #:key (lambda (m) (sort (take m 2) string<?)))])
+    (match-define (list place value name) m)
+    (eprintf "warning: ~a stands where ~a does~a; C++ has one type for a place~a~n" value place
+             (if name (format " (in ~a)" name) "") (if (equal? value "the empty list") "" ", and the results can differ"))))
+;; One that nothing is ever put into is a list of reals, as such a vector is,
+;; unless a parameter of a function that nothing calls, of the types ENTRIES,
+;; says of what it is: the callers know.
+(define (settle-empty-lists! entries) (for ([t (of-empty-lists tvar? entries)]) (unify! t Double)))
+(define (of-empty-lists found? entries)	; the types in theirs that are FOUND?, but for what the callers know
+  (define (in t)
+    (let ([t (walk t)])
+      (cond [(found? t) (list t)] [(fun-type? t) (append-map in (append (cadr t) (cddr t)))] [(pair? t) (append-map in (cdr t))] [else '()])))
+  (remq* (append-map in entries) (append-map in (hash-keys empty-lists))))
 ;; Lists, and the streams made of a cons and a promise.
 (define (infer-list env e)
   (match e
@@ -654,10 +771,10 @@
      (let ([at (infer env a)] [dt (walk (infer env d))])
        (cond
          [(and (fun-type? dt) (null? (cadr dt)))
-          (let ([st (list 'scm2cpp-stream (own (resolve at)))])
+          (let ([st (list 'scm2cpp-stream (elements at))])
             (unify! (caddr dt) st)
             st)]
-         [(list-type? dt) (let ([ts (cons (elements at) (cdr dt))]) (or (list-of ts) (cons 'list ts)))]
+         [(list-type? dt) (cons-type at dt)]
          [(tvar? dt) (let ([v (fresh-tvar!)]) (set! open-conses (cons (list v at dt) open-conses)) v)]
          [else (list 'cons (resolve at) dt)]))]
     [`(list-ref ,l ,i)
@@ -666,6 +783,11 @@
        (cond [(not (and (list-type? lt) (pair? (cdr lt)))) (fresh-tvar!)]
              [(and (exact-nonnegative-integer? i) (< i (length (cdr lt)))) (list-ref (cdr lt) i)]
              [else (or (one-type! lt) (cadr lt))]))]
+    [`(list-tail ,l ,k)
+     (index! env k)
+     (let ([lt (walk (infer env l))])
+       (when (list-type? lt) (one-type! lt))
+       (if (and (list-type? lt) (pair? (cdr lt))) (list 'list (cadr lt)) (fresh-tvar!)))]
     [`(append ,ls ...)
      (let ([ts (filter list-type? (map walk (infer-all env ls)))])
        (or (and (pair? ts) (let ([ts (append-map cdr ts)]) (or (list-of ts) (tuple-only! ts)))) (fresh-tvar!)))]
@@ -675,12 +797,12 @@
 ;; first to put something in, when those are of the type T.  A row's length there
 ;; is the array's own: it is given up when a row of another length is put among
 ;; them, wherever that is seen, and the vector itself keeps its own.
-(define (elements t [e #f])
+(define (elements t [e #f] #:made? [made? #f])
   (cond [(vec-type? (walk t))
          (let ([v (if (and e (null? inline-stack)) (hash-ref! element-vars e fresh-tvar!) (fresh-tvar!))])
            (argument! v t unify!)
            v)]
-        [else (own t e)]))
+        [else (own t e #:made? made?)]))
 
 ;; Vectors.
 (define (infer-vector env e)
@@ -689,11 +811,11 @@
     ;; A constant length becomes boost::array, otherwise std::vector.
     [`(make-vector ,n ,init)
      (index! env n)
-     (list 'make-vector n (elements (infer env init) e))]
+     (list 'make-vector n (elements (infer env init) e #:made? #t))]
     ['(vector) (list 'make-vector 0 (fresh-tvar!))]
     [`(vector ,es ...)
      (let ([ts (infer-all env es)])
-       (list 'make-vector (length es) (elements (one-element! ts) e)))]
+       (list 'make-vector (length es) (elements (one-element! ts) e #:made? #t)))]
     [`(vector-length ,v) (infer env v) Int]
     ;; Indexing constrains the container, not only the other way round.
     ;; A parameter whose only evidence is that it is indexed used to stay
@@ -750,7 +872,7 @@
     ;; is defaulted with the element types below.
     [`(make-hash) (list 'hash (fresh-tvar!) (fresh-tvar!))]
     [`(hash-ref ,h ,k) (table-content! env h k)]
-    [`(hash-ref ,h ,k ,d) (let ([dt (infer env d)]) (either! (table-content! env h k) dt))]
+    [`(hash-ref ,h ,k ,d) (let ([dt (infer env d)]) (either! (table-content! env h k) dt e))]
     [`(hash-set! ,h ,k ,x)
      (unify! (infer env h) (list 'hash (own (infer env k)) (elements (infer env x) e)))
      Void]
@@ -877,14 +999,20 @@
 (define (infer-higher-order env e)
   (match e
     ;; (vector-map f v): f's result is the element type of a vector of
-    ;; v's extent.  vector-for-each and vector-fill! only write.
+    ;; v's extent, whenever that is found out.  vector-for-each and
+    ;; vector-fill! only write.
     [`(vector-map ,f ,v)
-     (let* ([vt (walk (infer env v))]
+     (let* ([of (infer env v)]
+            [vt (walk of)]
             [et (if (vec-type? vt) (caddr vt)
                     (let ([e (fresh-tvar!)])
                       (unify! vt (list 'make-vector 'unsized e)) e))]
             [rt (result-type! (infer env f) (list et))])
-       (list 'make-vector (if (vec-type? (walk vt)) (cadr (walk vt)) 'unsized) (elements rt e)))]
+       (define r (fresh-tvar!))
+       (unify! r (let ([w (walk vt)] [et (elements rt e #:made? #t)])
+                   (if (vec-type? w) (of-length (cadr w) w et) (list 'make-vector 'unsized et))))
+       (set! mapped (cons (list r of) mapped))
+       r)]
     ;; (map f l) and (for-each f l) over one list.  A list's type is
     ;; (list T ...) with one T per element, all the same type (the C++
     ;; is std::list<T>), so map gives one result type per element.
@@ -893,13 +1021,15 @@
        (cond
          [(and (list-type? lt) (pair? (cdr lt)))
           (list-of (list (result-type! (infer env f) (list (or (one-type! lt) (cadr lt))))))]
-         [else (infer env f) (fresh-tvar!)]))]
+         [else (let ([v (fresh-tvar!)]) (gone-through! lt (infer env f) v) v)]))]
     [`(for-each ,f ,l)
+     (statement-body! f)
      (let ([lt (walk (infer env l))])
        (cond [(and (list-type? lt) (pair? (cdr lt))) (result-type! (infer env f) (list (or (one-type! lt) (cadr lt))))]
-             [else (infer env f)])
+             [else (gone-through! lt (infer env f) #f)])
        Void)]
     [`(vector-for-each ,f ,v)
+     (statement-body! f)
      (let* ([vt (walk (infer env v))]
             [et (if (vec-type? vt) (caddr vt)
                     (let ([e (fresh-tvar!)])
@@ -921,23 +1051,27 @@
 (define (handed t)
   (let ([w (walk t)])
     (if (vec-type? w) (of-length (cadr w) w) (own t))))
-(define (of-length n t)			; the vector type T once more, with the length N
-  (let ([r (list 'make-vector n (caddr t))])
+(define (of-length n t [elements (caddr t)]) ; the vector type T once more, with the length N, or with other ELEMENTS
+  (let ([r (list 'make-vector n elements)])
     (when (hash-ref kept-open t #f) (hash-set! kept-open r #t))
     r))
 (define (unknown-length? t) (and (eq? (cadr t) 'unsized) (not (hash-ref kept-open t #f))))
 ;; The parameter of the type P gets an argument of the type T; TAKE! is put! where
 ;; it stays, in the variable of a loop.
 (define arguments '())			; (P T TAKE!) of the calls of this round with a vector, or something unknown
-(define held '())			; (P T) of this round: a vector of the type T is in a place of the type P
-(define (note-held! p t) (when (vec-type? (walk t)) (set! held (cons (list p t) held))))
+(define held '())			; (P T) of this round: a vector, a list or a stream of the type T is in a place of the type P
+(define mapped '())			; (R T) of this round: the vector of the type R was made as long as one of the type T
+(define (note-held! p t) (when (has-elements? (walk t)) (set! held (cons (list p t) held))))
+(define (has-elements? t) (or (vec-type? t) (list-type? t) (stream-type? t)))
 (define (value-of t)			; the type of a value that comes out of a place of the type T
   (if (vec-type? (walk t))
       (let ([v (fresh-tvar!)]) (unify! v (resolve t)) (note-held! v t) v)
       (resolve t)))
 (define (argument! p t take!)
   (let ([w (walk t)])
-    (when (or (vec-type? w) (tvar? w)) (set! arguments (cons (list p t take!) arguments)))
+    (if (or (vec-type? w) (tvar? w))
+        (set! arguments (cons (list p t take!) arguments))
+        (note-held! p t))
     (unless (guess? w) (hand! p t take!))))
 ;; Are the elements of the vector type T what a function's body says of its own
 ;; parameter, and no caller has said yet?  That is not handed on before the end of
@@ -968,19 +1102,29 @@
 ;; ... and at the very end: a vector whose length nobody has said may have any, and
 ;; two things of which nothing is known are one.  A place has no constant length
 ;; where a vector in it has none, also when that came out later, by what a call
-;; says of the vector; the rows in the two are of one C++ type
-(define (close-arguments!)
+;; says of the vector, nor have the vectors of a list that is given one with such;
+;; the rows in the two are of one C++ type.  A vector of an empty list that never
+;; gets one, NOBODYS, is as long as the place wants it.
+(define (close-arguments! nobodys)
   (define (narrower? a b) (and (exact-integer? (cadr a)) (eq? (cadr b) 'unsized)))
   (define (close! p0 t0 rows?)		; is something new?
     (define-values (p t) (values (walk p0) (walk t0)))
     (cond [(and (tvar? p) (tvar? t)) (unless rows? (unify! p t)) #f]
-          [(or (eq? p t) (not (vec-type? p)) (not (vec-type? t))) #f]
+          [(or (eq? p t) (not (has-elements? p)) (not (has-elements? t)) (not (eq? (car p) (car t)))) #f]
+          [(not (vec-type? p))		; a list, or a stream: what is in it
+           (for/fold ([new? #f]) ([a (cdr p)] [b (cdr t)] #:when (has-elements? (walk b))) (or (close! a b #f) new?))]
+          [(and (narrower? p t) (memq t nobodys) (pair? (variables-with t))) (now-is! t p) #t]
           [else (let ([new? (cond [(narrower? p t) (open-length! p)]
                                   [(and rows? (narrower? t p)) (open-length! t)]
                                   [else #f])])
                   (or (close! (caddr p) (caddr t) #t) new?))]))
-  (when (for/fold ([new? #f]) ([c (append arguments held)]) (or (close! (car c) (cadr c) #f) new?))
-    (close-arguments!)))
+  (define (other-length? r t)
+    (and (vec-type? r) (vec-type? t) (exact-integer? (cadr r)) (not (equal? (cadr r) (cadr t)))))
+  (define opened?
+    (for/fold ([new? #f]) ([c (append arguments held)]) (or (close! (car c) (cadr c) #f) new?)))
+  (when (for/fold ([new? opened?]) ([c mapped] #:when (other-length? (walk (car c)) (walk (cadr c))))
+          (or (open-length! (walk (car c))) new?))
+    (close-arguments! nobodys)))
 ;; A vector of integers that a function takes as one of reals is one of reals.  A
 ;; function called with both kinds has a copy for each by now (derive-call-shapes),
 ;; so this is where its body, or another call, has made the parameter's elements
@@ -994,8 +1138,7 @@
   (when (for/fold ([new? #f]) ([c arguments] #:when (vec-type? (walk (car c)))) (or (widen! (car c) (cadr c)) new?))
     (widen-arguments!)))
 (define (open-length! t)			; whatever has the vector type T has no length, for good; is there something?
-  (let ([open (open-vector (caddr t))])
-    (for/fold ([any? #f]) ([(k v) subst] #:when (eq? v t)) (hash-set! subst k open) #t)))
+  (let ([some? (pair? (variables-with t))]) (now-is! t (open-vector (caddr t))) some?))
 (define (infer-call env e)
   (match e
     ;; inside a body read for one call (infer-call-body!): the calls
@@ -1038,7 +1181,9 @@
          (env-set en name (list 'lambda (param-types e ps) (fresh-tvar!)))]
         [`(define ,(? symbol? name) ,_) (env-set en name (fresh-tvar!))]
         [_ en])))
+  (when (pair? body) (for-each statement! (drop-right body 1)))
   (for/fold ([t Void]) ([e body]) (infer env2 e)))
+(define (infer-statements env body) (for-each statement! body) (infer-body env body))
 
 ;;;; ---------------- the vectors each call hands over ----------------
 
@@ -1170,7 +1315,9 @@
   (define program? (and (pair? expr) (eq? (car expr) 'begin)))
   (set! int-names ints)
   (set! subst (make-hasheq))
+  (set! given-to (make-hasheq))
   (set! all-bindings (make-hasheq))
+  (set! names-bound '())
   (set! index-uses '())
   (set! open-beside-void '())
   (set! tuples-only '())
@@ -1182,6 +1329,8 @@
   (set! index-vars (make-hasheq))
   (set! param-vars (make-hasheq))
   (set! element-vars (make-hasheq))
+  (set! made-elements (make-hasheq))
+  (set! empty-lists (make-hasheq))
   (load-binding!)
   (define env0 (import-init-env env-init))
   (set! declared (and (not program?) env0))
@@ -1241,15 +1390,21 @@
     (let round ([i 1])
       (set! arguments '())
       (set! held '())
+      (set! mapped '())
       (set! open-conses '())
-      (define t (for/fold ([t Void]) ([f forms]) (infer env1 f)))
+      (set! open-walks '())
+      (set! met '())
+      (define t (for/fold ([t Void]) ([f forms]) (set! form-read f) (infer env1 f)))
+      (settle-list-conses!)
       (open-entry-params!)
       (define new? (settle-arguments!))
       (when (> i 1) (settle-compared!))
       (if (or (< i 3) (and new? (< i 9))) (round (+ i 1)) t)))
-  (close-arguments!)
+  (close-arguments! (of-empty-lists (lambda (t) (and (vec-type? t) (unknown-length? t))) entry-params))
   (unless call-types (widen-arguments!))
   (settle-conses!)
+  (settle-walks!)
+  (settle-empty-lists! entry-params)
   (for ([t open-beside-void])
     (when (tvar? (walk t)) (unify! t Void)))
   ;; Defaulting. An array's element type can be left open by a program that
@@ -1261,8 +1416,8 @@
   ;; an element type still unbound here is settled the same way. Only element
   ;; types are defaulted: type variables elsewhere are the polymorphism the
   ;; template parameters exist for.
-  (for ([t (hash-values all-bindings)])
-    (let loop ([t (walk t)])
+  (for ([x (reverse names-bound)])
+    (let loop ([t (walk (hash-ref all-bindings x))])
       (cond [(vec-type? t)
              (let ([et (walk (caddr t))])
                (if (tvar? et) (unify! et Double) (loop et)))]
@@ -1280,7 +1435,7 @@
      (when call-types (hash-clear! call-types) (hash-clear! first-calls))
      (derive-type-hm expr env-init #:ints (for/fold ([h ints]) ([x more-ints]) (hash-set h x #t)))]
     [(pair? floating) (error 'scm2cpp "an array index or length is inferred floating: ~s" (car floating))]
-    [else (when (match expr [`(begin ,_ ...) #t] [_ #f]) (warn-tuples))
+    [else (when program? (warn-tuples) (unless call-types (warn-met)))
           (export-types ret)]))
 
 ;; The types of every name, and of the last form (RET), as the rest of the
@@ -1298,7 +1453,8 @@
                (set! unknowns (cons u unknowns))
                u)]
             [(fun-type? t) (list 'lambda (map export (cadr t)) (export (caddr t)))]
-            [(vec-type? t) (list 'make-vector (cadr t) (export (caddr t)))]
+            ;; (a length still open is so for good where the type of a part is asked for later)
+            [(vec-type? t) (if (eq? (cadr t) 'unsized) (open-vector (export (caddr t))) (list 'make-vector (cadr t) (export (caddr t))))]
             [(list-type? t) (cons 'list (map export (cdr t)))]
             [(stream-type? t) (list 'scm2cpp-stream (export (cadr t)))]
             [(box-type? t) (list 'scm2cpp-box (export (cadr t)))]
@@ -1308,7 +1464,7 @@
   ;; Overlaying the top level's environment afterwards would reinstate stale
   ;; types, so it is not done.
   (define env-out
-    (for/list ([x (hash-keys all-bindings)])
+    (for/list ([x (reverse names-bound)])
       (let ([t (export (hash-ref all-bindings x))])
         (if (fun-type? t)
             (list x 'lambda (cadr t) (caddr t))

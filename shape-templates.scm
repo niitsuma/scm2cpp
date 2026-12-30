@@ -132,6 +132,48 @@
                            (substring text (car (cadddr m)) (cdr (cadddr m)))
                            body))))))))
 
+;; BODY with the parameter NAME, a view of the type T in this copy, written out as
+;; T(NAME) where the view itself is wanted: what copied makes a vector of, or an
+;; operand of ?: .  In the template the name is the caller's own container: copied
+;; makes a std::array of a std::array, and arrays of 3 and of 4 are no two operands.
+;; #f where something else in BODY has the name.  The members of a struct are its own.
+(define (views-written-out body name t)
+  (define ts (list->vector (tokens body)))
+  (define n (vector-length ts))
+  (define (next i step) (let ([j (+ i step)]) (if (and (< -1 j n) (space? (vector-ref ts j))) (next j step) j)))
+  (define (before i) (next i -1))
+  (define (at i) (if (< -1 i n) (vector-ref ts i) ""))
+  (define (to-bracket i step in out)	; the bracket OUT that the one, or the comma, at i is in or ends with
+    (let loop ([i (+ i step)] [d 0])
+      (cond [(not (< -1 i n)) #f]
+            [(member (at i) in) (loop (+ i step) (+ d 1))]
+            [(member (at i) out) (if (zero? d) i (loop (+ i step) (- d 1)))]
+            [else (loop (+ i step) d)])))
+  (define in-struct			; the tokens of the local structs
+    (let ([h (make-hasheqv)])
+      (for ([i n] #:when (and (equal? (at i) "struct") (not (hash-ref h i #f))))
+        (let* ([open (let loop ([j i]) (if (or (>= j n) (equal? (at j) "{")) j (loop (+ j 1))))]
+               [close (or (to-bracket open 1 '("{") '("}")) n)])
+          (for ([j (in-range i close)]) (hash-set! h j #t))))
+      h))
+  (define (operand? i)			; the name, or the parenthesis, at i
+    (define p (before i))
+    (case (at p)
+      [("?") #t]
+      [(":") (not (equal? (at (before p)) ":"))]
+      [("(") (or (equal? (at (before p)) "scm2cpp::copied") (operand? p))]
+      [(",") (let ([open (to-bracket p -1 '(")" "]" "}") '("(" "[" "{"))]) (and open (equal? (at open) "(") (operand? open)))]
+      [else #f]))
+  (define (declared? i)			; a type, or its &, stands before the name
+    (define p (before i))
+    (or (and (equal? (at p) "&") (not (equal? (at (before p)) "&")))
+        (and (regexp-match? #rx"^[A-Za-z_]" (at p)) (not (member (at p) '("return" "else"))))))
+  (define names (for/list ([i n] #:when (and (equal? (at i) name) (not (hash-ref in-struct i #f)))) i))
+  (define wanted (filter operand? names))
+  (cond [(null? wanted) body]
+        [(ormap declared? names) #f]
+        [else (apply string-append (for/list ([x ts] [i (in-naturals)]) (if (memv i wanted) (format "~a(~a)" t x) x)))]))
+
 (define (balanced? body)
   (let loop ([ts (tokens body)] [d 0])
     (cond [(null? ts) (zero? d)]
@@ -292,7 +334,13 @@
                    [(member t param-names) t]
                    [(member t functions) (string-append "::" t)]
                    [else (fail)])))))
-    (define body (qualify (express (map fn-body defs))))
+    (define bodies
+      (for/fold ([bs (map fn-body defs)]) ([ps (apply map list plists)])
+        (define types (map cadr ps))
+        (if (and (andmap (lambda (t) (regexp-match? #rx"^scm2cpp::c?span<" t)) types) (not (all-equal? types)))
+            (for/list ([b bs] [p ps]) (or (views-written-out b (caddr p) (cadr p)) (fail)))
+            bs)))
+    (define body (qualify (express bodies)))
     ;; The types written out more than in the parameters get a name:
     ;;   template<typename V1, typename T1 = scm2cpp::wider_t<std::int64_t,scm2cpp::elem_t<V1>>>
     ;; T1 stands in the result and the body only.  In a parameter it
@@ -454,4 +502,17 @@
                             "\nSCM2CPP_FN inline double\nall_2( const std::array<double,4> & v,  std::int64_t  n )\n{   return sum_2(w,n) ;\n}\n"))
   (define-values (h9 c9 done9) (merge-shape-copies h8 "" '(("sum" "sum_2") ("all" "all_2")) '("sum" "sum_2" "all" "all_2")))
   (check-equal? done9 '("sum" "all"))
-  (check-true (regexp-match? #rx"return ::sum\\(w,n\\) ;" h9)))
+  (check-true (regexp-match? #rx"return ::sum\\(w,n\\) ;" h9))
+  ;; a parameter that is a view in each copy: written out where copied takes it, and between ? and :
+  (check-equal? (views-written-out "{ w = scm2cpp::copied(a);\n  u = q ? a : ([&]{ k = 1; }(), a);  return f(a[0],a,(a).size()) ; }" "a" "scm2cpp::cspan<int>")
+                (string-append "{ w = scm2cpp::copied(scm2cpp::cspan<int>(a));\n  u = q ? scm2cpp::cspan<int>(a) :"
+                               " ([&]{ k = 1; }(), scm2cpp::cspan<int>(a));  return f(a[0],a,(a).size()) ; }"))
+  (let ([members "{ struct l { view a; l( view a ):a(a) {}  int g() { return q ? a : b; } }  ; return l(a)(b) ; }"])
+    (check-equal? (views-written-out members "a" "V") members))
+  (check-equal? (views-written-out "{ w = scm2cpp::copied(a); { double a = 2; } }" "a" "V") #f)
+  (define (copying t r name)
+    (format "inline ~a\n~a( scm2cpp::cspan<~a> v,  std::int64_t  n )\n{   std::vector<~a> w = scm2cpp::copied(v);\n    return w[n] ;\n}\n" r name t t))
+  (define-values (h10 c10 done10)
+    (merge-shape-copies (string-append (copying "int" "std::int64_t" "at") "\n" (copying "double" "double" "at_2")) "" '(("at" "at_2")) '("at" "at_2")))
+  (check-equal? done10 '("at"))
+  (check-true (regexp-match? #rx"at\\( const V1 & v, .*{   std::vector<T2> w = scm2cpp::copied\\(scm2cpp::cspan<T2>\\(v\\)\\);" h10)))

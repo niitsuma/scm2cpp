@@ -167,8 +167,9 @@ template <class T> struct box {
 };
 template <class T> inline void box_made(const box<T>&, long) {}
 template <class T> inline T& unbox(const box<T>& b) { return *b.p; }
-// a handle of its own, for as long as the expression it stands in
-template <class T> inline box<T> keep(const box<T>& b) { return b; }
+// a handle of its own, for as long as the expression it stands in; so with
+// a function that may put another into the place it is called from
+template <class T> inline T keep(const T& b) { return b; }
 template <class T, class U> inline void set_box(const box<T>& b, U&& v)
 { *b.p = std::forward<U>(v); box_made(b, 0); }
 // A temporary as an lvalue, for a parameter taken by reference; the
@@ -321,12 +322,12 @@ inline std::list<T> append(const std::list<T>& a, const std::list<T>& b)
 template <class F, class L>
 inline void list_for_each(F f, L&& l) { for (auto& x : l) f(writable(x)); }
 template <class V, class T>
-inline void vector_fill(V&& v, const T& x)
-{ for (std::size_t i = 0; i < v.size(); i++) v[i] = x; }
+inline V& vector_fill(V&& v, const T& x)
+{ for (std::size_t i = 0; i < v.size(); i++) v[i] = x; return v; }
 // a box made on the spot is one box, whose handle every element gets
 template <class V, class T>
-inline void vector_fill(V&& v, const box_init<T>& x)
-{ if (v.size()) vector_fill(v, typename std::decay<decltype(v[0])>::type(x)); }
+inline V& vector_fill(V&& v, const box_init<T>& x)
+{ if (v.size()) vector_fill(v, typename std::decay<decltype(v[0])>::type(x)); return v; }
 
 // (dynamic-wind before thunk after).  With no continuations the only
 // ways out of the thunk are a return and an exception, so a guard
@@ -600,6 +601,7 @@ namespace scm2cpp
   template<> struct 
   is_pair_type<nil_type> : boost::mpl::false_ {};
   template<typename T> bool is_pair(const T& dummy){return is_pair_type<T>::value; }
+  template<typename T> bool is_pair(const std::list<T> & l){return !l.empty();}
 
   template<typename T> struct 
   is_list_type : is_sequence<T> {};
@@ -800,6 +802,9 @@ namespace scm2cpp
   template<typename T> T
   list_ref(const std::list<T> & l ,const int &n ){
     return *list_ref_pointer(l ,n );}
+  template<typename T> std::list<T>
+  list_tail(const std::list<T> & l ,const int &n ){
+    return std::list<T>(list_ref_pointer(l ,n ),l.end());}
 
   template<typename T> 
   typename std::vector<T>::const_iterator
@@ -1212,11 +1217,16 @@ namespace scm2cpp {
       : head(h), tail(t) {}
   };
 
-  // Corresponds to (cons a (delay b)); wraps b without evaluating it.
+  // Corresponds to (cons a (delay b)); wraps b without evaluating it.  Of
+  // what the stream is, its rest says: a may be an int where they are 64 bits.
   template<typename T, typename F>
-  stream_cell<T> make_stream(const T& h, F f) {
-    return stream_cell<T>(h, std::function<stream_cell<T>()>(f));
+  auto make_stream(const T& h, F f) -> decltype(f()) {
+    return decltype(f())(h, f);
   }
+
+  // '() where a stream may stand is the end of one, a cell without a tail.
+  template<typename T> bool is_null(const stream_cell<T>& s) { return !s.tail; }
+  template<typename T> bool is_pair(const stream_cell<T>& s) { return bool(s.tail); }
 
   template<typename T> T car(const stream_cell<T>& s) { return s.head; }
   template<typename T> std::function<stream_cell<T>()> cdr(const stream_cell<T>& s) { return s.tail; }

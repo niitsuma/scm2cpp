@@ -24,7 +24,7 @@ functions:
   `(make-vector 10 0.0)` of fixed size becomes `std::array` and the
   wrapper cannot take an arbitrary numpy array for it.
 - A function the translator leaves with a template parameter
-  (`Unknown_typeNNNType`) is skipped by `-M` with a named comment;
+  (`Unknown_type1Type`) is skipped by `-M` with a named comment;
   give it a call site or a `(* 1.0 ..)` so that its types close.
 - Shared definitions come in by `(include "file.scm")`
   (`soft-threshold.scm` is one), not by copying.

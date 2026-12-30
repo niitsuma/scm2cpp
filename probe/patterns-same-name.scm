@@ -316,6 +316,11 @@
 (define (qf-define-in-branches-g n) (define s 0.0) (do ((i 0 (+ i 1))) ((= i n) s) (let ((t (* 2 i))) (define (s2 k) (+ k t)) (set! s (+ s (s2 1))))))
 (define (qf-define-in-branches-main) (display (qf-define-in-branches-f 1.5 2)) (display " ") (display (qf-define-in-branches-f 0.5 2)) (display " ") (display (qf-define-in-branches-g 4)) (newline) 0)
 
+;; qf-let-like-a-loop: a let's variable named like a loop before it in the block, in C++ a function object there
+(define (qf-let-like-a-loop-put! v k x) (vector-set! v k x) x)
+(define (qf-let-like-a-loop-f v n) (let ((s 0.0)) (let a ((i 0) (w v)) (if (< i 2) (begin (vector-set! w i 1.5) (a (+ i 1) (make-vector n 3.0))) (qf-let-like-a-loop-put! w 1 2.0))) (let ((a (make-vector n 0.5))) (set! s (+ s (vector-ref a 0)))) (let ((a 2.0)) (+ s a (vector-ref v 0)))))
+(define (qf-let-like-a-loop-main) (display (qf-let-like-a-loop-f (make-vector 4 0.25) 4)) (newline) 0)
+
 (define (main)
   (display "qf-element-of-made") (newline)
   (qf-element-of-made-main)
@@ -435,4 +440,6 @@
   (qf-define-in-lets-main)
   (display "qf-define-in-branches") (newline)
   (qf-define-in-branches-main)
+  (display "qf-let-like-a-loop") (newline)
+  (qf-let-like-a-loop-main)
   0)

@@ -22,7 +22,9 @@
 // has made the host copies good again.  A fresh
 // allocation calls fresh(v), which drops a mirror left at the same
 // address by an array that no longer exists; argument(e) does so for an
-// array made in the argument list of a call.  end_call() -- at the
+// array made in the argument list of a call.  One that is put into a row, a
+// table or a variable is marked right there, wrote_host(m[0] = v), where the
+// marks of its statement do not come after it.  end_call() -- at the
 // return of every extern "C" entry -- forgets what the host has not
 // seen and frees every mirror; the caller may change its arrays before
 // the next call, and nothing survives it.  (The wrapper first brings back

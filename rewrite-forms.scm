@@ -6,9 +6,7 @@
 ;;;;
 ;;;;   operator-values        + or max handed on as a value: a lambda
 ;;;;   take-int64-elements    the marks note-big-elements left on names
-;;;;   lift-letrecs           local functions that close over nothing
-;;;;   rewrite-named-let      a tail-recursive named let as a do loop;
-;;;;                          case and quasiquote as cond and list
+;;;;   rewrite-named-let      a tail-recursive named let as a do loop
 ;;;;   index-repointed-rows   a name moved from row to row: its index
 ;;;;   assign-convert         boxes for captured, assigned variables
 ;;;;
@@ -18,12 +16,12 @@
 (require "alpha-conv.scm")	; alpha-conv, envinvert
 (require "rewrite-cxx.scm")
 (require (only-in "type-infer-hm.scm" derive-call-shapes))
-(require (only-in "scope.scm" resolve-scopes scope-local?))
+(require (only-in "scope.scm" resolve-scopes unresolve-scopes scope-local? scope-respell scope-spelling scope-mark))
 (require (only-in "schlep-name.scm" schlep-symbol-str))
 ;; non-mutating-heads, and which names a scope uses as vectors
 (require (only-in "write-analysis.scm" non-mutating-heads vector-use? compute-vector-params!))
 
-(provide one-function-per-vector-shape shape-copy-groups shape-copy-functions operator-values take-int64-elements note-big-elements! lift-letrecs rewrite-named-let
+(provide one-function-per-vector-shape shape-copy-groups shape-copy-functions operator-values take-int64-elements note-big-elements! rewrite-named-let
          index-repointed-rows assign-convert
          ;; the names whose elements are 64-bit integers
          int64-elem-names add-int64-elem-names! int64-now int64-elem
@@ -138,68 +136,6 @@
 ;; Set while a marked array's declaration or vector-set! is emitted, so
 ;; int-elem keeps std::int64_t for its rows too (nested make-vector fills).
 (define int64-now (make-parameter #f))
-;; (letrec ((f (lambda ..)) (g (lambda ..))) body ..) with two or more
-;; lambdas that call each other: a closure's struct cannot name one
-;; defined after it.  When every lambda is closed -- it reads nothing but
-;; the letrec's own names and top-level ones -- they are top-level
-;; functions under another name, and are lifted there (OUTER-f, OUTER-g)
-;; before the function they stood in.  A lambda that reads a local of the
-;; enclosing function is left where it is.
-(define (lift-letrecs prog)
-  (define forms (match prog [`(begin ,fs ...) fs] [_ (list prog)]))
-  (define top-names
-    (append-map (lambda (f)
-		  (match f
-		    [`(define (,n ,_ ...) ,_ ...) (list n)]
-		    [`(define ,(? symbol? n) ,_) (list n)]
-		    [_ '()]))
-		forms))
-  (define taken top-names)
-  (define (fresh outer n)
-    (let loop ([c (string->symbol (format "~a-~a" outer n))] [k 2])
-      (if (memq c taken)
-	  (loop (string->symbol (format "~a-~a~a" outer n k)) (+ k 1))
-	  (begin (set! taken (cons c taken)) c))))
-  (define (subst e al)
-    (cond [(symbol? e) (cond [(assq e al) => cdr] [else e])]
-	  [(and (pair? e) (eq? (car e) 'quote)) e]
-	  [(pair? e) (cons (subst (car e) al) (subst (cdr e) al))]
-	  [else e]))
-  (define lifted '())
-  (define (walk outer e)
-    (match e
-      [`(quote ,_) e]
-      [`(letrec ((,(? symbol? ns) (lambda ,pss ,bodies ...)) ..2) ,body ...)
-       #:when (and (andmap list? pss)
-		   ;; none of the names is bound again inside
-		   (null? (filter (lambda (b) (memq b ns))
-				  (append (append-map bound-names bodies)
-					  (apply append pss)
-					  (append-map bound-names body))))
-		   (andmap (lambda (ps bd)
-			     (andmap (lambda (v) (or (memq v ns) (memq v top-names)))
-				     (sexp-free-var `(lambda ,ps ,@bd))))
-			   pss bodies))
-       (let* ([al (map (lambda (n) (cons n (fresh outer n))) ns)])
-	 (for ([n ns] [ps pss] [bd bodies])
-	   (set! lifted
-		 (cons `(define (,(cdr (assq n al)) ,@ps) ,@(walk outer (subst bd al)))
-		       lifted)))
-	 (let ([b (walk outer (subst body al))])
-	   (if (null? (cdr b)) (car b) `(begin ,@b))))]
-      [(? pair?) (cons (walk outer (car e)) (walk outer (cdr e)))]
-      [_ e]))
-  (define out
-    (append-map
-     (lambda (f)
-       (match f
-	 [`(define (,n ,ps ...) ,body ...)
-	  (set! lifted '())
-	  (let ([b (walk n body)])
-	    (append (reverse lifted) (list `(define (,n ,@ps) ,@b))))]
-	 [_ (list f)]))
-     forms))
-  (match prog [`(begin ,_ ...) `(begin ,@out)] [_ (if (null? (cdr out)) (car out) `(begin ,@out))]))
 ;; The vectors a literal beyond 32 bits is put into (rewrite-cxx.scm)
 ;; are marked the same way.
 (define (note-big-elements! prog)
@@ -227,28 +163,6 @@
                       "\\1std::int64_t\\2")
       t))
 
-;; A fresh name for the key a case binds once.
-(define case-key-counter 0)
-(define (case-key-name!)
-  (set! case-key-counter (+ case-key-counter 1))
-  (string->symbol (format "scm2cpp-case-key~a" case-key-counter)))
-
-;; The list a quasiquoted template builds, as list / append / quote.
-(define (quasi->list q)
-  (match q
-    [(list 'unquote e) e]
-    [(? list?)
-     (if (ormap (lambda (x) (and (pair? x) (eq? (car x) 'unquote-splicing))) q)
-         ;; the runtime's append takes two lists, so the parts nest
-         (let nest ([parts (for/list ([x q])
-                             (if (and (pair? x) (eq? (car x) 'unquote-splicing))
-                                 (cadr x)
-                                 `(list ,(quasi->list x))))])
-           (if (null? (cdr parts)) (car parts) `(append ,(car parts) ,(nest (cdr parts)))))
-         `(list ,@(map quasi->list q)))]
-    [(? symbol?) `(quote ,q)]
-    [_ q]))
-
 (define (rewrite-named-let expr)
   (match expr
     [(list 'quote _ ...) expr]
@@ -269,28 +183,6 @@
 	    (if (null? (cdr bs))
 		`(let (,(car bs)) ,@body)
 		`(let (,(car bs)) ,(nest (cdr bs)))))))]
-    ;; case as a cond over the key, bound once.  Only a well-formed case
-    ;; is taken -- at least one clause, each a datum list or else -- so
-    ;; a binding pair (case 0.0) of a variable spelled case is left
-    ;; alone.  A number datum compares by =, anything else by eqv?.
-    [(list* 'case key (and clauses (list (list (or 'else (? list?)) _ ...) ..1)))
-     #:when (for/and ([c clauses] [i (in-naturals)])
-              (or (list? (car c)) (= i (- (length clauses) 1))))
-     (define k (if (symbol? key) key (case-key-name!)))
-     (define (test d) (if (number? d) `(= ,k ,d) `(eqv? ,k ,(if (symbol? d) `(quote ,d) d))))
-     (define body
-       `(cond ,@(for/list ([c clauses])
-                  (if (eq? (car c) 'else)
-                      c
-                      (cons (let ([ts (map test (car c))])
-                              (if (= (length ts) 1) (car ts) `(or ,@ts)))
-                            (cdr c))))))
-     (rewrite-named-let (if (symbol? key) body `(let ((,k ,key)) ,body)))]
-    ;; Quasiquote as the list it builds: an unquote is the expression, a
-    ;; splice is appended, anything else is quoted (a number or a string
-    ;; is itself).  A file with no macros of its own reaches here with
-    ;; the quasiquote unexpanded.
-    [(list 'quasiquote q) (rewrite-named-let (quasi->list q))]
     [(list 'letrec _ ...)
      (let ([rewritten (letrec->named-let (map rewrite-named-let expr))])
        (or (and rewritten (rewrite-named-let rewritten))
@@ -324,12 +216,16 @@
 ;; the same array at the same place -- (set! row (vector-ref P e)) with the
 ;; P the row was read through -- and nothing in the body can tell a row
 ;; from its place (P's names are not assigned or rebound, the array is not
-;; re-pointed, handed whole to a call, nor has one of those rows replaced),
+;; re-pointed, handed whole to a call, nor has one of those rows replaced;
+;; no array that goes by another name is given a row, for it may be P, and
+;; nothing is called that gives an array a row),
 ;; the row is its index: (let ((row (vector-ref P e0))) ..) becomes
 ;; (let ((row-index e0)) ..), (set! row (vector-ref P e)) becomes
 ;; (set! row-index e), and every other use of row is (vector-ref P
 ;; row-index), so writes through it reach the array as in Scheme.
-(define (index-row? x init scope)
+;; (PUTS-ROW? e): does (vector-set! A I V) or (vector-fill! A V) put a vector
+;; there?  (CALLS-ONE? forms): may a function that FORMS call do so?
+(define (index-row? x init scope puts-row? calls-one?)
   (match init
     [`(vector-ref ,P ,_)
      (define root (vref-root init))
@@ -364,13 +260,14 @@
                  [`(vector-ref ,P2 ,ek) (and (equal? P2 P) (walk ek))]
                  [_ #f])]
               [`(,(or 'vector-set! 'vector-fill!) ,tgt ,rest ...)
-               (and (not (and (eq? (vref-root tgt) root) (ormap (lambda (row) (puts-another? e row)) (cons init rows))))
+               (and (not (if (eq? (vref-root tgt) root) (ormap (lambda (row) (puts-another? e row)) (cons init rows)) (puts-row? e)))
                     (walk tgt) (andmap walk rest))]
               [`(,(? symbol? f) ,args ...)
                #:when (not (memq f non-mutating-heads))
                (and (not (memq root args)) (andmap walk args))]
               [(? pair?) (and (walk (car e)) (walk (cdr e)))]
-              [_ #t])))]
+              [_ #t]))
+          (not (calls-one? scope)))]
     [_ #f]))
 (define (index-subst e x xi P)
   (let sub ([e e])
@@ -380,14 +277,63 @@
       [`(set! ,(== x) (vector-ref ,_ ,ek)) `(set! ,xi ,(sub ek))]
       [(? pair?) (cons (sub (car e)) (sub (cdr e)))]
       [_ e])))
+;; Of a number and a vector that have one name in two functions, the scopes tell
+;; which is meant.
 (define (index-repointed-rows prog)
-  (compute-vector-params! prog)
+  (define resolved (resolve-scopes prog))
+  (compute-vector-params! resolved)
+  (define found? #f)
   (define taken (flatten-symbols prog))
   (define (fresh x)
     (let loop ([k 0])
       (let ([n (string->symbol (if (= k 0) (format "~a-index" x) (format "~a-index~a" x k)))])
         (if (memq n taken) (loop (+ k 1)) (begin (set! taken (cons n taken)) n)))))
-  (let rw ([e prog])
+  (define forms (program-forms resolved))
+  (define (put? e) (match e [(list (or 'vector-set! 'vector-fill!) _ _ ...) #t] [_ #f]))
+  ;; the values that are put into arrays, those that are vectors
+  (define rows
+    (delay
+      (let ([names (make-hash)])
+        (walk-forms forms (lambda (e) (when (put? e) (hash-ref! names (last e) (lambda () (scope-mark 'row))))))
+        (define levels (vector-variables (append forms (for/list ([(v x) names]) `(define ,x ,v))) (program-functions forms)))
+        (for/hash ([(v x) names] #:when (positive? (hash-ref levels x 0))) (values v #t)))))
+  ;; the names of functions -> the bodies of all that go by it
+  (define bodies
+    (delay
+      (let ([t (make-hasheq)])
+        (define (add! f body) (hash-update! t f (lambda (l) (append body l)) '()))
+        (define (bind! x v) (match v [(list* 'lambda _ body) (add! x body)] [_ (void)]))
+        (walk-forms forms
+                    (lambda (e)
+                      (match e
+                        [(or (list* 'define (cons (? symbol? f) _) body) (list* 'let (? symbol? f) _ body)) (add! f body)]
+                        [(list (or 'define 'set!) (? symbol? x) v) (bind! x v)]
+                        [(list* (or 'let 'let* 'letrec 'letrec* 'do) (list (list* xs vss) ...) _) (for* ([(x vs) (in-parallel xs vss)] [v vs]) (bind! x v))]
+                        [_ (void)])))
+        t)))
+  (define (function? x) (hash-ref (force bodies) x #f))
+  ;; a call of what may be any function
+  (define (open-call? e)
+    (match e
+      [(list* 'force _) #t]
+      [(list* (or 'vector-map 'vector-for-each 'map 'for-each) (? symbol? h) _) (open-call? (list h))]
+      [(list* (? symbol? h) (? list?)) (not (or (function? h) (memq h non-mutating-heads) (translated-primitive? h)))]
+      [(list* (list* 'lambda _) (? list?)) #f]
+      [(list* (? pair?) (? list?)) #t]
+      [_ #f]))
+  (define (any? forms one?) (let/ec return (walk-forms forms (lambda (e) (when (one? e) (return #t)))) #f))
+  (define (puts-row? e) (and (put? e) (hash-ref (force rows) (last e) #f)))
+  (define putting			; the functions that may put a row somewhere
+    (delay
+      (let ([t (make-hasheq)])
+        (let settle ()
+          (when (for/fold ([more? #f]) ([(f body) (force bodies)] #:unless (hash-ref t f #f))
+                  (cond [(or (any? body puts-row?) (calls-one-of? t body)) (hash-set! t f #t) #t] [else more?]))
+            (settle)))
+        t)))
+  (define (calls-one-of? t forms) (or (for/or ([x (flatten-symbols forms)]) (hash-ref t x #f)) (any? forms open-call?)))
+  (define (calls-one? forms) (and (positive? (hash-count (force rows))) (calls-one-of? (force putting) forms)))
+  (define (rw e)
     (match e
       [`(quote ,_) e]
       [`(,(and L (or 'let 'let*)) ,(? list? bs) ,body ...)
@@ -399,8 +345,8 @@
              (let* ([b (car bs)] [x (car b)] [init (cadr b)]
                     [later (if (eq? L 'let*) (cdr bs) '())]
                     [scope (append (map cadr later) body)])
-               (if (index-row? x init scope)
-                   (let* ([xi (fresh x)] [P (cadr init)]
+               (if (index-row? x init scope puts-row? calls-one?)
+                   (let* ([xi (begin (set! found? #t) (fresh x))] [P (cadr init)]
                           [bs2 (if (eq? L 'let*)
                                    (map (lambda (b2) (list (car b2) (index-subst (cadr b2) x xi P))) (cdr bs))
                                    (cdr bs))])
@@ -408,7 +354,9 @@
                            (cons (list xi (caddr init)) done)))
                    (loop (cdr bs) body (cons b done))))))]
       [(? pair?) (cons (rw (car e)) (rw (cdr e)))]
-      [_ e])))
+      [_ e]))
+  (let ([next (map rw forms)])
+    (if found? (unresolve-scopes (with-forms prog next)) prog)))
 
 ;;;; ---------------- assignment conversion ----------------
 ;;;;
@@ -420,7 +368,9 @@
 ;;;; (scm2cpp-set-box! x v), and the C++ box shares one heap cell between
 ;;;; every copy.  Only explicit lambdas count as capturing: named lets,
 ;;;; do loops and internal function defines take their free variables by
-;;;; reference already, so the loops keep their plain variables.
+;;;; reference already, so what a loop assigns keeps its plain variable.
+;;;; A loop's own variable is one like any other: where a lambda captures it
+;;;; and something assigns it, each round has a box of its own.
 ;;;; Top-level variables are C++ globals and need no box.
 
 (define (binds? ps x)
@@ -500,8 +450,9 @@
     [(? pair?) (append (assigned-names (car e)) (assigned-names (cdr e)))]
     [_ '()]))
 ;; What the rest of the translator reads by name, written so that it can:
-;;   - an operator handed over as a value, (fold + 0 v n), becomes a
-;;     lambda calling it: the C++ operator has no name to pass;
+;;   - an operator handed over as a value, (fold + 0 v n) or (map car l),
+;;     becomes a lambda calling it: the C++ operator has no name to pass,
+;;     and a template of the runtime's no type;
 ;;   - rows that start empty, (make-vector n (make-vector 0 x)), get an
 ;;     extent that is not a literal, so that the rows are std::vector
 ;;     and longer ones can be stored in their place.
@@ -509,20 +460,27 @@
 ;; operator: a function of the program's has another name by now
 ;; (own-functions-apart in rewrite-cxx.scm).
 (define binary-operators '(+ - * / max min < > <= >= = quotient remainder modulo expt gcd lcm
-			   bitwise-and bitwise-ior bitwise-xor arithmetic-shift))
+			   bitwise-and bitwise-ior bitwise-xor arithmetic-shift
+			   cons append list-ref vector-ref string-append eq? eqv? equal?))
 (define unary-operators '(sqrt abs exp log sin cos tan atan floor ceiling round truncate
-			  even? odd? zero? positive? negative? not))
+			  even? odd? zero? positive? negative? not exact->inexact inexact->exact
+			  car cdr null? pair? vector-length vector-copy string-length number->string
+			  display force))
 (define (operator-values prog)
   ;; ENV: the names bound around E, an operator's among them a variable
   (define (walks es env) (map (lambda (e) (walk e env)) es))
   (define (body es env) (walks es (append (body-defined es) env)))
+  (define (one-argument op) (let ([a (gensym 'opa)]) `(lambda (,a) (,op ,a))))
   (define (walk e env)
     (match e
+      [(list (and h (or 'map 'for-each 'vector-map 'vector-for-each)) (and op (or '- '/)) l) #:when (not (memq op env))
+       (list h (one-argument op) (walk l env))]
       [(? symbol?)
        (cond [(memq e env) e]
 	     [(memq e binary-operators)
 	      (let ([a (gensym 'opa)] [b (gensym 'opb)]) `(lambda (,a ,b) (,e ,a ,b)))]
-	     [(memq e unary-operators) (let ([a (gensym 'opa)]) `(lambda (,a) (,e ,a)))]
+	     [(memq e unary-operators) (one-argument e)]
+	     [(eq? e 'newline) '(lambda () (newline))]
 	     [else e])]
       [(list 'quote _) e]
       [(list* 'lambda ps es) `(lambda ,ps ,@(body es (append (param-names ps) env)))]
@@ -540,8 +498,6 @@
        (let ([in (append ys env)])
 	 `(do ,(map (lambda (y i s) (list* y (walk i env) (walks s in))) ys inits steps)
 	      ,(walks test in) ,@(walks es in)))]
-      [(list* 'case x clauses)
-       `(case ,(walk x env) ,@(map (lambda (c) (cons (car c) (walks (cdr c) env))) clauses))]
       [`(make-vector ,n (make-vector 0 ,x))
        `(make-vector ,(walk n env) (make-vector (+ 0 0) ,(walk x env)))]
       [(cons (? symbol? h) (? list? args)) (cons h (walks args env))]
@@ -549,7 +505,7 @@
       [_ e]))
   (if (list? prog) (walk prog (body-defined prog)) prog))
 
-(define (assign-convert prog)
+(define (assign-convert prog [needs-box? needs-box?])
   ;; boxed: alist from a variable to the name of its box
   (define (unbind names boxed)
     (filter (lambda (kv) (not (memq (car kv) names))) boxed))
@@ -567,10 +523,12 @@
            `(define ,y (scm2cpp-box ,(conv v boxed2)))]
           [_ (conv f boxed2)]))))
   ;; Parameters that need a box are rebound to one under a fresh name.
+  (define (box-name p)
+    (if (scope-local? p) (scope-respell p (format "~a-box" (scope-spelling p))) (gensym (format "~a-box" p))))
   (define (conv-params ps body boxed)
     (let* ([inner (unbind (param-names ps) boxed)]
            [need (filter (lambda (p) (needs-box? p body)) (param-names ps))]
-           [fresh (map (lambda (p) (cons p (gensym (format "~a-box" p)))) need)]
+           [fresh (map (lambda (p) (cons p (box-name p))) need)]
            [body2 (conv-body body (append fresh inner))])
       (if (null? fresh)
           body2
@@ -588,7 +546,7 @@
       [(list 'define (? symbol? y) v) `(define ,y ,(conv v boxed))]
       [(list* 'let (? symbol? name) (list (list ys vs) ...) body)
        `(let ,name ,(map (lambda (y v) (list y (conv v boxed))) ys vs)
-          ,@(conv-body body (unbind (cons name ys) boxed)))]
+          ,@(conv-params ys body (unbind (list name) boxed)))]
       [(list* 'let (list (list ys vs) ...) body)
        (let* ([need (filter (lambda (y) (needs-box? y body)) ys)]
               [inner (append (map (lambda (y) (cons y y)) need) (unbind ys boxed))])
@@ -598,10 +556,15 @@
       [(list* 'letrec (list (list ys vs) ...) body)
        (let ([inner (unbind ys boxed)])
          `(letrec ,(map (lambda (y v) (list y (conv v inner))) ys vs) ,@(conv-body body inner)))]
+      ;; a loop's variable has a new box in every round, for the next one is
+      ;; another variable: (do ((y a b)) ..) is (do ((y (scm2cpp-box a) (scm2cpp-box b))) ..)
       [(list* 'do (list (list ys inits steps ...) ...) test-res body)
-       (let ([inner (unbind ys boxed)])
+       (let* ([need (filter (lambda (y) (needs-box? y (append (append* steps) test-res body))) ys)]
+              [inner (append (map (lambda (y) (cons y y)) need) (unbind ys boxed))])
          `(do ,(for/list ([y ys] [i inits] [s steps])
-                 `(,y ,(conv i boxed) ,@(map (lambda (x) (conv x inner)) s)))
+                 (if (memq y need)
+                     `(,y (scm2cpp-box ,(conv i boxed)) (scm2cpp-box ,(conv (if (null? s) y (car s)) inner)))
+                     `(,y ,(conv i boxed) ,@(map (lambda (x) (conv x inner)) s))))
               ,(conv test-res inner)
             ,@(conv-body body inner)))]
       [(? list?) (map (lambda (x) (conv x boxed)) e)]
@@ -667,7 +630,7 @@
      (set! copy-functions
            (for/list ([f functions] #:unless (hash-ref locals (spell f) #f)) (spell f)))
      (set! copy-groups
-           (for*/list ([f (remove-duplicates (hash-values origin))]
+           (for*/list ([f functions] #:when (memq f (hash-values origin))
                        [g (in-value (cons f (sort (for/list ([(c o) origin] #:when (eq? o f)) c)
                                                   (lambda (a b) (string<? (symbol->string a) (symbol->string b))))))]
                        #:unless (for/or ([n g]) (or (hash-ref value-read n #f)
@@ -767,6 +730,10 @@
   ;; an operator handed on is a lambda; a variable under its name is not
   (check-match (operator-values '(begin (define (f v n) (fold + 0 v n)) (define (g) (each abs))))
                `(begin (define (f v n) (fold (lambda (,a ,b) (+ ,a ,b)) 0 v n)) (define (g) (each (lambda (,c) (abs ,c))))))
+  (check-match (operator-values '(begin (define (f l) (map car l) (map - l) (fold cons 0 l)) (define (g h) (h newline)) (define (k car l) (map car l))))
+               `(begin (define (f l) (map (lambda (,a) (car ,a)) l) (map (lambda (,b) (- ,b)) l) (fold (lambda (,c ,d) (cons ,c ,d)) 0 l))
+                       (define (g h) (h (lambda () (newline))))
+                       (define (k car l) (map car l))))
   (check-match (operator-values '(define (f max) (let* ((a (g max)) (min 1) (b (g min))) (do ((abs 0 (+ abs 1))) ((g abs)) (g max exp)))))
                `(define (f max) (let* ((a (g max)) (min 1) (b (g min))) (do ((abs 0 (+ abs 1))) ((g abs)) (g max (lambda (,c) (exp ,c)))))))
   (let ([p '(begin (define max 3) (define (f) (define min 1) (g max min)))]) (check-equal? (operator-values p) p))
@@ -788,6 +755,33 @@
   (check-false (index-of-row? 2 '(vector-set! m 2 v)))
   (check-false (index-of-row? 2 '(vector-set! m 0 v)))
   (check-false (index-of-row? 'i '(vector-set! m 1 v)))
+  ;; ... nor where the row may be replaced under another name of M: an array
+  ;; gets a row there, or a function that does so is called, or one that is a value
+  (define (index-beside? . body)
+    (define p `(begin (define (row! m) (vector-set! m 0 (vector 1.0)) 0) (define (put! v x) (vector-set! v 0 x) x)
+                      (define (f m w i h) (let ((r (vector-ref m 0))) (set! r (vector-ref m i)) ,@body (vector-set! r 0 1.0)))))
+    (not (equal? (index-repointed-rows p) p)))
+  (for ([body '(() ((vector-set! (vector-ref w 0) 1 2.0)) ((put! (vector-ref w 1) 2.0)) ((vector-for-each (lambda (x) (put! w x)) (vector 1.0))) ((let ((w 0)) w)))])
+    (check-true (apply index-beside? body) (format "~s" body)))
+  (for ([e '((vector-set! w 0 (vector 2.0)) (vector-set! (if (> i 1) w m) 0 (vector 2.0)) (row! w) (for-each row! (list w)) (h 1) (force h) (let ((k (lambda () (row! w)))) (k)))])
+    (check-false (index-beside? e) (format "~s" e)))
+  ;; ... a number is none, though it has the name of a vector in another function
+  (let ([p '(begin (define (put! v x) (vector-set! v 0 x) x) (define (first-of x) (vector-ref x 0))
+                   (define (f m w i) (let ((r (vector-ref m 0))) (set! r (vector-ref m i)) (put! r 2.0) (first-of r))))])
+    (check-equal? (last (index-repointed-rows p))
+                  '(define (f m w i) (let ((r-index 0)) (set! r-index i) (put! (vector-ref m r-index) 2.0) (first-of (vector-ref m r-index))))))
+  ;; a loop's variable that a closure has, and something assigns, is a cell:
+  ;; a new one for each round, with the value that the last one was left with
+  (check-equal? (assign-convert '(define (f) (do ((y 0.5) (z 1.5 (* z 2.0)) (i 0 (+ i 1))) ((= i 2) y) (for-each (lambda (x) (set! y (+ y x)) (set! z x)) (list 1.0)))))
+                '(define (f)
+                   (do ((y (scm2cpp-box 0.5) (scm2cpp-box (scm2cpp-unbox y))) (z (scm2cpp-box 1.5) (scm2cpp-box (* (scm2cpp-unbox z) 2.0))) (i 0 (+ i 1)))
+                       ((= i 2) (scm2cpp-unbox y))
+                     (for-each (lambda (x) (scm2cpp-set-box! y (+ (scm2cpp-unbox y) x)) (scm2cpp-set-box! z x)) (list 1.0)))))
+  (let ([p '(define (f) (do ((y 0.5 (+ y 1.0)) (i 0 (+ i 1))) ((= i 2)) (set! y (* y 2.0)) (display y)))]) (check-equal? (assign-convert p) p))
+  (check-match (assign-convert '(define (f) (let go ((y 0.5) (i 0)) (if (< i 2) (begin (for-each (lambda (x) (set! y x)) (list 1.0)) (go y (+ i 1))) y))))
+               `(define (f) (let go ((y 0.5) (i 0))
+                              (let ((,b (scm2cpp-box y)))
+                                (if (< i 2) (begin (for-each (lambda (x) (scm2cpp-set-box! ,b x)) (list 1.0)) (go (scm2cpp-unbox ,b) (+ i 1))) (scm2cpp-unbox ,b))))))
   ;; one shape: nothing is copied
   (let ([p '(begin (define (sum v n) (vector-ref v 0))
                    (define (main) (+ (sum (vector 1 2 3) 3) (sum (vector 4 5) 2))))])

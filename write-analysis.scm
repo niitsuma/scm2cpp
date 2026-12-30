@@ -99,11 +99,11 @@
 ;; ..), (do ((cur a nxt) (nxt b cur)) ..): d may be a's vector or b's, cur
 ;; and nxt either's.  SECOND-NAMES maps each to those variables.
 (define second-names (make-hasheq))
-;; The named lets, name -> functions.  A call of one hands its variables
-;; the vectors SECOND-NAMES has them down for, and what writes them is a
-;; write through those names: the call is none itself.
+;; The named lets, name -> ((function variables . body) ..).  A call of one
+;; hands its variables the vectors SECOND-NAMES has them down for, and what
+;; writes them is a write through those names: the call is none itself.
 (define named-lets (make-hasheq))
-(define (named-let? f fn) (and fn (memq fn (hash-ref named-lets f '())) #t))
+(define (named-let? f fn) (and fn (assq fn (hash-ref named-lets f '())) #t))
 ;; Either table: name -> ((function . variable) ..), a name being bound in
 ;; several lets, and in several functions, where it is another variable.
 ;; What stands outside every function is main's, where C++ has it.  A
@@ -234,7 +234,7 @@
        (loop-given! xs (loop-arguments loop inits body) body)
        ;; (one name for a loop and for something else: not known)
        (when (= 1 (count (lambda (x) (eq? x loop)) (bound-names form)))
-         (hash-update! named-lets loop (lambda (l) (cons fn l)) '()))
+         (hash-update! named-lets loop (lambda (l) (cons (list* fn xs body) l)) '()))
        (for-each walk inits) (for-each walk body)]
       [`(,(or 'define 'set! 'vector-set! 'vector-fill! 'hash-set!) ,a ,es ...) #:when (list? es)
        (when (pair? es) (boxes-in! a (take-right es 1)))
@@ -664,15 +664,24 @@
 ;; used to establish that V is write-free across a span of statements.
 ;; (vector-set! (vector-ref m i) j x) writes m: the root of the chain
 ;; (vref-root, rewrite-cxx.scm)
-(define (stmt-writes? stmt v [fn #f])
+;; Where STMT goes on with a loop around it, what the loop's body writes
+;; counts, too: another vector for a variable of the loop is no write then.
+;; ASKED: the loops that were looked at; #f, none is.
+(define (stmt-writes? stmt v [fn #f] [asked '()])
   (define (one-of? es) (and (memq v (append-map (lambda (e) (alias-roots e fn)) es)) #t))
   (define (written? a) (one-of? (cons a (holders a))))
   (define (handed? as) (one-of? (append (handed-over as) (append-map holders as))))
+  (define (goes-on? f as)
+    (match (assq fn (hash-ref named-lets f '()))
+      [(list* _ xs body)
+       #:when (and asked (not (memq f asked)))
+       (for/or ([x xs] [a as]) (and (written? a) (stmt-writes? `(begin ,@body) x fn (cons f asked))))]
+      [_ #f]))
   (let walk ([stmt stmt])
    (match stmt
     [`(quote ,_) #f]
     [(or `(lambda ,_ ,es ...) `(define (,_ . ,_) ,es ...)) (ormap walk es)] ; a list of parameters is no call
-    [`(set! ,x ,e) (or (eq? x v) (walk e))]
+    [`(set! ,x ,e) (or (and (eq? x v) (not (pair? asked))) (walk e))]
     [`(,(? (lambda (h) (memq h '(vector-set! vector-fill! set-car! set-cdr! hash-set!))) _) ,x ,es ...)
      (or (written? x) (walk x) (ormap walk es))]
     [(app binding-form (cons bs es))
@@ -686,7 +695,8 @@
 		(ormap (lambda (i) (and (< i (length args)) (written? (list-ref args i)))) idxs))]
 	  [(binding-op? f)
 	   (ormap (lambda (i) (and (< i (length args)) (written? (list-ref args i)))) (binding-op-mutates f))]
-	  [(or (memq f non-mutating-heads) (named-let? f fn)) #f]
+	  [(memq f non-mutating-heads) #f]
+	  [(named-let? f fn) (goes-on? f args)]
 	  [(translated-primitive? f) (one-of? (handed-over args))]
 	  [else (handed? args)])
 	 (ormap walk args))]
@@ -871,4 +881,11 @@
   (check-false (replaced? 'v '(vector-set! v 0 1.0)))
   (check-equal? (map (lambda (s) (replaced? '(vector-ref m 0) s)) '((vector-set! m 0 v) (vector-set! m 1 v) (vector-set! m i v) (vector-set! o 1 v) (vector-set! (vector-ref m 0) 1 2.0)))
                 '(#t #f #t #t #f))
-  (check-equal? (map (lambda (s) (replaced? '(hash-ref h 0) s)) '((hash-set! h 1 v) (entry! h) (vector-set! (hash-ref h 0) 0 1.0) (hash-count h))) '(#t #t #f #f)))
+  (check-equal? (map (lambda (s) (replaced? '(hash-ref h 0) s)) '((hash-set! h 1 v) (entry! h) (vector-set! (hash-ref h 0) 0 1.0) (hash-count h))) '(#t #t #f #f))
+  ;; a loop goes on with a vector, which its body writes, only reads, or puts another one in the place of; the loop in it goes on with r
+  (define (goes-on? . write)
+    (define outer '(next (+ q 1) r))
+    (compute-param-liveness!
+     `(begin (define (f v m n) (let next ((q 0) (a v)) (if (< q 2) (let go ((i 0) (r v)) (if (= i n) ,outer (go (+ i 1) (vector-ref m i)))) (begin ,@write 0.0))))))
+    (list (stmt-writes? outer 'r 'f) (stmt-writes? outer 'q 'f) (stmt-writes? outer 'r 'f #f)))
+  (check-equal? (map goes-on? '((vector-set! a 0 9.5) (display (vector-ref a 0)) (begin (set! a (vector 1.0)) (vector-ref a 0)))) '((#t #f #f) (#f #f #f) (#f #f #f))))

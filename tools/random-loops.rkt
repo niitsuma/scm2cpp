@@ -237,9 +237,9 @@
 
 ;; The program as the back ends see it: a vector that more than one place
 ;; has is in a box (closure-boxes.scm), which G1, G2 and G3 of the top level,
-;; the table H, the array ROWS and F's parameter B have.  In Racket a box is
-;; a box.
-(define boxes '(g1 g2 g3 b z-box))
+;; the table H, the array ROWS, F's parameter B and MAIN's U-BOX and W-BOX
+;; have.  In Racket a box is a box.
+(define boxes '(g1 g2 g3 b z-box u-box w-box))
 (define (vector-in b) `(scm2cpp-unbox ,b))
 (define (some-box) (pick 'g1 'g1 'g2 'g2 'g3))
 ;; a statement that gives a box to another name; AT-HAND: a box beside those
@@ -319,7 +319,7 @@
   (define loop (loop-over vs))
   (define before (box-moves 'b))
   (define by-a-function? (chance 0.3))
-  (define (argument) (vector-in (pick 'u 'w 'u 'w (some-box))))
+  (define (argument) (vector-in (pick 'u-box 'w-box 'u-box 'w-box (some-box))))
   (define (new c) `(scm2cpp-box (numbers ,c)))
   (cons
    `(begin
@@ -333,11 +333,11 @@
       (define (move-top! k) ,(box-moves #f) 0)
       (define (f x y b n k) (let ((s 0)) ,(if by-a-function? '(move! b k) before) ,(subst around loop) s))
       (define (main)
-        (let ((u ,(new 2)) (w ,(new 4)) (k ,(pick 1 2)))
-          (hash-set! h 0 ,(pick 'u 'g1 'g2)) (hash-set! h 1 ,(pick 'w 'g1 'g3))
-          ,(box-moves 'u)
+        (let ((u-box ,(new 2)) (w-box ,(new 4)) (k ,(pick 1 2)))
+          (hash-set! h 0 ,(pick 'u-box 'g1 'g2)) (hash-set! h 1 ,(pick 'w-box 'g1 'g3))
+          ,(box-moves 'u-box)
           (move-top! k)
-          (f ,(argument) ,(argument) ,(pick 'u 'w (some-box)) 9 k))))
+          (f ,(argument) ,(argument) ,(pick 'u-box 'w-box (some-box)) 9 k))))
    loop))
 (define (names-outcome prog loop order)
   (define printed (open-output-string))

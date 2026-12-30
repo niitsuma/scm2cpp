@@ -27,7 +27,7 @@
 ;;;; local variable.
 
 (provide resolve-scopes unresolve-scopes
-         scope-binding scope-local? scope-global scope-spelling scope-respell
+         scope-binding scope-local? scope-global scope-spelling scope-respell scope-mark
          scope-function-params
          (struct-out binding))
 
@@ -68,6 +68,11 @@
     (when b (hash-set! table u (struct-copy binding b [sym u] [name (string->symbol str)])))
     (when ps (hash-set! fn-params u ps))	; a function under another name
     u))
+
+;; A name for an analysis alone: it stands in no program, so it takes none of
+;; gensym's numbers.  Those are in the C++, which would be another one at every
+;; run where a table's order decides how many such names there are.
+(define (scope-mark stem) (string->uninterned-symbol (symbol->string stem)))
 
 (define (formals-names ps)
   (cond [(pair? ps) (append (formals-names (car ps)) (formals-names (cdr ps)))]
@@ -307,6 +312,13 @@
        (check-eq? (binding-owner (scope-binding x4)) 'g)
        (check-eq? (binding-index (scope-binding x3)) 0)])
     (check-equal? (unresolve-scopes r) p))
+  ;; a name for an analysis is one of its own, and takes none of gensym's numbers
+  (let ([number (lambda () (string->number (cadr (regexp-match #rx"([0-9]+)$" (symbol->string (gensym 'x))))))])
+    (define before (number))
+    (define marks (list (scope-mark 'x) (scope-mark 'x)))
+    (check-equal? (number) (+ before 1))
+    (check-false (or (equal? (car marks) (cadr marks)) (memq 'x marks)))
+    (check-equal? (map symbol->string marks) '("x" "x")))
   ;; globals and free names keep their symbol; data is not touched
   (let ([r (resolve-scopes '(begin (define n 3) (define (f v) (case v ((n v) (quote v)) (else (vector-ref v n))))))])
     (match r

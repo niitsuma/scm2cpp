@@ -19,6 +19,7 @@
 
 ;(require "scm2c.scm")
 (require "scm2cpp-match.scm")
+(require (only-in "schlep-name.scm" library-function-names c-global-name?))
 ;; a source program's (include "file") forms are spliced in as text
 ;; before anything reads it, so the expander, the hint prompt and the
 ;; translation all see one program
@@ -270,6 +271,13 @@
                                [("int") "ctypes.c_int"] [("std::int64_t") "ctypes.c_int64"] [("bool") "ctypes.c_bool"] [else #f]))
   (define (written-type? t)
     (not (or (regexp-match? #px"^\\s*const\\b" t) (regexp-match? #px"cspan<" t))))
+  ;; A name of the program's in the loader: one that Python has as a word of its
+  ;; own, or that the loader uses, gets the suffix that C++'s keywords get.
+  (define python-names
+    (string-split "False None True and as assert async await break class continue def del elif else
+                   except finally for from global if import in is lambda nonlocal not or pass raise
+                   return try while with yield np ctypes _lib _written"))
+  (define (py-name n) (if (member n python-names) (string-append n "_scm") n))
   (define entries (capi-functions))
   (define lib-name (format "lib~a.so" base-name))
   ;; --cuda: a view parameter also takes its length (the device copy
@@ -281,7 +289,10 @@
              ;; a function written as a template with its copies: the
              ;; entry keeps its own name and calls the template
              [merged (assoc fname (shape-merged-copies))]
-             [callee (if merged (string-append "::" (cdr merged)) fname)]
+             ;; ::f where a parameter is called f, or std has an f too
+             [callee (cond [merged (string-append "::" (cdr merged))]
+                           [(or (assoc fname args) (member fname library-function-names)) (string-append "::" fname)]
+                           [else fname])]
              [kinds (for/list ([a args])
                       (let ([ct (regexp-replace #px"^const\\s+" (string-trim (cadr a)) "")])
                         (cond [(scalar-ctype? ct) (list 'scalar (car a) ct)]
@@ -370,9 +381,10 @@
                                      "  scm2cpp::cu::end_call();\n" post)
                                     post)
                                 (if (equal? (string-trim ret) "void") "" "  return scm2cpp_r;\n")))]
-                 [pyargs (string-join (map cadr kinds) ", ")]
+                 [pykinds (map (lambda (k) (list* (car k) (py-name (cadr k)) (cddr k))) kinds)]
+                 [pyargs (string-join (map cadr pykinds) ", ")]
                  [checks (apply string-append
-                                (for/list ([k kinds] [a args])
+                                (for/list ([k pykinds] [a args])
                                   (match k
                                     ;; written to: a converted copy would
                                     ;; take the writes and be dropped
@@ -389,7 +401,7 @@
                                                  n n (np-dtype et)))]
                                     [_ ""])))]
                  [callargs (string-join
-                            (for/list ([k kinds])
+                            (for/list ([k pykinds])
                               (match k
                                 [`(scalar ,n ,_) n]
                                 [`(array ,n ,et ,sz ,view)
@@ -405,10 +417,14 @@
                                  (if (or sz (and view (not cuda?))) (format "ctypes.POINTER(~a)" (ctypes-scalar et))
                                      (format "ctypes.POINTER(~a), ctypes.c_int64" (ctypes-scalar et)))]))
                             ", ")]
-                 [pf (format "_lib.scm2cpp_~a.restype = ~a\n_lib.scm2cpp_~a.argtypes = [~a]\ndef ~a(~a):\n~a    return _lib.scm2cpp_~a(~a)\n\n"
+                 [pf (format "_lib.scm2cpp_~a.restype = ~a\n_lib.scm2cpp_~a.argtypes = [~a]\ndef ~a(~a):\n~a    return _lib.scm2cpp_~a(~a)\n~a\n"
                              fname (if (equal? (string-trim ret) "void") "None" (ctypes-scalar (string-trim ret)))
                              fname argtypes
-                             fname pyargs checks fname callargs)])
+                             (py-name fname) pyargs checks fname callargs
+                             ;; the source's name, too, where C++ alone has another use for it: close_scm is close
+                             (match (regexp-match #px"^(.*)_scm$" fname)
+                               [(list _ (? c-global-name? name)) (format "~a = ~a\n" name fname)]
+                               [_ ""]))])
             (values (cons w ws) (cons pf ps) sk))]))))
   (write-file
    (string-append file-to-compile-base-name "_capi.cpp")

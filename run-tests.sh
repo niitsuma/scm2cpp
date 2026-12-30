@@ -829,14 +829,25 @@ verdict() {   # verdict NAME WHY: by the status of the command before
     if [ $? = 0 ]; then passed "pymodule-$1"; else failed "pymodule-$1" "$(tail -1 "$work/py/$1/log")"; fi
 }
 # The loader and arrays it cannot pass as they are: one the function only
-# reads is converted, one it writes is refused -- the writes would go to
-# the converted copy and be lost.
+# reads is converted (data's has a constant length), one it writes is
+# refused -- the writes would go to the converted copy and be lost.  std has
+# a data of an array too, and the parameter of size hides the function: the
+# entries call ::data, ::size.  close is C's: close_scm in C++, both in Python,
+# which has words of its own: is, from, and np of the loader's.
 pymodule_written() {
     module_of written written <<'SCM' && calls written written <<'PY'
 (define (scale! v n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* 2.0 (vector-ref v i)))))
 (define (total v n) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i n) s)))
+(define (data v) (+ 1 (vector-ref v 0)))
+(define (size size) (+ size 1))
+(define (close k) (+ k 2))
+(define (is from np) (+ from (vector-ref np 0)))
+(define (main) (data (vector 1.5 2.5)))
 SCM
 import written
+assert written.data(np.array([1.5, 2.5])) == written.data([1.5, 2]) == 2.5 and written.size(3) == 4
+assert written.close(3) == written.close_scm(3) == 5
+assert written.is_scm(1.5, [2.0]) == written.is_scm(from_scm=1.5, np_scm=[2.0]) == 3.5
 a = np.ones(4)
 written.scale(a, 4)
 assert (a == 2).all()
@@ -856,14 +867,16 @@ PY
 pymodule_templates() {
     local f=$work/py/templates/shapes
     module_of templates shapes <<'SCM' \
-        && [ "$(grep -c '^template<typename V1' $f.hpp)" = 4 ] \
+        && [ "$(grep -c '^template<typename V1' $f.hpp)" = 8 ] \
         && grep -q '::total(v_s, n)' ${f}_capi.cpp \
         && calls templates shapes <<'PY'
 (define (total v n) (let ((s 0)) (do ((i 0 (+ i 1))) ((= i n) s) (set! s (+ s (vector-ref v i))))))
 (define (scale! v n k) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* k (vector-ref v i)))))
+(define (swap! v i j) (let ((t (vector-ref v i))) (vector-set! v i (vector-ref v j)) (vector-set! v j t)))
+(define (rev! v n) (do ((i 0 (+ i 1)) (j (- n 1) (- j 1))) ((>= i j)) (swap! v i j)))
 (define (both x n)
   (let ((c (vector 1 2 3)) (d (make-vector n 0.5)))
-    (scale! c 3 2) (scale! d n 0.5)
+    (scale! c 3 2) (scale! d n 0.5) (rev! c 3) (rev! d n)
     (vector-set! x 0 (total d n))
     (+ (vector-ref x 0) (total c 3))))
 SCM
@@ -873,6 +886,8 @@ assert shapes.both(x, 4) == 13.0 and x[0] == 1.0
 a = np.array([1, 2, 3], dtype=np.int32)
 shapes.scale(a, 3, 5)
 assert list(a) == [5, 10, 15] and shapes.total_2(a, 3) == 30
+shapes.rev(a, 3)
+assert list(a) == [15, 10, 5]
 d = np.array([1.5, 2.5])
 shapes.scale_2(d, 2, 2.0)
 assert list(d) == [3.0, 5.0] and shapes.total(d, 2) == 8.0

@@ -91,6 +91,7 @@
     (eqv? . "scm2cpp::is_eqv")
     (equal? . "scm2cpp::is_equal")
     (null? . "scm2cpp::is_null")
+    (pair? . "scm2cpp::is_pair")
     (cons . "scm2cpp::cons")
     (car . "scm2cpp::car")
     (cdr . "scm2cpp::cdr")
@@ -163,9 +164,7 @@
 
 ;; The examples that used to sit here as comments, run by
 ;; `raco test scm2cpp-match.scm'; a translation never instantiates
-;; the submodule.  Only checks whose answer is fixed live in one: an
-;; example whose output carries a numbered template type stays a
-;; comment (the number is a counter).
+;; the submodule.
 (module+ test
   (require rackunit)
   (check-equal? (sexp-free-var '(let ((x 1) (y 3)) (+ x y))) '())
@@ -198,15 +197,18 @@
 ;; called; in brackets it is the call.
 (define (as-statement s) (if (regexp-match? #px"^\\s*\\w+\\(\\s*\\w+\\s*\\)\\(" s) (string-append "(" s ")") s))
 ;; TEXT, a definition's outside every function: a closure there has
-;; nothing to capture, and C++ takes no [&] (one inside its braces may).
+;; nothing to capture, and C++ takes no [&] or [=].  One inside its braces
+;; may, but the braces of T<..> {a, b} are no closure's.
 (define (captures-nothing text)
-  (define depth 0)
-  (regexp-replace* #px"\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|\\[&\\]|[{}]" text
+  (define open '())                     ; the braces around a place, #t: of a body
+  (define head? #f)                     ; is the next one that of the closure just begun?
+  (regexp-replace* #px"\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|\\[[&=]\\]|> *[{]|[{}]" text
                    (lambda (t)
-                     (cond [(equal? t "{") (set! depth (+ depth 1)) t]
-                           [(equal? t "}") (set! depth (- depth 1)) t]
-                           [(and (equal? t "[&]") (= depth 0)) "[]"]
-                           [else t]))))
+                     (match t
+                       [(regexp #rx"{$") (set! open (cons (or head? (equal? t "{")) open)) (set! head? #f) t]
+                       ["}" (set! open (if (pair? open) (cdr open) '())) t]
+                       [(or "[&]" "[=]") #:when (not (memq #t open)) (set! head? #t) "[]"]
+                       [_ t]))))
 
 (define (scm2cpp-match-port expr-org
 			    port-h port-c
@@ -345,6 +347,9 @@
   ;; (statement lambda arrays): the statement whose expressions are being
   ;; written, what makes the host copies good for them again, a C++
   ;; function without arguments, and the arrays it uses
+  ;; #t: the marks of the statement being written stand after it, for all that
+  ;; is in it; a statement: for that one alone (cuda-put?)
+  (define cuda-marked-after #f)
   (define cuda-resync #f)
   (define (cuda-resync-of e used written [captures "[&]"])
     (and (pair? used)
@@ -508,17 +513,17 @@
   ;; The free symbols of E, call heads left out.
   (define (cuda-free-syms e bound)
     (define (all es bound) (append-map (lambda (x) (cuda-free-syms x bound)) es))
+    (define (in-body es bound) (all es (append (defined-in es) bound))) ; what a body defines is its own
     (match e
       [(? symbol? s) (if (memq s bound) '() (list s))]
       [`(quote ,_) '()]
-      [`(let ,(? symbol? name) ((,vs ,inits) ...) ,body ...)
-       (append (all inits bound) (all body (cons name (append vs bound))))]
-      [`(let ((,vs ,inits) ...) ,body ...) (append (all inits bound) (all body (append vs bound)))]
-      [`(do ((,vs ,inits ,steps ...) ...) ,pred ,body ...)
-       (append (all inits bound) (all (append (append* steps) pred body) (append vs bound)))]
-      [`(lambda ,ps ,body ...) (all body (append (if (list? ps) ps '()) bound))]
-      [`(begin ,es ...)
-       (all es (append (filter-map (lambda (x) (match x [`(define ,(? symbol? v) ,_) v] [_ #f])) es) bound))]
+      [`(let ,(? symbol? name) ((,vs ,inits) ...) ,es ...)
+       (append (all inits bound) (in-body es (cons name (append vs bound))))]
+      [`(let ((,vs ,inits) ...) ,es ...) (append (all inits bound) (in-body es (append vs bound)))]
+      [`(do ((,vs ,inits ,steps ...) ...) ,pred ,es ...)
+       (append (all inits bound) (all (append (append* steps) pred) (append vs bound)) (in-body es (append vs bound)))]
+      [`(lambda ,ps ,es ...) (in-body es (append (if (list? ps) ps '()) bound))]
+      [`(begin ,es ...) (in-body es bound)]
       [`(define ,(? symbol?) ,e) (cuda-free-syms e bound)]
       [`(cond ,(? list? clauses) ...) (all (append* clauses) bound)]
       [`(,(? symbol?) ,args ...) (all args bound)]
@@ -590,7 +595,8 @@
   (define (cuda-arrays-in e)
     (remove-duplicates (filter cuda-array? (append (cuda-free-syms e '()) (cuda-globals fn-globals-read e)))))
   ;; (the arrays of a list or a hash table: whenever it is used; to give a
-  ;; variable another box writes no array)
+  ;; variable another box writes no array, and a loop that goes on has its
+  ;; own brackets)
   (define (cuda-written-in e)
     (define (without-boxes-given a)
       (let walk ([e e])
@@ -600,7 +606,7 @@
           [_ e])))
     (let ([globals (cuda-globals fn-globals-written e)])
       (filter (lambda (a)
-                (or (writes? (without-boxes-given a) a) (memq a globals)
+                (or (stmt-writes? (without-boxes-given a) a current-top-fn #f) (memq a globals)
                     (match (cuda-type a) [(or `(make-vector ,_ ...) `(vector ,_ ...)) #f] [`(scm2cpp-box ,_) #f] [_ #t])))
               (cuda-arrays-in e))))
 
@@ -647,6 +653,17 @@
                 (andmap (lambda (r) (equal? (cuda-scalar-cpptype r) "double")) reds)
                 (cuda-scalar-cpptype v)
                 (list v (cadr sh) (caddr sh) arrays (cuda-written-in body) scalars reds)))))
+
+  ;; Does E put another array into a variable, an array, a list or a table?
+  ;; That one has another address than the one that was there, so a mark before
+  ;; the statement does not reach it, and an array that is gone may have left a
+  ;; mirror at the address.  It is marked right there, in the functions that stay
+  ;; on the host as well, unless the marks of its statement come after it.
+  (define (cuda-put? e)
+    (match e
+      [(or `(,(or 'vector-set! 'hash-set!) ,_ ,_ ,v) `(vector-fill! ,_ ,v)) (let ([t (expr->type v)]) (and (pair? t) (container-type? t)))]
+      [`(set! ,x ,v) (cuda-new-array? x v)]
+      [_ #f]))
 
   ;; The runtime's NAME (need_host, wrote_host, ..) of one array, and of several.
   ;; (One that a function called uses is a top-level variable, and the form
@@ -765,15 +782,19 @@
               [wrote (cuda-calls "wrote_host" written)]
               [after? (and (or (not tail) (returns-nothing?))
                            (or (not dev?) (and (eq? head s) (not (cuda-device-call? s)))))]
-              [was cuda-resync])
+              [was cuda-resync]
+              [was-after cuda-marked-after])
          (set! cuda-sync-active dev?)
          (set! cuda-resync (and dev? (cuda-resync-of s used written)))
-         (let ([code (thunk)])
+         (set! cuda-marked-after (and after? (or (not dev?) s)))
+         (define-values (gone there) (partition (lambda (a) (memq a given)) written))
+         ;; what the statement around this one reads by a variable given a box
+         (define back (if (and was (not tail)) (filter (lambda (a) (memq a given)) (caddr was)) '()))
+         ;; (the brackets behind it name these, whatever variables it has inside)
+         (let ([code (with-code-after (append (if after? there '()) back code-after) thunk)])
            (set! cuda-sync-active #t)
            (set! cuda-resync was)
-           (define-values (gone there) (partition (lambda (a) (memq a given)) written))
-           ;; what the statement around this one reads by a variable given a box
-           (define back (if (and was (not tail)) (filter (lambda (a) (memq a given)) (caddr was)) '()))
+           (set! cuda-marked-after was-after)
            (str-a need
                   (if (or dev? (not after?)) wrote (cuda-calls "wrote_host" gone))
                   code
@@ -782,7 +803,9 @@
                   made)))]))
   ;; CODE is the expression E inside a statement (cexp): where it may run
   ;; something on the device, or give a variable another box, the arrays the
-  ;; statement goes on to use are brought back as soon as it is done.
+  ;; statement goes on to use are brought back as soon as it is done.  An array
+  ;; that it puts somewhere is marked (cuda-put?), and not brought back, which
+  ;; would write into it what a dead one had at its address.
   (define (cuda-then e code)
     (define (runs-device?)
       (match e
@@ -795,6 +818,8 @@
                                   [`(,(? symbol? f) ,_ ...) #:when (hash-ref (cuda-fn-table) f #f) (last (vtype f))]
                                   [_ (expr->type e)])))))
     (cond
+      [(and (cuda-mode?) (cuda-put? e) (not (memq cuda-marked-after (list #t e))) (pair? (cuda-active-fns)))
+       (format "scm2cpp::cu::wrote_host(~a)" code)]
       [(not (and cuda-resync cuda-sync-active (not in-cuda-kernel) (pair? e) (not (eq? e (car cuda-resync)))
                  (runs-device?)))
        code]
@@ -869,12 +894,15 @@
          (begin0 (thunk) (set! cuda-resync was)))]
       [else (thunk)]))
   ;; The test, the steps and the result of a loop run on the host after
-  ;; its body, which may have left their arrays on the device.
-  (define (cuda-loop-end bindings pred E)
-    (if (and (cuda-mode?) cuda-sync-active (not in-cuda-kernel) (ormap cuda-contains-device? E))
-        (let ([part (cuda-host-part `(begin ,@(append-map cddr bindings) ,@pred))])
-          (str-a (cuda-calls "need_host" (cuda-arrays-in part)) (cuda-calls "wrote_host" (cuda-written-in part))))
-        ""))
+  ;; its body E, written by THUNK, which may have left their arrays on the
+  ;; device.
+  (define (cuda-loop-end bindings pred E thunk)
+    (cond
+      [(and (cuda-mode?) cuda-sync-active (not in-cuda-kernel) (ormap cuda-contains-device? E))
+       (define part (cuda-host-part `(begin ,@(append-map cddr bindings) ,@pred)))
+       (define-values (used written) (values (cuda-arrays-in part) (cuda-written-in part)))
+       (str-a (with-code-after (append used written code-after) thunk) (cuda-calls "need_host" used) (cuda-calls "wrote_host" written))]
+      [else (thunk)]))
 
   ;;;; The Thrust back end does not annotate the loop but replaces it. Two
   ;;;; shapes are recognised, both written as an accumulator over a vector:
@@ -1001,21 +1029,25 @@
   ;;    (expr->type expr-local) env-type-local)
   ;; )
   
-  ;; Template parameter names are derived from the variable name, so two
-  ;; distinct type variables from different scopes could collide and be
-  ;; conflated. Assign per type variable and disambiguate on collision.
+  ;; The template parameter for the type variable V: Unknown_type1Type,
+  ;; Unknown_type2Type, .. for a type that inference left open, as counted in
+  ;; each top-level form (cdefs), so that the C++ of a function does not depend
+  ;; on what stands around it; a type with a variable's name goes by that name,
+  ;; with a number where two variables would have one name.
   (define tvar-name-table (make-hasheq))
-  (define tvar-name-used (make-hash))
+  (define tvar-names '())		; those given in this form, in order
   (define (tvar-name v)
-    (hash-ref!
-     tvar-name-table v
-     (lambda ()
-       (let ([base (var-name-to-template-type-name (cname v))])
-	 (let loop ([n 1])
-	   (let ([cand (if (= n 1) base (format "~a~a" base n))])
-	     (if (hash-ref tvar-name-used cand #f)
-		 (loop (+ n 1))
-		 (begin (hash-set! tvar-name-used cand #t) cand))))))))
+    (hash-ref! tvar-name-table v
+      (lambda ()
+	(define spell
+	  (if (regexp-match? #rx"^Unknown-Type" (symbol->string v))
+	      (lambda (n) (format "Unknown_type~aType" n))
+	      (let ([base (var-name-to-template-type-name (cname v))])
+		(lambda (n) (if (= n 1) base (format "~a~a" base n))))))
+	(let loop ([n 1])
+	  (define name (spell n))
+	  (cond [(member name tvar-names) (loop (+ n 1))]
+		[else (set! tvar-names (append tvar-names (list name))) name])))))
 (define (ctype v)
     (if (non-fix-type? v)
 	;; A variable can be non-fixed and still carry a compound direct
@@ -1244,6 +1276,7 @@
 	     ;; function given one and told to write it must write the
 	     ;; caller's, so it crosses by reference as well.
 	     (binding-type? (car t)))))
+  (define (own-container? t) (and (container-type? t) (not (binding-type? (car t))))) ; ... that is no binding's
   ;; The element type of a vector declared as (X (make-vector N V)). It is
   ;; derived from the fill V, except when V is a promise: the quick
   ;; derivation has no rule for make-promise and answered with a fresh
@@ -1276,6 +1309,7 @@
     (goes-to! V T)
     (match (list V T)
       [`(,_ ,(? list-element)) (clist V (list-element T))]
+      [`((cons ,A ,D) ,(? stream-element)) (cstream A D (stream-element T))]
       ;; a tuple: C++ converts one it keeps, a parameter wants the very type
       [`((list ,Es ..1) (list ,Ts ..1))
        #:when (= (length Es) (length Ts))
@@ -1303,7 +1337,7 @@
        (format (if (or (number? n) (not kept?)) "~a" (format "scm2cpp::held_as<~a>(~~a)" (cpptype T)))
 	       (format "scm2cpp::make_array~a(~a)" (match T2 [`(,(or 'lambda 'scm2cpp-box) ,_ ...) (format "<~a>" (cpptype T2))] [_ ""])
 		       (str-j (map (lambda (e) (cexp-of-type e T2)) Es) ",")))]
-      [`(,(? (lambda (v) (not (or (and (symbol? v) (view-name? v)) (retyped-arms? v T kept?))))) (make-vector ,(? (lambda (n) (not (number? n))) n) ,(? settled-elem-type?)))
+      [`(,(? (lambda (v) (not (or (and (symbol? v) (view-name? v) (eq? (one-length (list v)) 'open)) (retyped-arms? v T kept?))))) (make-vector ,(? (lambda (n) (not (number? n))) n) ,(? settled-elem-type?)))
        #:when (and kept? (serial-vectors?)
 		   (match (expr->type V)
 		     [`(make-vector ,(? number?) ,_) #t]
@@ -1320,18 +1354,28 @@
       [(list _ _) #:when (mapped-to-reals? V T) (format "~a(~a)" (cpptype T) (cresult V T))]
       [`((,(or 'if 'cond 'begin) ,_ ...) ,_)
        #:when (or (retyped-arms? V T kept?) (tuple? T))
-       (match (as-ifs V)
-	 [`(if ,c ,a ,b) (format "( ( ~a ) ? (~a) : (~a) )" (cexp c) (cexp-of-type a T) (cexp-of-type b T))]
-	 [`(begin ,x) (cexp-of-type x T)]
-	 [`(begin ,ss ... ,x) (format "([&]{ ~a; return ~a; }())" (cexp-statements ss) (cexp-of-type x T))])]
+       (carm V T)]
       [_ (or (cnew-table V T) (cowned V))]))
   ;; ... where C++ takes the type from the expression, and converts nothing:
-  ;; an argument of a template, an arm of ?:
+  ;; an argument of a template
   (define (cexp-of-type V T)
     (if (function-by-name? V T) (format "~a(~a)" (cpptype T) (cexp V)) (cexp-typed V T (not (tuple? T)))))
-  ;; ... for which a function of the program's is a pointer: E, of the type T, is one, or one of several
+  ;; ... an arm of ?:, whatever is in it; a box of a vector of constant length
+  ;; is none of one whose length is open, though a box of that takes it
+  (define (carm e t)
+    (match* ((as-ifs e) t)
+      [(`(if ,c ,a ,b) _) (format "( ( ~a ) ? (~a) : (~a) )" (cexp c) (carm a t) (carm b t))]
+      [(`(begin ,x) _) (carm x t)]
+      [(`(begin ,ss ... ,x) _) (format "([&]{ ~a; return ~a; }())" (cexp-statements ss) (carm x t))]
+      [(`(scm2cpp-box ,x) `(scm2cpp-box ,(and t2 `(make-vector ,n ,_))))
+       #:when (and (not (number? n)) (ormap made-length (vector-arms x)))
+       (format "scm2cpp::make_box (~a)" (carm x t2))]
+      [(_ _) (cexp-of-type e t)]))
+  ;; ... for which a function of the program's is a pointer, and a lambda a
+  ;; struct: E, of the type T, is one, or one of several
   (define (function-by-name? e t)
     (match* ((as-ifs e) t)
+      [(`(lambda ,_ ...) `(lambda ,_ ...)) (settled-elem-type? t)]
       [((? symbol? f) `(lambda ,_ ...)) (and (hash-ref top-function-forms f #f) (settled-elem-type? t))]
       [(`(if ,_ ,a ,b) `(lambda ,_ ...)) (and (function-by-name? a t) (function-by-name? b t))]
       [(`(begin ,x) _) (function-by-name? x t)]
@@ -1345,9 +1389,11 @@
       [(`(vector ,es ..1) `(make-vector ,_ ,(and t2 `(,kind ,n ,_ ...))))
        (case kind
 	 [(list) #t]
-	 [(make-vector) (or (not (number? n)) (ormap (lambda (e) (elements-by-type? e t2)) es))]
-	 [(lambda scm2cpp-box) (ormap (lambda (e) (or (retyped-arms? e t2) (not (equal? (cpptype (expr->type e)) (cpptype t2))))) es)]
+	 [(make-vector) (or (not (number? n)) (ormap (lambda (e) (or (mapped-to-reals? e t2) (elements-by-type? e t2))) es))]
+	 [(lambda scm2cpp-box)
+	  (ormap (lambda (e) (or (retyped-arms? e t2) (elements-by-type? e t2) (not (equal? (cpptype (expr->type e)) (cpptype t2))))) es)]
 	 [else #f])]
+      [(`(scm2cpp-box ,e) `(scm2cpp-box ,t)) (elements-by-type? e t)]
       [(_ _) #f]))
   (define (in-box? x) (and (pair? x) (eq? (car x) 'scm2cpp-box)))	; a type or an expression
   (define (made-length e) (match e [`(make-vector ,N ,_) N] [`(vector ,es ...) (length es)] [_ #f])) ; of the vector that E makes
@@ -1366,7 +1412,7 @@
        (and (or kept? (ormap makes-vector? arms)
 		(and (vector-type? (match t [`(scm2cpp-box ,t) t] [_ t])) (not (andmap names-vector? arms))))
 	    (or (pair? (cdr (remove-duplicates (map (lambda (a) (cpptype (expr->type a))) arms))))
-		(ormap (lambda (a) (elements-by-type? a t)) arms)
+		(ormap (lambda (a) (or (elements-by-type? a t) (and (in-box? a) (retyped-arms? a t)))) arms) ; (a choice in a box)
 		(and (real? t) (ormap (lambda (a) (and (makes-vector? a) (not (real? (expr->type a))))) arms))))]
       [(_ _) #f]))
   (define (elem-type-of X)
@@ -1418,6 +1464,9 @@
   ;; views of the caller's vector.
   (define (declared-views vars)
     (for/list ([v vars] [i last-cargs-info] #:when (view-text? (cadr i))) v))
+  ;; ... and those that are const
+  (define (declared-const vars)
+    (for/list ([v vars] [i last-cargs-info] #:when (regexp-match? #rx"^(const |scm2cpp::cspan<|scm2cpp::ref<const )" (cadr i))) v))
   ;; The C++ type of a function-valued variable, with each container
   ;; parameter's constness taken from what the function actually writes.
   ;; Falls back to the plain rendering when the summary has no entry.
@@ -1477,15 +1526,19 @@
 			 (c-includes-add "\"scm2cpp.hpp\"")
 			 (format "scm2cpp::span<~a>" (cadr sp))]
 			[else t])))
-		   ctypes refs vars)])
-	(set! last-cargs-info (map list cvars decl-types refs))
+		   ctypes refs vars)]
+	     ;; a reference that is only read
+	     [const? (lambda (t r orig)
+		       (and (not (view-text? t)) (not (memq orig own))
+			    (or r (and ref-flag (funtype-cpp orig))) mutated (not (memq orig mutated))))])
+	(set! last-cargs-info
+	      (map (lambda (v t r orig) (list v (if (const? t r orig) (string-append "const " t) t) r)) cvars decl-types refs vars))
 	(string-join
 	 (map (lambda (t v r orig)
 		(cond
-		 [(regexp-match? #px"^scm2cpp::c?span<" t) (format " ~a ~a " t v)]
+		 [(view-text? t) (format " ~a ~a " t v)]
 		 [(memq orig own) (format " ~a  ~a " t v)]
-		 [(and (or r (and ref-flag (funtype-cpp orig))) mutated (not (memq orig mutated)))
-		  (format " const ~a & ~a " t v)]
+		 [(const? t r orig) (format " const ~a & ~a " t v)]
 		 [(or ref-flag r) (format " ~a & ~a " t v)]
 		 [else (format " ~a  ~a " t v)]))
 	      decl-types cvars refs vars)
@@ -1527,10 +1580,10 @@
   ;; the function cannot be called at all. Keep only those that are used.
   ;; The occurrence test needs pregexp: regexp does not interpret \\b.
   (define (types->ctemplatedef-used-names vars signature-str)
-    (let ([names (delete-duplicates (map tvar-name vars))])
-      (filter (lambda (n) (regexp-match? (pregexp (string-append "\\b" (regexp-quote n) "\\b"))
-					 signature-str))
-	      names)))
+    (let ([names (map tvar-name vars)])
+      (filter (lambda (n) (and (member n names)
+			       (regexp-match? (pregexp (string-append "\\b" (regexp-quote n) "\\b")) signature-str)))
+	      tvar-names)))
   (define lambda-types (make-hasheq))	; a lambda expression -> the type of the name alpha-conversion gave it
   ;; A let or a do in the middle of an expression, the value of which goes to a
   ;; place of the type T, makes a vector or a list of that type:
@@ -1545,6 +1598,7 @@
 	 (hash-set! lambda-types e `(lambda () ,place)))]
       [(_ _) (void)]))
   (define (type-by-itself e) (settled-type `(let () ,e) env-type-local)) ; #f where something in it is open
+  (define (stream-element t) (match t [`(scm2cpp-stream ,t) t] [_ #f])) ; #f where T is no stream's type
   (define (as-lambda-of e params body)	; E as a closure called on the spot
     (define f `(lambda ,params ,@body))
     (cond [(hash-ref lambda-types e #f) => (lambda (t) (hash-set! lambda-types f t))])
@@ -1622,7 +1676,7 @@
 				    [o (and lambda-obj-name (cname lambda-obj-name))])
 			       (if (and o (string=? n o)) (string-append n "_fn") n)))
 	     ;; Which captures the body writes; the rest may be const.
-	     ( written-frees (filter (lambda (v) (writes? expr v)) freevars))
+	     ( written-frees (filter (lambda (v) (and (not (memq v const-params)) (writes? expr v))) freevars))
 	     ( assigned (assigned-names expr))
 	     ;; one that set! gives another vector, here or around, is held by
 	     ;; reference: a view would go on with the old one
@@ -1680,14 +1734,14 @@
 				(not (let ([t (vtype x)]) (and (pair? t) (binding-type? (car t)))))
 				(not (memq x replaced)))
 			   (c-includes-add "\"scm2cpp.hpp\"")
-			   (format "scm2cpp::~a<~a> ~a" (if (writes? expr x) "span" "cspan")
+			   (format "scm2cpp::~a<~a> ~a" (if (memq x written-frees) "span" "cspan")
 				   (cadr (vector-of-match tstr)) (cname x))]
 			  ;; A container the body never writes may well
 			  ;; arrive as somebody's const reference; a
 			  ;; const-qualified member accepts either.
 			  [(and (not (equal? x lambda-obj-name))
 				(container-type? (vtype x))
-				(not (writes? expr x)))
+				(not (memq x written-frees)))
 			   (format "const ~a & ~a" tstr (cname x))]
 			  [else (format "~a & ~a" tstr (cname x))])))
 		    freevars))	      
@@ -1714,24 +1768,50 @@
 		;(sexp->cpptype lambda-ret-type)  
 		(cpptype lambda-ret-type)  
 		c-params
-		(begin-inc-dev-lv
-		 (let ([was current-fn-ret] [sync cuda-sync-active] [resync cuda-resync])
-		   (set! current-fn-ret lambda-ret-type)
-		   ;; --cuda: a function that is a value may be called from any
-		   ;; statement, which cannot name the arrays it uses: its
-		   ;; statements have their own brackets.  One called on the
-		   ;; spot is part of the statement it stands in.
-		   (set! cuda-resync #f)
-		   (unless free-ref-flag
-		     (set! cuda-sync-active (and (cuda-mode?) (not in-cuda-kernel) (pair? (cuda-active-fns)))))
-		   (let ([body (with-views views-inside
-				 (lambda () (with-fn-declared params (lambda () (with-not-declared-yet '() (lambda () (cstat-ret (cons 'begin E))))))))])
-		     (set! current-fn-ret was)
-		     (set! cuda-sync-active sync)
-		     (set! cuda-resync resync)
-		     body))) cdef-lambda-obj )
+		(closure-body E lambda-ret-type params views-inside #:value? (not free-ref-flag)) cdef-lambda-obj )
 	]
        ))))
+
+  ;; The forms ES of a closure's body, which gives a value of the type RET, as
+  ;; statements.  VIEWS are the variables that are views in it.
+  (define (closure-body es ret params views #:value? value?)
+    (begin-inc-dev-lv
+     (let ([was current-fn-ret] [sync cuda-sync-active] [resync cuda-resync] [after cuda-marked-after])
+       (set! current-fn-ret ret)
+       ;; --cuda: a function that is a value may be called from any
+       ;; statement, which cannot name the arrays it uses: its
+       ;; statements have their own brackets.  One called on the
+       ;; spot is part of the statement it stands in.
+       (set! cuda-resync #f)
+       (when value?
+	 (set! cuda-marked-after #f)
+	 (set! cuda-sync-active (and (cuda-mode?) (not in-cuda-kernel) (pair? (cuda-active-fns)))))
+       (let ([body (with-views views
+		     (lambda () (with-fn-declared params (lambda () (with-not-declared-yet '() (lambda () (function-statements es)))))))])
+	 (set! current-fn-ret was)
+	 (set! cuda-sync-active sync)
+	 (set! cuda-resync resync)
+	 (set! cuda-marked-after after)
+	 body))))
+  ;; The stream (cons A D) of elements of the type T; D gives the rest.  A
+  ;; lambda there is C++'s own: what it reads is copied, but for a vector, list
+  ;; or table, which it refers to as every closure does (one that it outlives
+  ;; is in a box, closure-boxes.scm).  A functor in it refers to the copies.
+  (define (cstream a d t)
+    (c-includes-adds (list "<functional>" "\"scm2cpp.hpp\""))
+    (define (closure es)
+      (define-values (views others) (partition view-name? (filter captured-name? (sexp-free-var `(lambda () ,@es)))))
+      (define body (closure-body es `(scm2cpp-stream ,t) '() views #:value? #t))
+      (format "[~a]()~a { ~a }"
+	      (str-j (cons "=" (for/list ([x others] #:when (container-type? (vtype x))) (str-a "&" (cname x)))) ",")
+	      (if (regexp-match? #rx"struct " body) " mutable" "")
+	      body))
+    (format "scm2cpp::make_stream(~a,~a)" (cexp-typed a t)
+	    (match d
+	      [`(lambda () ,es ...) (closure es)]
+	      ;; as alpha conversion writes a lambda without a name
+	      [`(let ((,l (lambda () ,es ...))) ,l2) #:when (eq? l l2) (closure es)]
+	      [_ (cexp d)])))
 
   ;; Is the named let E of the shape that is written as a while, below?
   (define (while-form? e)
@@ -1776,7 +1856,7 @@
 	      (? (lambda (e)
 		   (match e
 		     [`(let ((,(? symbol? vs) ,_) ...) ,es ...)
-		      (ormap (lambda (v) (and (vector-type? (vtype v)) (set!-repoints? es v (gensym)))) vs)]
+		      (ormap (lambda (v) (and (vector-type? (vtype v)) (set!-repoints? es v))) vs)]
 		     [_ #f]))))
 	  (let ((lambda-name  (gensym (car expr-local)) ))
 	    (add-pre-cexp-semi
@@ -1882,6 +1962,8 @@
 	    (define captures (filter captured-name? (sexp-free-var as-lambda)))
 	    (define on-spot? (ormap (lambda (x) (memq x not-declared-yet)) captures))
 	    (add-pre-cexp-semi (clambda as-lambda lambda-name lambda-obj-name #true #:on-spot? on-spot?))
+	    ;; the function object is declared in this block: a let of its name gets its own
+	    (unless on-spot? (set! fn-declared (cons (cname v) fn-declared)))
 	    (define params (match (vtype v) [`(lambda ,ps ,_) #:when (= (length ps) (length V)) ps] [_ (map (lambda (_) #f) V)]))
 	    (str-a (if on-spot? (functor-object lambda-name (remq v captures)) (cname lambda-obj-name))
 		   "(" (str-j (for/list ([b V] [p params] [i (in-naturals)]) (cexp-arg (kept-for (car b) (cadr b) E) p (and (memq i written) #t))) ",")
@@ -1889,7 +1971,7 @@
 	  ]
 	 [`(,E0 ,Es ...) 
 
-	  (let ([E0-cstr (if (symbol? E0) (cname E0) (cexp E0))])
+	  (let ([E0-cstr (if (symbol? E0) (callee-name E0 Es) (cexp E0))])
 	    (if (null? Es)
 		(str-a E0-cstr  "()")
 		;(str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")
@@ -1909,11 +1991,16 @@
 			(define value? (not writes)) ; the function is a value, and its parameter no const reference
 			(define written? (and writes (memq i writes) #t))
 			(when (and written? (container-type? p)) (warn-copied-argument e))
-			(cond [(cmixed e p (or written? value?)) => values]
+			(define (writable code) (if (and written? (copied? (cname E0))) (format "scm2cpp::lv(~a)" code) code))
+			(cond [(cmixed e p (or written? value?)) => writable]
 			      [(or (list-type? p) (made-there? e p (or written? value?))) (cexp-arg e p written? value?)]
 			      [(and (in-box? e) (in-box? p)) (cexp-typed e p)]
 			      ;; a parameter whose type is open takes what it is given
-			      [else (cuda-argument e (if (open-type? p) (cexp e) (cexp-cond-cast e p)))]))
+			      [else
+			       (made-of-reals! e p)
+			       (let ([code (cuda-argument e (if (open-type? p) (cexp e) (cexp-cond-cast e p)))])
+				 ;; (a choice between parameters, which has their views written out in a template)
+				 (if (and (pair? e) (memq (car e) '(if cond begin)) current-top-fn (copied? (cname current-top-fn))) (writable code) code))]))
 		      ",") ")" )]
 		   [ _ 
 		    (str-a E0-cstr "(" (str-j (map cexp-arg Es) ",") ")")]
@@ -1925,6 +2012,20 @@
 	  (format " error_in_gen_cexp ~a " expr-local) ]
 	 ))))
 
+  ;; swap for swap_2, one of the copies that one-function-per-vector-shape makes
+  (define (copied-from name) (or (copied? name) name))
+  ;; ... and #f for any other.  Such a function may become a template, which
+  ;; has V & where it writes a parameter: no view made for the call binds to it.
+  (define (copied? name) (for/or ([g (shape-copy-groups)]) (and (member name g) (car g))))
+  ;; The name F is called by: ::insert, a function of the program that std or
+  ;; Boost has too, where it is given more than numbers (or a copy of such a
+  ;; one: the texts of copies must be alike to become a template).
+  (define (callee-name f es)
+    (define name (cname f))
+    (if (and (hash-ref top-function-forms f #f) (member (copied-from name) library-function-names)
+	     (not (andmap (lambda (e) (kind-of-type (settled-type e env-type-local))) es)))
+	(str-a "::" name)
+	name))
   ;; An argument that is a vector or list made on the spot is a
   ;; temporary, and a parameter that is written through is a non-const
   ;; reference, which a temporary cannot bind.  scm2cpp::lv hands it
@@ -1933,12 +2034,16 @@
   ;; as it is where the parameter is only read.
   (define loop-writes (make-hasheq))	; a loop that is a function object -> the parameters it writes
   (define (fresh-container? e)
-    (and (pair? e) (memq (car e) '(vector make-vector list vector-copy)) #t))
+    (match e
+      [(list* (or 'vector 'make-vector 'list 'vector-copy) _) #t]
+      [`(quote (,x)) (container-type? (vtype x))] ; '(), under its name
+      [_ #f]))
   (define (returned-container? e)
     (match e
       [`(scm2cpp-unbox ,_) #f]		; the array itself
       [`(,(or 'let 'do 'force) ,_ ...) (container-type? (expr->type e))]	; a closure called on the spot, or a promise
       [`(,(or 'map 'append 'cons 'cdr 'make-list 'car 'list-ref) ,_ ...) (container-type? (expr->type e))]	; (a stream is none)
+      [`(hash-ref ,_ ,_ ,_) (container-type? (expr->type e))]	; the entry, or what the default makes
       [`(vector-map ,_ ,_) #t]
       [`(,(or 'if 'cond 'begin) ,_ ...) (andmap (lambda (a) (or (fresh-container? a) (returned-container? a))) (vector-arms e))]
       [(list* (? symbol? f) _) (match (vtype f) [`(lambda ,_ ,r) (container-type? r)] [_ #f])]
@@ -1952,7 +2057,9 @@
 	  [(and t (cnew-table e t)) => values]
 	  [(made-there? e t (or written? value?))
 	   (format "scm2cpp::lv(~a)" (cuda-argument e (cexp-typed e t #f)))]
-	  [else (cuda-argument e (if (list-type? t) (cexp-typed e t #f) (cexp e)))]))
+	  [else (made-of-reals! e t) (cuda-argument e (if (or (list-type? t) (and (in-box? e) (in-box? t))) (cexp-typed e t #f) (cexp e)))]))
+  ;; (total (let ((k (* 2 n))) (vector k 4 5))), where the parameter is one of reals
+  (define (made-of-reals! e t) (when (and (vector-type? t) (holds-doubles? t)) (goes-to! e reals)))
   (define (made-there? e t lvalue?)
     (or (fresh-container? e) (retyped-arms? e t) (mapped-to-reals? e t) (and lvalue? (returned-container? e))))
   ;; E makes integers, and stands where a vector of the type T, of reals, is wanted
@@ -1990,8 +2097,13 @@
     (cond
      [(eq? t-cast Number)  (format "scm2cpp::get_number(~a)" (cexp expr-local))]
      [(optional-union-type? t-cast) => (lambda (X) (format "scm2cpp::optional_attach(~a)" (cexp expr-local)))]
+     [(string-for-number expr-local t-cast) => values]
      [ else (str-a (cpptype t-cast) "(" (cexp expr-local) ")" )]
      ))
+  ;; A string where a number is wanted is an error of C++'s, as std::int64_t{"a"};
+  ;; std::int64_t("a") would be the address.
+  (define (string-for-number e t)
+    (and (string? e) (kind-of-type t) (format "~a{~a}" (cpptype t) (cexp e))))
 
   ;; A vector argument where a vector of another spelling is expected
   ;; (a fixed-size array for a runtime-sized one, or the reverse) is
@@ -2049,8 +2161,8 @@
 			 (and (symbol? t) (regexp-match? #rx"^Int" (symbol->string t))))]
 	  [else #f]))
   ;; and / or over a number: Scheme takes every number as true and gives
-  ;; back the operand, C++ gives a bool and takes 0 as false.  Said at
-  ;; translation, since the types are settled.
+  ;; back the operand, C++ gives a bool and takes 0 as false; so it does in
+  ;; (not x).  Said at translation, since the types are settled.
   (define (plainly-number? e)
     (match e
       [(? number?) #t]
@@ -2060,8 +2172,9 @@
       [_ #f]))
   (define (warn-numeric-truth op es)
     (when (ormap plainly-number? es)
-      (eprintf "warning: (~a ..) has the number ~s as an operand: Scheme takes every number as true and returns the operand, C++ gives a bool and takes 0 as false~n"
-	       op (let ([e (car (filter plainly-number? es))]) (if (symbol? e) (orgn e) e)))))
+      (eprintf "warning: (~a ..) has the number ~s as an operand: Scheme takes every number as true~a takes 0 as false~n"
+	       op (let ([e (car (filter plainly-number? es))]) (if (symbol? e) (orgn e) e))
+	       (if (eq? op 'not) ", C++" " and returns the operand, C++ gives a bool and"))))
   ;; eq?, eqv? and equal? of a real that is spelled out and an integer: #f in
   ;; Scheme.  Any other double may be an integer that inference widened, so
   ;; the runtime compares numbers by their values, with a warning.
@@ -2255,6 +2368,8 @@
      [(? char? X)   (string-append "'" (c-escape (string X)) "'")]
      [(? symbol? X)  (cname X)]
      [`(quote ,(? symbol? X) ) (format  "scm2cpp::symbol(\"~a\")" X) ]
+     [`(quote (,(? symbol? X)))
+      (match (vtype X) [`(list ,T) (clist expr T)] [T (format "~a()" (cpptype T))])]
      [_ #f]))
 
   ;; Operators whose value is a number.
@@ -2271,7 +2386,7 @@
      ;; modulo takes the sign of the divisor, where % takes the
      ;; dividend's: (modulo -17 5) is 3 and -17 % 5 is -2.
      [`(modulo ,N ,M) (format "scm2cpp::modulo(~a, ~a)" (cexp-int  N) (cexp-int  M))  ]
-     [`(atan ,X ,Y) (c-includes-add "<math.h>") (format "atan2(~a , ~a)"  (cexp-num  X) (cexp-num Y))  ]
+     [`(atan ,X ,Y) (c-includes-add "<cmath>") (format "std::atan2(~a, ~a)" (cexp-num X) (cexp-num Y)) ]
      [`(abs ,X) (c-includes-add "<cmath>") (format "std::abs(~a)" (cexp-num  X)) ]
      [`(floor ,X) (c-includes-add "<cmath>") (format "std::floor(~a)" (cexp-num X)) ]
      [`(ceiling ,X) (c-includes-add "<cmath>") (format "std::ceil(~a)" (cexp-num X)) ]
@@ -2338,7 +2453,7 @@
   ;; Operators whose value is a truth value.
   (define (cexp-truth expr)
     (match expr
-     [`(not ,X) (format "!(~a)" (cexp X)) ]
+     [`(not ,X) (warn-numeric-truth 'not (list X)) (format "!(~a)" (cexp X))]
      ;; and and or become the C++ short-circuit operators, so the operands are
      ;; evaluated in the same order and only as far as needed.  With no operand
      ;; Scheme gives #t and #f respectively.
@@ -2421,21 +2536,11 @@
   ;; Vectors, lists and streams: made, read and written.
   (define (cexp-container expr)
     (match expr
-     ;; (cons a (delay b)) is a stream; wrap b in a C++11 lambda so it stays
-     ;; delayed. Alpha conversion wraps an anonymous lambda as
-     ;; (let ((L (lambda () ...))) L), so accept that shape too.  Any other
-     ;; cons is a call of the runtime's (the function name table).
-     [`(cons ,A (let ((,L (lambda () ,B ...))) ,L2))
-      #:when (eq? L L2)
-      (c-includes-adds (list "<functional>" "\"scm2cpp.hpp\""))
-      (format "scm2cpp::make_stream(~a,[=]() { return ~a; })"
-	      (cexp A)
-	      (cexp (if (= 1 (length B)) (car B) (cons 'begin B))))]
-     [`(cons ,A (lambda () ,B ...))
-      (c-includes-adds (list "<functional>" "\"scm2cpp.hpp\""))
-      (format "scm2cpp::make_stream(~a,[=]() { return ~a; })"
-	      (cexp A)
-	      (cexp (if (= 1 (length B)) (car B) (cons 'begin B))))]
+     ;; (cons a (delay b)), (cons a (lambda () b)) are streams.  Any other cons
+     ;; is a call of the runtime's (the function name table).
+     [`(cons ,A ,D)
+      #:when (stream-element (type-by-itself expr))
+      (cstream A D (stream-element (type-by-itself expr)))]
      [(or `(make-vector ,(? number? N) ,V)
 	  `(make-list ,(? number? N) ,V))
       (c-includes-adds (list "<array>" "\"scm2cpp.hpp\""))
@@ -2465,9 +2570,6 @@
      [`(list ,params ...)
       (let ([ts (map (lambda (p t) (if (settled-elem-type? t) (cpptype t) (sexp->cpptype p))) params (element-types expr))])
 	(cond
-	 [(null? params)
-	  (c-includes-add "<list>")
-	  "std::list<int>()"]
 	 [(list-all-equal? ts)
 	  (c-includes-add "<list>")
 	  (format "std::list<~a>{~a}" (car ts) (str-j (map cowned params) ","))]
@@ -2478,9 +2580,10 @@
      [`(vector-ref ,X ,N) (format "~a[~a]"  (cvector X #f) (cexp-index N))] 
      [`(vector-set! ,X ,N ,V)(format "~a[ ~a ] = ~a " (cvector X #t) (cexp-index N)
 				     (cexp-typed V (elem-type-of X)))]
-     ;; the rows of an array; numbers need no more than the call
+     ;; the rows of an array, or a vector that is chosen; numbers need no more than the call
      [`(vector-fill! ,X ,V)
-      #:when (and (serial-vectors?) (match (elem-type-of X) [(or (? vector-type?) `(scm2cpp-box ,(? vector-type?))) #t] [_ #f]))
+      #:when (and (serial-vectors?)
+		  (match* (X (elem-type-of X)) [((list* (or 'if 'cond 'begin) _) _) #t] [(_ (or (? vector-type?) `(scm2cpp-box ,(? vector-type?)))) #t] [(_ _) #f]))
       (c-includes-add "\"scm2cpp.hpp\"")
       (format "scm2cpp::vector_fill (~a, ~a)" (cvector X #t) (cexp-typed V (elem-type-of X)))]
      [`(vector-length ,X)
@@ -2504,7 +2607,7 @@
     (goes-to! e t)
     (match e
       [`(vector-map ,_ ,_) (set! mapped-as-it-is e) (cexp e)]
-      [_ #:when (or (makes-vector? e) (retyped-arms? e t) (longer? e t) (list-type? t)) (cexp-typed e t)]
+      [_ #:when (or (makes-vector? e) (retyped-arms? e t #t) (longer? e t) (list-type? t) (stream-element t)) (cexp-typed e t)]
       [_ (cowned e)]))
   ;; Has the vector E a constant length, and may one of the type T have another?
   (define (longer? e t)
@@ -2529,6 +2632,8 @@
       [`(list ,es ...) (map element-type es)]
       [`(cons ,a ,d) (cons (element-type a) (element-types d))]
       [`(append ,ls ...) (append-map element-types ls)]
+      [`(cdr (list ,_ ,es ..1)) (map element-type es)]
+      [`(cdr ,(app expr->type (and (? tuple?) `(list ,_ ,ts ..1)))) ts]
       [`(cdr ,l) (element-types l)]
       [`(if ,_ ,a ,b) (append (element-types a) (element-types b))]
       [`(begin ,_ ... ,x) (element-types x)]
@@ -2560,6 +2665,7 @@
     (define elem (cpptype t))
     (c-includes-adds (list "<list>" "\"scm2cpp.hpp\""))
     (match (as-ifs e)
+      [`(quote ,_) (format "std::list<~a>{}" elem)]
       [`(list ,es ...) (format "std::list<~a>{~a}" elem (str-j (map (lambda (x) (clist-element x t)) es) ","))]
       [`(cons ,a ,d) (format "scm2cpp::cons (~a , ~a)" (clist-element a t cexp-of-type) (clist d t))]
       [`(append ,l) (clist l t)]
@@ -2567,13 +2673,16 @@
       [`(if ,c ,a ,b) (format "( ( ~a ) ? (~a) : (~a) )" (cexp c) (clist a t) (clist b t))]
       [`(begin ,x) (clist x t)]
       [`(begin ,ss ... ,x) (format "([&]{ ~a; return ~a; }())" (cexp-statements ss) (clist x t))]
-      [_ (let ([own (list-element (expr->type e))])
+      [_ (let ([own (and (not (rest-of-tuple? e)) (list-element (expr->type e)))])
 	   (goes-to! e (list 'list t))
 	   (if (or (hash-ref lambda-types e #f) (and own (equal? (cpptype own) elem))) (cowned e) (format "scm2cpp::list_as<~a >(~a)" elem (cexp e))))]))
+  (define (rest-of-tuple? e) (match e [`(cdr ,l) (or (tuple? (expr->type l)) (rest-of-tuple? l))] [_ #f])) ; still one in C++
+  ;; (two strings in braces would be the ends of a range)
   (define (clist-element e t [typed cexp-typed])
-    (if (and (eq? (kind-of-type t) 'double) (not (number? e)) (eq? (or (number-kind e) (kind-of-type (settled-type e env-type-local))) 'int))
-	(format "double(~a)" (cexp e))
-	(typed e t)))
+    (cond [(string-for-number e t)]
+	  [(and (eq? (kind-of-type t) 'double) (not (number? e)) (eq? (or (number-kind e) (kind-of-type (settled-type e env-type-local))) 'int))
+	   (format "~a(~a)" (cpptype t) (cexp e))]
+	  [else (typed e t)]))
 
   ;; Hash tables and memoised calls.
   (define (cexp-table expr)
@@ -2584,8 +2693,9 @@
      [`(hash-ref ,H ,K) (format "~a.at(~a)" (cexp H) (cexp K))]
      [`(hash-ref ,H ,K ,D)
       (format "( ~a.count(~a) ? ~a.at(~a) : (~a) )" (cexp H) (cexp K) (cexp H) (cexp K) (cexp D))]
-     [`(hash-set! ,H ,K ,V)
-      (format "~a[ ~a ] = ~a " (cexp H) (cexp K) (cexp-typed V (match (expr->type H) [`(hash ,_ ,T) T] [_ #f])))]
+     [`(hash-set! ,H ,K ,V)	; (a table that is chosen is that one, no copy)
+      (define T (expr->type H))
+      (format "~a[ ~a ] = ~a " (or (cmixed H T #t) (cexp H)) (cexp K) (cexp-typed V (match T [`(hash ,_ ,T) T] [_ #f])))]
      [`(hash-has-key? ,H ,K) (format "( ~a.count(~a) > 0 )" (cexp H) (cexp K))]
      [`(hash-count ,H) (format "(std::int64_t)~a.size()" (cexp H))]
      ;; A memoised call (scm2cpp.hpp's memo_get): E runs only when the
@@ -2708,15 +2818,25 @@
      [`( ,(? cpp-function-name-correspond-alist? f) ,E ... )
       (when (memq f '(eq? eqv? equal?)) (warn-comparison f E))
       (define functions (if (memq f '(map for-each vector-map vector-for-each)) 1 0)) ; before the lists
+      ;; the function may write a row of the array, or it is asked whether two are one: no copy
+      (define (itself? e)
+	(and (serial-vectors?)
+	     (case f
+	       [(vector-map vector-for-each) (or (chosen? e) (vector-type? (elem-type-of e)))]
+	       [(eq? eqv? equal?) (chosen? e)]
+	       [else #f])))
+      (define (chosen? e) (and (pair? e) (memq (car e) '(if cond begin)) (container-type? (expr->type e))))
       (format "~a (~a)"
 	      (cpp-function-name-in-correspond-alist f)
-	      (string-join (for/list ([e E] [i (in-naturals)]) (if (< i functions) (cexp e) (cuda-vectors-in e (cexp e)))) " , "))]
+	      (string-join (for/list ([e E] [i (in-naturals)])
+			     (cond [(< i functions) (cexp e)] [(itself? e) (cvector e #f)] [else (cuda-vectors-in e (cexp e))]))
+			   " , "))]
      [_ #f]))
 
   ;; Does the body ever make V name a different object than its initialiser?
   ;; (set! V INIT) is the redundant self-assignment the FFT benchmark writes
   ;; and leaves V an alias; (set! V SOMETHING-ELSE) would not.
-  (define (set!-repoints? expr v init)
+  (define (set!-repoints? expr v [init set!-repoints?]) ; INIT: by default nothing that a program has
     (cond
       [(and (pair? expr) (eq? (car expr) 'set!)
 	    (pair? (cdr expr)) (eq? (cadr expr) v))
@@ -2935,6 +3055,11 @@
       [`(cond (,_ ,es ..1)) `(begin ,@es)]
       [`(cond (,c ,es ..1) ,rest ..1) #:when (not (memq '=> es)) `(if ,c (begin ,@es) (cond ,@rest))]
       [_ e]))
+  (define (late-arms? e)			; does one stand after statements?
+    (match (as-ifs e)
+      [`(if ,_ ,a ,b) (or (late-arms? a) (late-arms? b))]
+      [`(begin ,ss ... ,x) (or (pair? ss) (late-arms? x))]
+      [_ #f]))
   (define (names-vector? arm) (match arm [(or (? symbol?) `(vector-ref ,_ ,_) `(scm2cpp-unbox ,_)) #t] [_ #f]))
   (define (functions-of-several-types? e)
     (define arms (vector-arms e))
@@ -2950,10 +3075,10 @@
 	   (append-map (lambda (n) (remq* own (alias-roots n current-top-fn))) (value-names arm))))))
   ;; E, its arms as LEAF writes the text of a named one, which is
   ;; (HOLDER = TEXT) for one that is made, T the vector's type; with no
-  ;; holder that one lives to the end of the statement.  An arm that is
-  ;; all of E is written plainly.  RET is what a closure for
-  ;; (begin S .. ARM) says it returns.
-  (define (carms e leaf ret holder t)
+  ;; holder that one lives to the end of the statement, so what stands before
+  ;; it, (begin S .. ARM), is a closure called for itself: one that gave the
+  ;; vector would have it no more.  An arm that is all of E is written plainly.
+  (define (carms e leaf holder t)
     (define (arm x)
       (cond [(names-vector? x) (cexp x)]
 	    [holder (cmade holder (cexp-typed x t))]
@@ -2963,11 +3088,11 @@
 	[`(if ,c ,a ,b)
 	 (format (if inside? "( (~a) ? ~a : ~a )" "(~a) ? ~a : ~a") (cexp c) (choice a #t) (choice b #t))]
 	[`(begin ,x) (choice x inside?)]
-	[`(begin ,ss ... ,x) (format "([&]~a{ ~a; return ~a; }())" ret (cexp-statements ss) (choice x #f))]
+	[`(begin ,ss ... ,x) (format "([&]{ ~a; }(), ~a)" (cexp-statements ss) (choice x #t))]
 	[x (leaf (arm x))]))
     (match (as-ifs e)
       [`(,(or 'if 'begin) ,_ ,_ ,_ ...) (choice e #f)]
-      [`(begin ,x) (carms x leaf ret holder t)]
+      [`(begin ,x) (carms x leaf holder t)]
       [x (arm x)]))
   ;; --cuda: the array may sit where a dead one's mirror is
   (define (cmade holder text)
@@ -2997,44 +3122,42 @@
   (define (one-length es)
     (define (length-of e) (match (expr->type e) [`(make-vector ,(? number? n) ,_) n] [`(vector ,es ...) (length es)] [_ 'open]))
     (match (remove-duplicates (map length-of es)) [(list n) n] [_ #f]))
-  ;; ... and the type of E, a choice between vectors that may differ in it
-  (define (type-of-all e)
-    (match (expr->type e)
-      [`(make-vector ,_ ,t) #:when (not (one-length (vector-arms e))) `(make-vector unsized ,t)]
-      [t t]))
   ;; E, a choice between vectors that are there and ones made on the spot,
-  ;; between views and others, or between vectors of several lengths: no
-  ;; operands of C++'s ?: as they stand.
-  ;; Written as a use of the vector takes it, or #f where E is none.
-  ;; A table, a list or a tuple that is there is chosen without a copy, too,
-  ;; where the function takes it to WRITE it, or may.
+  ;; between views and others, or between vectors of several lengths, or
+  ;; with an arm that does something first: no operands of C++'s ?: as they
+  ;; stand.  Written as a use of the vector takes it, or #f where E is none.
+  ;; A table is chosen without a copy, too, which something else may write
+  ;; meanwhile, and a list or a tuple where the function takes it to WRITE
+  ;; it, or may.
   (define (cmixed e t written?)
     (define arms (if (and (pair? e) (memq (car e) '(if cond begin))) (vector-arms e) '()))
     (define named (filter names-vector? arms))
     (define views (filter (lambda (a) (and (symbol? a) (view-name? a))) named))
     (define several-lengths? (and (pair? arms) (not (one-length arms))))
-    (define (by-reference c) (format "( ~a )" (carms e values (format "() -> ~a~a & " (if written? "" "const ") c) #f t)))
+    (define made-or-late? (or (< (length named) (length arms)) (late-arms? e)))
+    (define (by-reference) (format "( ~a )" (carms e values #f t)))
     (cond [(or (null? named) (null? (cdr arms))) #f]
-	  [(not (vector-type? t)) (and written? (container-type? t) (< (length named) (length arms)) (by-reference (cpptype t)))]
-	  [(or (< (length named) (length arms)) (< 0 (length views) (length arms)) several-lengths?)
+	  [(not (vector-type? t))
+	   (and made-or-late? (container-type? t) (or written? (eq? (car t) 'hash)) (by-reference))]
+	  [(or made-or-late? (< 0 (length views) (length arms)) several-lengths?)
 	   ;; a parameter of run-time length is a view, and takes any arm by it, of whatever length
 	   (let* ([c (cpptype (if several-lengths? `(make-vector unsized ,(last t)) t))]
 		  [v (and (or (pair? views) (vector-of-match c)) (view-type c (not written?)))])
-	     (if v (format "( ~a )" (carms e (lambda (s) (format "~a(~a)" v s)) "" #f t)) (by-reference c)))]
+	     (if v (format "( ~a )" (carms e (lambda (s) (format "~a(~a)" v s)) #f t)) (by-reference)))]
 	  [else #f]))
   ;; ... as the vector of a vector-ref, vector-set! or vector-length
   (define (cvector e written?)
     (or (and (pair? e) (memq (car e) '(if cond begin))
 	     (cmixed e (cond [(findf symbol? (vector-arms e)) => vtype] [else (expr->type e)]) written?))
-	(cuda-vectors-in e (if (retyped-arms? e #f #t) (cexp-typed e (type-of-all e)) (cexp e)))))
+	(cuda-vectors-in e (if (retyped-arms? e #f #t) (cexp-typed e (expr->type e)) (cexp e)))))
 
   ;; Is the name A the same vector all through SCOPE: never assigned there,
   ;; nor by a function called there?
   (define (steady-name? a scope)
-    (and (not (set!-repoints? scope a (gensym)))
+    (and (not (set!-repoints? scope a))
 	 (not (and (for/or ([f (remove-duplicates (flatten-symbols scope))])
 		     (memq a (hash-ref fn-globals-written f '())))
-		   (for/or ([(f d) top-function-forms]) (set!-repoints? d a (gensym)))))))
+		   (for/or ([(f d) top-function-forms]) (set!-repoints? d a))))))
   ;; is the vector in the box B, or what is in it, written in SCOPE?
   (define (box-written? b scope)
     (let walk ([e scope])
@@ -3048,8 +3171,8 @@
 	[(? pair?) (or (walk (car e)) (walk (cdr e)))]
 	[_ #f])))
   ;; ... and what is in the box B: nothing assigns it, or SCOPE does not,
-  ;; nor calls a function that is not the program's own; one that SCOPE
-  ;; makes, a loop too, does what stands there
+  ;; nor hands the box on, nor calls a function that is not the program's
+  ;; own; one that SCOPE makes, a loop too, does what stands there
   (define (steady-box? b scope)
     (define made-there (names-bound-in (cons 'begin scope)))
     (define (assigned? e)
@@ -3057,14 +3180,23 @@
 	[`(scm2cpp-set-box! ,(== b) ,_) #t]
 	[(cons x y) (or (assigned? x) (assigned? y))]
 	[_ #f]))
+    (define (used? e)			; ... other than for what is in it
+      (match e
+	[`(scm2cpp-unbox ,(== b)) #f]
+	[(cons x y) (or (used? x) (used? y))]
+	[_ (eq? e b)]))
     (or (not (assigned? (cons (hash-ref top-function-forms current-top-fn #f) top-other-forms)))
-	(not (or (sexp-has? scope '(scm2cpp-set-box!))
+	(not (or (used? scope)
 		 (for/or ([x (remove-duplicates (flatten-symbols scope))] #:unless (memq x made-there))
-		   (match (vtype x) [`(lambda ,_ ...) (not (hash-has-key? mutation-summary x))] [_ #f]))))))
+		   (match (vtype x) [`(lambda ,_ ...) (not (or (hash-has-key? mutation-summary x) (goes-through? x)))] [_ #f]))))))
+  (define (goes-through? x)		; a builtin that calls what it is given, and nothing else
+    (and (memq x '(map for-each vector-map vector-for-each)) (not (hash-ref top-function-forms x #f))))
   ;; X has a copy of the vector NAMED names, where Scheme has one vector.
-  ;; That is the same unless SCOPE writes it under either name.
+  ;; That is the same unless SCOPE writes it under either name, or it is a
+  ;; list, which nothing writes, of numbers or of vectors in boxes.
   (define (warn-copied x named scope)
-    (let ([e `(begin ,@scope)])
+    (define (never-written? t) (and (list-type? t) (andmap (lambda (e) (or (in-box? e) (not (container-type? e)) (never-written? e))) (cdr t))))
+    (let ([e `(begin ,@(if (never-written? (vtype x)) '() scope))])
       (define by-calls			; the top-level variables written by what SCOPE calls
 	(append-map (lambda (f) (hash-ref fn-globals-written f '())) (remove-duplicates (flatten-symbols scope))))
       (when (and (sexp-has? e (list x))
@@ -3081,19 +3213,26 @@
   (define (vectors-said named)
     (string-join (map (lambda (n)
 			(match n
-			  [(or (? symbol? x) `(scm2cpp-unbox ,x)) (cname x)]
+			  [(or (? symbol? x) `(scm2cpp-unbox ,(? symbol? x))) (cname x)]
+			  [`(scm2cpp-unbox ,x) (format "what ~a gives" (cexp x))]
 			  [_ (format "a row of ~a" (cexp (vref-root n)))]))
 		      (remove-duplicates named))
 		 " or "))
   ;; E, given to the variable X of a let or a loop that is a call on the spot,
-  ;; as an argument: a vector that is there already, and that stays X's only
-  ;; as long as BODY, where X is used, gives the place no other one.  C++ has
-  ;; the old one no more, and X a copy, as where a statement binds it.
+  ;; as an argument: a vector, a list or a table that is there already, and
+  ;; that stays X's only as long as BODY, where X is used, gives the place no
+  ;; other one.  C++ has the old one no more, and X a copy, as where a
+  ;; statement binds it.  (What is put into X itself is of a smaller type.)
   (define (kept-for x e body)
+    (define (nesting t)
+      (match t
+	[`(scm2cpp-box ,t) (nesting t)]
+	[(or `(,(or 'make-vector 'make-list) ,_ ,t) `(hash ,_ ,t)) (+ 1 (nesting t))]
+	[`(,(or 'vector 'list) ,ts ...) (+ 1 (apply max 0 (map nesting ts)))]
+	[_ 0]))
+    (define (elements-like-x? a) (let ([t (elem-type-of a)]) (and t (container-type? t) (>= (nesting t) (nesting (vtype x))))))
     (define replaced
-      (if (vector-type? (vtype x))
-	  (filter (lambda (a) (place-replaced? a body current-top-fn (lambda (a) (let ([t (elem-type-of a)]) (and t (container-type? t)))))) (vector-arms e))
-	  '()))
+      (if (own-container? (vtype x)) (filter (lambda (a) (place-replaced? a body current-top-fn elements-like-x?)) (vector-arms e)) '()))
     (define rows (filter names-vector? replaced))
     (cond [(null? replaced) e]
 	  [else (when (pair? rows) (warn-copied x rows (without-replacing rows body)))
@@ -3140,18 +3279,18 @@
     ;; V is a view beside one, and beside a vector of another length than V may have
     (define views? (ormap (lambda (a) (or (and (symbol? a) (view-name? a)) (not (equal? (value-cpptype a) t)))) named))
     (define read-only? (not (written? v)))
-    (define holds-vector? (and (container-type? (vtype v)) (not (binding-type? (car (vtype v))))))
+    (define holds-vector? (own-container? (vtype v)))
     (when holds-vector?
       (for ([a made]) (let ([hidden (hidden-names a)]) (when (pair? hidden) (warn-copied v hidden body)))))
     (cond
       [(or (not holds-vector?) (null? named)
 	   (and (names-vector? init) (not views?) (not (match init [`(scm2cpp-unbox ,_) #t] [_ #f]))))
        #f]
-      [(or (set!-repoints? body v (if (symbol? init) init (gensym))) (not (andmap kept? named)))
+      [(or (if (symbol? init) (set!-repoints? body v init) (set!-repoints? body v)) (not (andmap kept? named)))
        (unless (symbol? init) (warn-copied v named body))
        #f]
-      ;; nothing is written: a copy is as good
-      [(and (pair? made) (not views?) read-only?
+      ;; nothing is written, or compared by eq?: a copy is as good
+      [(and (pair? made) (not views?) read-only? (not compares?)
 	    (not (ormap (lambda (a) (match a [`(scm2cpp-unbox ,b) (box-written? b body)] [_ (written? (vref-root a))])) named)))
        #f]
       [(and views? (not (view-type t read-only?))) #f]
@@ -3164,8 +3303,8 @@
 	       (if (symbol? init)
 		   (cexp init)
 		   (made-for v (lambda ()
-				 (carms init (if views? (lambda (s) (format "~a(~a)" type s)) values)
-					(if views? "" (format "() -> ~a " type)) holder (vtype v))))))]))
+				 (carms init (if views? (lambda (s) (format "~a(~a)" type s)) values) holder (vtype v))))))]))
+  (define compares? (sexp-has? expr-org '(eq? eqv?)))	; does the program ask whether two vectors are one?
   ;; what the names of a let being written keep the vectors made for them in
   (define let-holders '())
   (define (with-let-holders thunk)	; -> (THUNK's value . the declarations of the holders)
@@ -3204,7 +3343,7 @@
       (and (for/or ([x g]) (ormap inner? (append-map vector-arms (steps x))))
 	   (for*/or ([y xs] [s (steps y)] [x g]) (writes? s x))))
     (define (can-be-view? x)
-      (and (not (set!-repoints? scope x (gensym)))
+      (and (not (set!-repoints? scope x))
 	   (for/and ([a (arms x)])
 	     (cond [(inner? a) #t]
 		   [(symbol? a) (steady-name? a scope)]
@@ -3248,7 +3387,7 @@
       [(list* _ type holder)
        (if (symbol? e)
 	   (cexp e)
-	   (made-for x (lambda () (carms e (lambda (s) (format "~a(~a)" type s)) "" holder (vtype x)))))]))
+	   (made-for x (lambda () (carms e (lambda (s) (format "~a(~a)" type s)) holder (vtype x)))))]))
   (define (cloop-type views x) (match (assq x views) [#f (sexp->cpptype x)] [(list* _ type _) type]))
   (define (cloop-holders views)		; their declarations, before the loop
     (apply str-a (for/list ([v (reverse views)] #:when (cddr v)) (format "~a ~a;" (value-cpptype (car v)) (cddr v)))))
@@ -3279,7 +3418,7 @@
             (container-type? (vtype v))
             (row-alias-ok? v init body))
        (format "~a~a & ~a = ~a"
-               (if (writes? body v) "" "const ")
+               (if (writes? `(begin ,@body) v) "" "const ")
                (sexp->cpptype v) (cname v) (cexp init))]
       [(and (pair? init) (eq? (car init) 'vector-ref)
             (container-type? (vtype v)))
@@ -3292,7 +3431,7 @@
       ;; would see the new contents: the copy is what t must keep.
       [(and (symbol? init)
 	    (container-type? (vtype v))
-	    (set!-repoints? body init (gensym)))
+	    (set!-repoints? body init))
        (cexp `(define ,v ,init))]
       [(and (symbol? init)
 	    (container-type? (vtype v))
@@ -3356,7 +3495,9 @@
       (names-off-inits! V)
       (let* ((cn (map (lambda (e) (cname (car e))) V))
 	     (own (append cn (map cname (defined-in E))))
-	     (texts (with-let-holders (lambda () (map (lambda (e) (clet-binding (car e) (cadr e) E)) V))))
+	     (texts (with-let-holders
+		     (lambda ()		; after a declaration come the later values, and the body
+		       (for/list ([e V] [k (in-naturals 1)]) (clet-binding (car e) (cadr e) (append (map cadr (drop V k)) E))))))
 	     (cvarsinit (car texts))
 	     (holders (cdr texts)))
 	(if (or (ormap (lambda (c) (member c fn-declared)) cn) (another-after? own))
@@ -3481,8 +3622,13 @@
 			[_ (str-a "!(" (done?) ")")])))
 	    ;; the result, a statement after the loop; what the loop's head needs stands before the loop
 	    (result-stat (lambda () (keep-pre-cexp (lambda () (cstat-semi (cadr pred))))))
+	    ;; ... or where the loop ends, which it has to be left from
+	    (result-in-loop
+	     (lambda ()
+	       (define (code) (let ([c (cterm-stat (cadr pred))]) (if (equal? cterm-stat cstat-ret) (or-some-value c (cadr pred)) c)))
+	       (keep-pre-cexp (lambda () (in-c-block code)))))
 	    (outer in-parallel-loop)
-	    (cbody (lambda () (let ([c (cstat-semi `(begin . ,E))]) (str-a c (cuda-loop-end bindings pred E)))))
+	    (cbody (lambda () (cuda-loop-end bindings pred E (lambda () (cstat-semi `(begin . ,E))))))
 	    ;; The body is generated with the flag set only if this loop was
 	    ;; actually annotated, so that a nested loop does not get a second
 	    ;; directive -- but does get its chance when this one was rejected.
@@ -3506,7 +3652,7 @@
 			      (if tail-stat (result-stat) ""))
 		       (str-a
 			(format "for( ;; ~a )" (str-j cvarsnext ","))
-			(format "if( ~a ){ ~a }else{ ~a }  " (done?) (keep-pre-cexp (lambda () (in-c-block (lambda () (cterm-stat (cadr pred)))))) (begin-inc-dev-lv (in-c-block cbody)))))
+			(format "if( ~a ){ ~a }else{ ~a }  " (done?) (result-in-loop) (begin-inc-dev-lv (in-c-block cbody)))))
 		   "}")
 	(if (or statement? ( <  (length pred) 2))
 	    (let ([loop (format "for( ~a ; ~a ; ~a )" do-head (go-on?) (str-j cvarsnext ","))])
@@ -3520,7 +3666,7 @@
 			 (if tail-after (result-stat) ""))))
 	    (str-a 
 	     (format "for( ~a ;; ~a )" do-head (str-j cvarsnext ","))
-	     (format "if( ~a ){ ~a }else{ ~a }  " (done?) (keep-pre-cexp (lambda () (in-c-block (lambda () (cterm-stat (cadr pred)))))) (begin-inc-dev-lv (in-c-block cbody)))))))))]
+	     (format "if( ~a ){ ~a }else{ ~a }  " (done?) (result-in-loop) (begin-inc-dev-lv (in-c-block cbody)))))))))]
      [_ (cterm-exp  expr)]
      ))
   ;; the expressions ES as statements of a closure's body; the arms of a
@@ -3567,17 +3713,41 @@
     (match expr
       [`(begin ,e) #:when (cuda-mode?) (cstat-ret e)]	; a body of one statement has its brackets too
       [`(begin ,_ ...) (go)]
+      [(or `(scm2cpp-box ,(? no-value? e)) (? no-value? e)) #:when (gives-value?) (cstat-semi e)]
       [_ (cuda-wrap expr go #t)]))
+  ;; ES as the body of a function.  What stands at the end and has no value, in
+  ;; one branch of (if (> x 0) x (display x)), is a statement as any other, and
+  ;; the function gives some value of its type then, which Scheme leaves open.
+  (define (function-statements es) (or-some-value (cstat-ret (cons 'begin es)) (last es)))
+  (define (or-some-value code e) (if (and (gives-value?) (runs-out? e)) (str-a code " return {} ;") code))
+  (define (gives-value?) (and current-fn-ret (not (returns-nothing?))))
+  (define (no-value? e)
+    (match e
+      [`(,(or 'display 'newline 'for-each 'vector-for-each 'vector-fill! 'set! 'scm2cpp-set-box! 'vector-set! 'hash-set!) ,_ ...) #t]
+      [(cons (? symbol? f) _) (match (vtype f) [`(lambda ,_ ,r) (equal? (cpptype r) "void")] [_ #f])]
+      [_ #f]))
+  (define (runs-out? e)			; may E, the last form of a function, end without a value?
+    (match e
+      [(or `(begin ,_ ... ,l) `(let (,_ ...) ,_ ... ,l)) (runs-out? l)]
+      [`(if ,_ ,a ,b) (or (runs-out? a) (runs-out? b))]
+      [`(cond (,cs ,_ ... ,ls) ...) (or (not (eq? (last cs) 'else)) (ormap runs-out? ls))]
+      [`(do ,_ (,_ ,r ...) ,_ ...) (null? r)]
+      [`(,(or 'if 'when 'unless) ,_ ...) #t]
+      [(or `(scm2cpp-box ,e) e) (no-value? e)]))
 
       ;(cstat expr cstat-ret cexp-ret))
   (define assigned-in-form '())		; the variables that the form being written assigns, somewhere
   (define bound-in-form '())		; ... and those that it binds
+  (define const-params '())		; ... and its parameters that are const in C++, and so in a closure
   (define form-in-hand #f)
   (define (form-name) (match form-in-hand [`(define ,(or (cons X _) X) ,_ ...) X] [_ #f]))
   (define (cdefs expr)
     (set! form-in-hand expr)
+    (hash-clear! tvar-name-table)
+    (set! tvar-names '())
     (set! assigned-in-form (assigned-names expr))
     (set! bound-in-form (bound-names expr))
+    (set! const-params '())
     (match 
      expr	 
      [`(define (,params ...) ,E ... ) (cdeffun expr)]
@@ -3640,6 +3810,7 @@
 				     idxs))))
 		 (cargs-cstr (svars->cargs params #false mutated-params))
 		 (param-views (declared-views params))
+		 (_ (set! const-params (filter (lambda (p) (= 1 (count (lambda (x) (eq? x p)) bound-in-form))) (declared-const params))))
 		 ;; A return type the inference did not settle used to become
 		 ;; a template parameter like any other unsettled type. In
 		 ;; return position that does not work: the parameter appears
@@ -3675,11 +3846,13 @@
 			(types->ctemplatedef-used-names current-template-types func-def-cstr)))
 		 ;; A function whose return type the body settles has no
 		 ;; spelling to put in a C header, so it stays out of the C
-		 ;; API rather than being exported under a wrong one.
+		 ;; API rather than being exported under a wrong one; so does
+		 ;; one that the source has inside another function.
 		 (capi-entry
 		  (when (and (string=? "" (string-trim ctemplatedef))
 			     (not (equal? ret-cstr "decltype(auto)"))
-			     (not (equal? (cname F) "main")))
+			     (not (equal? (cname F) "main"))
+			     (not (member (copied-from (cname F)) (lifted-functions))))
 		    (capi-add! (list (cname F) (cpptype lambda-ret-type) last-cargs-info))))
 		 ;; A non-template function is defined in the header, so it
 		 ;; needs inline: without it the definition has external
@@ -3701,7 +3874,7 @@
 			  (map cname (filter (lambda (x) (or (hash-ref global-variable-names x #f) (hash-has-key? mutation-summary x)))
 					     freevars)))
 		    (let ([body (with-views param-views
-				  (lambda () (with-fn-declared params (lambda () (cstat-ret (cons 'begin E))))))]) ;;func body
+				  (lambda () (with-fn-declared params (lambda () (function-statements E)))))]) ;;func body
 		      (set! current-fn-ret #f)
 		      (set! cuda-sync-active #f)
 		      body)))
@@ -3787,11 +3960,14 @@
   (capi-reset!)
 
   ;; the top-level variables that a function before their definition uses,
-  ;; under --cuda by a function it calls, too (cuda-globals): they are
+  ;; under --cuda by a function it calls, too (cuda-globals), or a closure in
+  ;; their own value, as in (define ones (cons 1 (delay ones))): they are
   ;; declared with the functions
   (define used-early (make-hasheq))
   (for/fold ([seen (hasheq)]) ([f (cdr expr-alpha)])
-    (match f [`(define ,(? symbol? X) ,_) #:when (hash-ref seen X #f) (hash-set! used-early X #t)] [_ (void)])
+    (match f
+      [`(define ,(? symbol? X) ,E) #:when (or (hash-ref seen X #f) (sexp-occurs? X E)) (hash-set! used-early X #t)]
+      [_ (void)])
     (let see ([e (match f
 		   [`(define (,(? symbol? F) ,_ ...) ,_ ...) #:when (cuda-mode?)
 		    (append (hash-ref fn-globals-read F '()) (hash-ref fn-globals-written F '()) f)]
@@ -3989,7 +4165,6 @@
 	operator-values
 	take-int64-elements
 	note-big-elements!
-	lift-letrecs
 	rewrite-named-let
 	long-lived-closures
 	index-repointed-rows
@@ -3998,7 +4173,8 @@
 	one-function-per-vector-shape	; a copy per element type of vector argument
 	note-global-variables!
 	lower-range-folds-maybe		; -I
-	save-scm-maybe))		; --save-scm
+	save-scm-maybe			; --save-scm
+	empty-lists-by-name))
 
 (define (scm2cpp-match-list source declarationstr)
   (set!declarations '())
@@ -4194,6 +4370,9 @@
                "const std::array<double,3> & r = m[1]; const std::array<double,3> & v = r;")
   (check-texts (on-vectors "(define (f a k n) (let ((d (if (= k 0) a (make-vector n 5.0)))) (vector-set! d 0 9.0) (vector-ref d 1)))" "(f v 1 n)")
                "std::vector<double> d_made; scm2cpp::span<double> d = (k == 0) ? scm2cpp::span<double>(a) : scm2cpp::span<double>((d_made = std::vector<double>(n,5.0)));")
+  ;; ... a view made for the call is no lvalue, which a function that has copies takes where it writes: a template then
+  (check-texts (on-vectors "(define (one! a) (vector-set! a 0 9) (vector-ref a 1)) (define (f a n) (one! (if (= n 3) a (vector 1.5 2.5))))" "(+ (f v n) (one! (vector 1 2)))")
+               "one(scm2cpp::lv(( (n == 3) ? scm2cpp::span<double>(a) : scm2cpp::span<double>(scm2cpp::lv(scm2cpp::make_array(1.5,2.5))) )))")
   ;; a loop's variable that is one vector after another is a view, one made
   ;; at a step stands beside it, and what is handed back is a copy
   (define turns "(define (f a b n) (do ((k 0 (+ k 1)) (x a y) (y b x)) ((= k n) (vector-ref x 0)) (vector-set! x 0 (vector-ref y 1))))")
@@ -4202,7 +4381,10 @@
   (check-texts (on-vectors (string-append "(define (next x n) (make-vector n (* 0.5 (vector-ref x 0))))"
                                           "(define (f a n) (let loop ((k 0) (x a)) (if (= k 3) x (loop (+ k 1) (next x n)))))")
                            "(vector-ref (f v n) 0)")
-               "std::vector<double> x_made; std::int64_t k = 0; scm2cpp::cspan<double> x = a;" "= (x_made = next(x,n));" "return scm2cpp::copied(x);")
+               "std::vector<double> x_made; std::int64_t k = 0; scm2cpp::cspan<double> x = a;" "= (x_made = ::next(x,n));" "return scm2cpp::copied(x);")
+  ;; ... a copy of a view of a constant length is a std::array yet, and no row beside vectors of other lengths
+  (check-texts (on-vectors "(define (f a b n) (do ((k 0 (+ k 1)) (x b b) (s 0.0 (+ s (let ((m (vector x (vector-ref a 1)))) (vector-ref (vector-ref m k) 1))))) ((= k n) s)))" "(f (vector (vector 5 0 1) (vector 0.25 0.5)) (vector 1.5 2.5) 2)")
+               "scm2cpp::ref<const std::array<double,2>> x = b;" "scm2cpp::make_array(scm2cpp::held_as<std::vector<double>>(scm2cpp::copied(x)),scm2cpp::held_as<std::vector<double>>(a[1]))")
   ;; ... one that takes the vector of a written one is written, too; and one
   ;; that set! gives another vector is the loop's own
   (check-texts (on-vectors "(define (f a b n) (do ((k 0 (+ k 1)) (x a (if (= k 1) y x)) (y b x)) ((= k n) (vector-ref y 0)) (vector-set! y 0 (vector-ref x 1))))" "(f v w n)")
@@ -4235,6 +4417,18 @@
           [warning (list #f #f #f #rx"has a real and an integer" #rx"asks whether two lists are one")])
       (check-texts (with-main test) code)
       (if warning (check-regexp-match warning (said (with-main test))) (check-equal? (said (with-main test)) ""))))
+  ;; two kinds of value in one place get a warning, but not those of a statement; a string is no number, as its address is
+  (let ([with-main (lambda (body) (format "(define (f n) ~a) (define (main) (display (f 3)) 0)" body))])
+    (for ([body '("(let ((best #f)) (set! best n) best)" "(if (> n 2) n #f)" "(let ((v (vector 1 2))) (vector-set! v 0 #\\a) (vector-ref v 0))"
+                  "(if (> n 2) '() n)" "(if n 1 2)" "(cond ((> n 5) \"a\") ((> n 2) n) (else 0))")]
+          [place '("#t or #f" "a number" "a number" "a number" "#t or #f" "a string")]
+          [value '("a number" "#t or #f" "a character" "the empty list" "a number" "a number")])
+      (check-regexp-match (regexp (string-append "^warning: " value " stands where " place " does [(]in (?:f|main)[)]; C[+][+] has one type for a place[^\n]*\n$")) (said (with-main body))))
+    (for ([body '("(if (> n 2) (begin (display n) 1) #f) n" "(do ((i 0 (+ i 1))) ((= i n) n) (cond ((> i 1) 0) (else #f)))"
+                  "(for-each (lambda (x) (if (> x n) 1 #f)) (list 1 2)) n" "(when (> n 2) (let ((k n)) (if (> k 1) k #t))) n" "(if (equal? #t 1) n 0)")])
+      (check-equal? (said (with-main body)) ""))
+    (check-regexp-match #rx"^warning: [(]not ..[)] has the number n as an operand: Scheme takes every number as true, C[+][+] takes 0 as false\n$" (said (with-main "(if (not n) 1 2)"))))
+  (check-texts "(define (show x) (display x) 0) (define (main) (show 1) (show \"a\") (display (car (list \"a\"))) 0)" "show(1) ; show(std::int64_t{\"a\"}) ;")
   ;; a function whose types inference leaves open is a C++ template; a call of it hands vectors over as any call does
   (let ([library (lambda (v) (format (string-append "(define (put! v x y) (vector-set! v 0 2.0) (if (> x y) x y)) (define (make n) (make-vector n 1.0))"
                                                     " (define (f n c x y) (let ((a (make n))) (put! ~a x y) (if (> (vector-ref a 0) 1.0) x y)))") v))])
@@ -4368,12 +4562,51 @@
                               "(define (f n) (let* ((p (delay (begin (vector-set! (hash-ref h 1) 0 9.0) (make-vector n 1.0)))) (m (vector (make-vector n 0.5) (force p) (hash-ref h 1)))) (vector-ref (vector-ref m 2) 0)))"
                               "(define (main) (hash-set! h 1 (make-vector n 3.0)) (display (f 2)) 0)")
                "scm2cpp::cspan<double> arg" "(n)(force(p));")
+  ;; what comes out of a list that never has a vector is handed on: a function, a loop and a
+  ;; list that have it beside vectors of one length have vectors of any length
+  (let ([kept "(define (keep l) (if (null? l) '() (cons (car l) (keep (cdr l))))) (define (one v) (list v)) (define (main) (f) 0)"])
+    (check-texts (string-append kept "(define (first l) (if (null? l) (vector 0.5 0.25 0.125) (car l)))"
+                                "(define (f) (for-each (lambda (v) (display (vector-ref (first (one v)) 0))) (keep '())))")
+                 "inline std::vector<double>\nfirst( const std::list< std::vector<double> > & l )")
+    (check-texts (string-append kept "(define (first s) (if (null? s) (vector 0.5 0.25 0.125) (car s)))"
+                                "(define (stream v n) (let go ((k 0)) (if (= k n) '() (cons v (lambda () (go (+ k 1)))))))"
+                                "(define (f) (for-each (lambda (v) (display (vector-ref (first (stream v 2)) 0))) (keep '())))")
+                 "inline std::vector<double>\nfirst( scm2cpp::stream_cell< std::vector<double> > s )")
+    (check-texts (string-append kept "(define (turns v) (let loop ((l (one v)) (k 0)) (if (= k 2) (if (null? l) (vector 1.0 2.0 3.0) (car l)) (loop l (+ k 1)))))"
+                                "(define (f) (for-each (lambda (v) (display (vector-ref (turns v) 0))) (keep '())))")
+                 "inline std::vector<double>\nturns( scm2cpp::cspan<double> v )")
+    (check-texts (string-append kept "(define (first l) (if (null? l) (vector 0.5 0.25 0.125) (car l))) (define (count l) (if (null? l) 0 (+ 1 (count (cdr l)))))"
+                                "(define (f) (display (count (map (lambda (v) (first (one v))) (keep '())))))")
+                 "count( const std::list< std::vector<double> > & l )"))
   ;; no warning for a row that has a name nobody uses
   (check-equal? (said (on-vectors "(define (f m a) (let ((r (vector-ref m 0))) (vector-set! m 0 a) (vector-set! (vector-ref m 0) 0 5.0) (vector-ref a 1)))" "(f (vector p q) p)")) "")
+  ;; ... nor for the copy of a list whose vectors are in boxes: nothing writes the list
+  (check-equal? (said (string-append "(define tb (make-hash)) (define (new! x) (hash-set! tb 1 (list (vector x 0.5) (vector 3.5 4.5))) 0)"
+                                     "(define (main) (new! 1.5) (let ((old (hash-ref tb 1))) (let ((r (let ((w (hash-ref tb 1))) (new! 7.5) w)))"
+                                     " (vector-set! (car old) 0 9.5) (display (vector-ref (car r) 0)))) 0)"))
+                "")
+  ;; a loop in a top-level variable's value, that gets a number for its name, gets none that makes it a function of C's: not y1
+  (check-texts "(define (f y) (* y 2.0)) (define a (let y ((v 0)) (if (= v 2) 5.0 (if (> (f 1.0) 3.0) 1.5 (y (+ v 1)))))) (define (main) (display a) 0)" "double a = y2(0)")
+  ;; a parameter that is const is so in a closure too, though a box that comes out of it is written
+  (check-texts (string-append "(define (id w) w) (define (fill! m) (vector-fill! (vector-ref m 1) 1.0) (vector-fill! m (vector-ref m 0)) 0.5)"
+                              "(define (f m n) (do ((b 0 (+ b 1)) (s 0.0 (+ s (let ((r (vector-ref m b))) (let loop ((i 0) (x (vector-ref m 0)) (v 0.0)) (if (= i 3) v"
+                              " (loop (+ i 1) (id (vector-ref m 1)) (+ v (fill! (vector (vector 0.5 1.0) x)))))))))) ((= b n) s)))"
+                              "(define (main) (let ((g (vector 1.0 2.0)) (h (vector 3.0 4.0))) (display (f (vector g h) 2)) (display (vector-ref g 0))) 0)")
+               "f( const std::array<scm2cpp::box< std::array<double,2> >,2> & m," "const std::array<scm2cpp::box< std::array<double,2> >,2> & m;")
+  ;; ... and in the struct of a loop, which has a name of its own
+  (check-texts (string-append "(define (put! v x) (vector-set! v 0 x) x)"
+                              "(define (f m h n) (let loop ((k 0) (v (make-vector n 1.0)))"
+                              " (if (< k 2) (begin (hash-set! h 0 (hash-ref h k)) (loop (+ k 1) (vector-copy (vector-ref m 0)))) (put! v 2.0))))"
+                              "(define (main) (let ((n 3) (h (make-hash))) (let ((m (vector (make-vector n 0.0) (make-vector n 0.5))))"
+                              " (hash-set! h 0 (vector-ref m 0)) (hash-set! h 1 (vector-ref m 1)) (display (f m h n)) (vector-set! (hash-ref h 0) 1 5.0) (display (vector-ref (vector-ref m 0) 1)))) 0)")
+               "f( const std::array<scm2cpp::box< std::vector<double> >,2> & m," "const std::array<scm2cpp::box< std::vector<double> >,2> & m;")
   ;; A local spelled like a top-level name the function goes on to use ends
   ;; with its let.  Outside the functions a closure has nothing to capture.
   (check-texts "(define c 5.0) (define (f x) (let ((c 2.0)) (set! c (+ c x)) (display c)) (+ c x)) (define (main) (display (f 1.0)) 0)"
                "{ double c = 2.0; c = (c+x) ; std::cout << c ; } ; return (c+x) ;")
+  ;; ... and so does one spelled like a loop that is a function object in the block
+  (check-texts "(define (f n) (display (let a ((i 0)) (if (< i n) (+ 1 (a (+ i 1))) 0))) (let ((a 2.5)) (* a n))) (define (main) (display (f 3)) 0)"
+               "std::cout << a(0) ; { double a = 2.5; return (a*n) ; }")
   (check-regexp-match #px"doublee=\\(\\[\\]\\(\\)->double"
                       (flat (cxx (string-append "(define n 4) (define g (make-vector n 1.0)) (define e (let loop ((i 0) (s 0.0)) (if (< i n) (loop (+ i 1) (+ s (vector-ref g i))) s)))"
                                            "(define (main) (display e) 0)"))))
@@ -4401,6 +4634,50 @@
   (check-texts (string-append "(define (both a b) (vector a b)) (define (main) (let ((u (vector 1.0 2.0)) (v (vector 3.0 4.0))) (let ((m (both (both v u) (both u u))))"
 			      " (vector-set! v 0 1.5) (display (vector-ref (vector-ref (vector-ref m 0) 0) 0)) 0)))")
 	       "both_2(scm2cpp::make_box (both(v_box,u_box))")
+  ;; a vector that one arm makes after a statement is there until the call is over; arms in boxes are of the very type
+  (check-texts (on-vectors "(define c 0) (define (sum u) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref u i)))) ((= i (vector-length u)) s))) (define (f v x) (sum (if (> x 1.0) v (begin (set! c 1) (vector 1.5)))))" "(f v 0.5)")
+	       "return sum(( (x > 1.0) ? scm2cpp::cspan<double>(v) : ([&]{ c = 1; }(), scm2cpp::cspan<double>(scm2cpp::lv(scm2cpp::make_array(1.5)))) ))")
+  ;; a choice is no copy where a later value of the let writes the vector
+  (check-texts (on-vectors "(define (f v w x) (let ((u (if (> x 1.0) (vector 1.5 2.5 3.5) w)) (y (begin (vector-set! w 0 x) x))) (+ (vector-ref u 0) y)))" "(f v w 0.5)")
+	       "scm2cpp::cspan<double> u = (x > 1.0) ? scm2cpp::cspan<double>((u_made = scm2cpp::held_as<std::vector<double>>(scm2cpp::make_array(1.5,2.5,3.5)))) : scm2cpp::cspan<double>(w)")
+  ;; ... nor where eq? compares it with one of them
+  (check-texts "(define (f c v) (let ((a (if c v (vector 1.0 2.0)))) (+ (vector-ref a 0) (if (eq? a v) 10 20)))) (define (main) (display (f #t (vector 1.5 2.5))) 0)"
+	       "std::array<double,2> a_made; const std::array<double,2> & a = (c) ? v : (a_made = scm2cpp::make_array(1.0,2.0));")
+  ;; ... and one that is there already is that very one; so is a table, which may be written while it is only read here
+  (check-texts (on-vectors "(define c 0) (define (put u x) (vector-set! u 0 x) x) (define (f v w x) (put (if (> x 1.0) (begin (set! c 1) v) w) x))" "(f v w 0.5)")
+	       "return put(( (x > 1.0) ? ([&]{ c = 1; }(), scm2cpp::span<double>(v)) : scm2cpp::span<double>(w) ),x)")
+  (check-texts "(define (table x) (let ((h (make-hash))) (hash-set! h 0 x) h)) (define (g a b) (hash-set! a 0 2.5) (hash-ref b 0)) (define (f a x) (g a (if (> x 1.0) a (table x)))) (define (main) (display (f (table 0.5) 1.5)) 0)"
+	       "return g(a,( (x > 1.0) ? a : scm2cpp::lv(table(x)) ))")
+  (check-texts (string-append "(define n 0) (define (put! a b c) (hash-set! (if c (begin (set! n 1) a) b) 0 2.5) n)"
+			      " (define (main) (let ((a (make-hash)) (b (make-hash))) (hash-set! a 0 1.5) (hash-set! b 0 0.5) (display (put! a b #t))) 0)")
+	       "( (c) ? ([&]{ n = 1; }(), a) : b )[ 0 ] = 2.5")
+  (check-texts (string-append "(define n 0) (define (put! a b c) (vector-fill! (if c (begin (set! n 1) a) b) 2.5) n)"
+			      " (define (main) (let ((a (vector 1.5 0.5)) (b (vector 0.5 1.5))) (display (put! a b #t))) 0)")
+	       "scm2cpp::vector_fill (( (c) ? ([&]{ n = 1; }(), a) : b ), 2.5)")
+  (check-texts (string-append "(define n 0) (define (one? a b c) (if (eq? (if c (begin (set! n 1) a) b) a) n 0))"
+			      " (define (main) (let ((a (vector 1.5 0.5)) (b (vector 0.5 1.5))) (display (one? a b #t))) 0)")
+	       "is_eq (( (c) ? ([&]{ n = 1; }(), a) : b ) , a)")
+  (check-texts (string-append "(define n 0) (define (each! a b c) (vector-for-each (lambda (r) (vector-set! r 0 2.5)) (if c (begin (set! n 1) a) b)) n)"
+			      " (define (main) (let ((a (vector (vector 1.5 0.5))) (b (vector (vector 0.5 1.5)))) (display (each! a b #t))) 0)")
+	       " , ( (c) ? ([&]{ n = 1; }(), a) : b ))")
+  ;; vector-map and equal? go through one of two vectors of different lengths: a view, and
+  ;; the value of vector-map has the length of none
+  (let ([program (lambda (body) (string-append "(define (f a n) " body ") (define (main) (display (f (vector 5 7 6) 3)) 0)"))]
+	[one "( (n > 1) ? scm2cpp::cspan<int>(a) : scm2cpp::cspan<int>(scm2cpp::lv(scm2cpp::make_array<int>(1,2))) )"])
+    (check-texts (program "(vector-ref (vector-map (lambda (x) (+ x 1)) (if (> n 1) a (vector 1 2))) 1)") (string-append ", " one ")"))
+    (check-texts (program "(if (equal? (if (> n 1) a (vector 1 2)) a) 1 0)") (string-append "(" one " , a)"))
+    (check-texts (string-append "(define (g v) (vector-length v)) " (program "(g (if (> n 1) (vector-map (lambda (x) (+ x 1)) (if (> n 2) a (vector 1 2))) (vector 7 8)))"))
+		 "std::vector<int>(scm2cpp::vector_map ("))
+  ;; ... and is as long as the vector gone through, also when that one turns out to come in two lengths
+  (check-texts (string-append "(define (g a n) (let ((w (vector-map (lambda (x) (+ x 1)) a))) (if (> n 2) (set! w (vector 7 8)) 0) (vector-length w)))"
+			      " (define (main) (display (g (vector 5 7 6) 3)) (display (g (vector 5 7 6 4) 1)) 0)")
+	       "std::vector<int> w = scm2cpp::vector_map (")
+  ;; of two in one place the elements are as wide as the wider, whichever comes first
+  (check-texts (string-append "(define (g a n) (let ((w (if (> n 2) (vector-map (lambda (x) (* x 0.5)) a) (make-vector n 1)))) (vector-ref w 0)))"
+			      " (define (main) (display (g (vector 5 7 6) 3)) (display (g (vector 5 7 6 4) 1)) 0)")
+	       "std::vector<double> w = " "std::vector<double>(n,1)")
+  (check-texts (on-vectors "(define (f v x) (let ((a (vector v (if (> x 1.0) v (if (< x 0.5) (vector 1 2 3) (vector 0.5)))))) (vector-set! (vector-ref a 0) 0 9.5) (vector-ref v 0)))" "(f v 0.5)")
+	       "( ( x > 1.0 ) ? (v_box) : (scm2cpp::make_box (( ( x < 0.5 ) ? (scm2cpp::held_as<std::vector<double>>(scm2cpp::make_array<double>(1,2,3))) : (scm2cpp::held_as<std::vector<double>>(scm2cpp::make_array(0.5))) ))) )")
   ;; ... and a vector in itself has no type, but the translation ends
   (check-true (string? (cxx "(define (nest v k) (if (= k 0) v (nest (vector v v) (- k 1)))) (define (main) (display (vector-ref (vector-ref (nest (vector 1.0 2.0) 1) 0) 0)) 0)")))
   ;; a second name for a vector that only a function value is handed
@@ -4424,6 +4701,8 @@
   (check-equal? (map as-statement '("go(n)(0)" "go(go, n)" "f(x)")) '("(go(n)(0))" "go(go, n)" "f(x)"))
   (check-equal? (captures-nothing "double e = [&](double s) { f([&]{ return s; }); return \"[&] {\"; }(1.0)+[&]{ g(); }();")
                 "double e = [](double s) { f([&]{ return s; }); return \"[&] {\"; }(1.0)+[]{ g(); }();")
+  (check-equal? (captures-nothing "std::list<int> z = std::list<int> {[&]() -> std::list<int> { return f([&]{ return 1; }); }().front(), [&]{ return 2; }()};")
+                "std::list<int> z = std::list<int> {[]() -> std::list<int> { return f([&]{ return 1; }); }().front(), []{ return 2; }()};")
   ;; a loop's variable that is its own next value has no step: what another step writes into its vector stays
   (define bump! "(define (bump! v) (vector-set! v 0 (+ 1.0 (vector-ref v 0))) (vector-ref v 0)) ")
   (check-texts (string-append bump! "(define (f n) (do ((i 0 (+ i 1)) (v (make-vector n 1.0) v) (x 0.0 (+ x (bump! v)))) ((= i n) x))) (define (main) (display (f 3)) 0)")
@@ -4454,6 +4733,11 @@
    #px"\\}go\\(go,b,n\\);go\\(0,a\\);scm2cpp::cu::need_host\\(b\\);returnb\\[0\\];"
    (flat (cuda-cxx (string-append "(define (f a b n) (let go ((j 0) (x a)) (if (< j 3) (begin (do ((i 0 (+ i 1))) ((= i n)) (vector-set! b i (vector-ref x i))) (go (+ j 1) x)) (vector-set! x 0 1.0)))"
                                   "(vector-ref b 0)) (define (main) (let* ((n 9) (v (make-vector n 1.0)) (w (make-vector n 2.0))) (display (f v w n)) 0))"))))
+  ;; ... a loop that goes on with its arrays writes none by that
+  (check-regexp-match
+   #px"\\};scm2cpp::cu::need_host\\(nxt\\);scm2cpp::cu::need_host\\(cur\\);returngo\\(std::int64_t\\(\\(k\\+1\\)\\),nxt,cur\\);"
+   (flat (cuda-cxx (string-append "(define (g a b n) (let go ((k 0) (cur a) (nxt b)) (if (< k 3) (begin (do ((i 0 (+ i 1))) ((= i n)) (vector-set! nxt i (+ 1.0 (vector-ref cur i)))) (go (+ k 1) nxt cur)) (vector-ref cur 0))))"
+                                  "(define (main) (let* ((n 8) (a (make-vector n 1.0)) (b (make-vector n 0.0))) (display (g a b n)) 0))"))))
   ;; A vector that no name leads to, a promise's, is asked for where it
   ;; stands, unless a function on the device is given it.  One in a box is
   ;; new when the box is made, not where a name is given the box.
@@ -4493,6 +4777,19 @@
 				   "(define (main) (display (f 3)) 0)")
 		    "scm2cpp::cu::argument(std::list<std::vector<double>> {std::vector<double>(n,1.0),std::vector<double>(n,2.0)})"
 		    "g(scm2cpp::cu::argument(rows(n))[1],n)" "scm2cpp::cu::argument(boost::fusion::make_list(1,std::vector<double>(n,3.0)))" "g(scm2cpp::cu::argument(let")
+  ;; a row, an entry or a variable that is given another vector in the middle of
+  ;; a value is marked right there, by a function that stays on the host, too;
+  ;; nothing is brought back before that, which would be what a dead one had
+  (check-cuda-texts (string-append twice! "(define (put! m n s) (vector-set! m 0 (make-vector n s)) s) (define (f m a n) (twice! a n) (put! m n 2.0))"
+				   "(define (g m a n) (twice! a n) (+ (vector-ref a 0) (begin (vector-set! m 0 (make-vector n 3.0)) 1.0)))"
+				   "(define (main) (let* ((n 4) (a (make-vector n 1.0)) (m (vector (make-vector n 1.0) (make-vector n 2.0)))) (display (f m a n)) (display (g m a n)) 0))")
+		    "scm2cpp::cu::wrote_host(m[0] = std::vector<double>(n,s)); return s;" "return put(m,n,2.0);"
+		    "scm2cpp::cu::wrote_host(m[0] = std::vector<double>(n,3.0));")
+  ;; ... and none but the new ones: what the device computed in an argument stays there
+  (check-false (regexp-match? #rx"wrote_host\\(m\\)"
+			      (cuda-cxx (string-append twice! "(define g (make-vector 4 1.0)) (define (set-g! k x) (vector-set! g k x) x)"
+						       "(define (f m n) (+ 1.0 (set-g! 1 (begin (twice! (vector-ref m 0) n) 2.0))))"
+						       "(define (main) (let* ((n 4) (m (vector (make-vector n 1.0) (make-vector n 2.0)))) (display (f m n)) (display (vector-ref (vector-ref m 0) 1)) 0))"))))
   ;; a statement's brackets take the runtime's header with them, though no loop is a kernel
   (check-regexp-match #rx"cu::fresh\\(l\\)" (cuda-cxx "(define (main) (let ((l (list 1.0 2.0)) (s 0.0)) (do ((k 0 (+ k 1))) ((= k 2)) (set! s (+ s (list-ref l k)))) (display s) 0))"))
   (check-regexp-match #rx"include\t\"scm2cpp-cuda.hpp\"" (cuda-cxx "(define (main) (let ((l (list 1.0 2.0)) (s 0.0)) (do ((k 0 (+ k 1))) ((= k 2)) (set! s (+ s (list-ref l k)))) (display s) 0))"))
@@ -4531,6 +4828,12 @@
 	       "h(scm2cpp::make_box (scm2cpp::make_array<double>(6,4)))")
   (check-texts (string-append total "(define (g n v) (let ((l (let ((k (say n))) (list (make-vector k 3) v)))) (for-each (lambda (u) (display (total u))) l) 0)) (define (main) (g 2 (make-vector 2 0.5)))")
 	       "std::list< std::vector<double> > operator()( std::int64_t k )" "return std::list<std::vector<double>> {std::vector<double>(k,3),scm2cpp::copied(v)} ;")
+  ;; ... a row that is an array of vectors itself: what is put into it leaves it where it is
+  (check-texts "(define (f m n) (+ 1.0 (let ((r (vector-ref m 1))) (vector-set! r 0 (make-vector n 5.0)) 2.0))) (define (main) (let ((n 2)) (display (f (vector (vector (make-vector n 1.0)) (vector (make-vector n 2.0))) n)) 0))"
+	       "(n)(m[1]));")
+  ;; ... one that is only read stays const, whatever statement comes before that
+  (check-texts "(define (f m b) (let ((r (vector-ref m 1))) (vector-set! b 0 5.0) r)) (define (main) (let ((n 2)) (display (vector-ref (f (vector (make-vector n 1.0) (make-vector n 2.0)) (make-vector n 0.0)) 1)) 0))"
+	       "const std::vector<double> & r = m[1];")
   ;; ... rows of vectors of several lengths; a list that a caller says is one, with
   ;; an element before it; functions by name where C++ takes the type from them
   (check-texts (string-append total "(define (f) (let ((m (vector (vector (vector 1 2) (vector 0.5)) (vector (vector 0.25) (vector 3 4 5))))) (total (vector-ref (vector-ref m 1) 1)))) (define (main) (display (f)) 0)")
@@ -4538,7 +4841,7 @@
   (check-texts (string-append total "(define (f) (let ((a (vector 1.0 2.0 5.0)) (b (vector 3.0 4.0))) (total (vector-ref (vector b a) 1)))) (define (main) (display (f)) 0)")
 	       "total(scm2cpp::make_array<std::vector<double>>(scm2cpp::held_as<std::vector<double>>(b),scm2cpp::held_as<std::vector<double>>(a))[1])")
   (check-texts (string-append total "(define top (vector 0.0 0.0)) (define (keep! v) (set! top v) (vector-set! top 0 9.0) 1.0) (define (g) (keep! (vector 1.0 2.0 3.0)))"
-			      " (define (f) (let ((a (vector 1.0 2.0)) (b (vector 3.0 4.0))) (let ((m (vector b a))) (+ (total (vector-ref m 1)) (keep! a))))) (define (main) (display (+ (f) (g))) 0)")
+			      " (define (f) (let ((a (vector 1.0 2.0)) (b (vector 3.0 4.0))) (let ((m (vector b a))) (+ (total (vector-ref m 1)) (keep! a) (vector-ref a 0))))) (define (main) (display (+ (f) (g))) 0)")
 	       "std::array<double,2> b = " "std::array<std::vector<double>,2> m = ")
   (check-texts (string-append total "(define (f a c) (let ((m (vector (vector (vector 2 3) a) (vector a a)))) (vector-set! (vector-ref (vector-ref m 1) 0) 0 c) (total a))) (define (main) (display (f (vector 0.5 1.5) 2.5)) 0)")
 	       "scm2cpp::make_array(scm2cpp::make_array<scm2cpp::box< std::array<double,2> >>(scm2cpp::make_box (scm2cpp::make_array<double>(2,3)),a_box),")
@@ -4565,57 +4868,80 @@
   (check-texts (string-append "(define (put! h) (hash-set! h 1 2.5) 0) (define (mkh) (let ((h (make-hash))) (hash-set! h 1 0.5) h)) (define (f n g) (let ((t (mkh)) (l (list 1.5 2.5)))"
 			      " (put! (if (> n 2) t (mkh))) (g (if (> n 2) l (list 0.5 4.5))) (hash-ref t 1))) (define (main) (display (f 3 (lambda (l) (for-each (lambda (e) (display e)) l) 0))) 0)")
 	       "put(( (n > 2) ? t : scm2cpp::lv(mkh()) ))" "g(( (n > 2) ? l : scm2cpp::lv(std::list<double> {0.5,4.5}) ))")
+  ;; a let among the arguments that makes a vector of integers for one of reals
+  (check-texts "(define (pick c a b) (vector-ref (if c a b) 0)) (define (f c n) (pick c (vector 0.5 1.5) (let ((k (* 2 n))) (vector k 4)))) (define (main) (display (f #t 3)) 0)"
+	       "std::array<double,2> operator()( std::int64_t k )" "return scm2cpp::make_array<double>(k,4) ;")
+  ;; a row in a box, made where it stands, of a vector of integers and one of reals
+  (check-texts (string-append "(define (f k n) (let ((v (vector k (vector (make-vector n 3) (vector-ref k 0))))) (vector-set! (vector-ref k 0) 0 9.5)"
+			      " (vector-ref (vector-ref (vector-ref v 1) 1) 0))) (define (main) (display (f (vector (make-vector 2 0.5) (make-vector 2 1.5)) 2)) 0)")
+	       "scm2cpp::make_box (scm2cpp::make_array<scm2cpp::box< std::vector<double> >>(scm2cpp::make_box (std::vector<double>(n,3)),k[0]))")
+  ;; the empty list has the type of the lists that stand where it does, the
+  ;; streams too; one that nothing is ever put into is a list of reals
+  (check-texts "(define (down n) (if (= n 0) '() (cons n (down (- n 1))))) (define (g) (let ((l '())) (set! l (cons 1.5 l)) (null? l))) (define (none) '())"
+	       "std::list< std::int64_t > down( std::int64_t n )" "return std::list<std::int64_t> {} ;" "std::list< double > l = std::list<double> {};" "std::list< double > none()")
+  (check-texts "(define (upto n) (let loop ((i 0)) (if (= i n) '() (cons i (lambda () (loop (+ i 1))))))) (define (main) (display (car (upto 3))) 0)"
+	       "scm2cpp::stream_cell< std::int64_t > upto_loop( std::int64_t n, std::int64_t i )" "return scm2cpp::stream_cell< std::int64_t >() ;"
+	       "return scm2cpp::make_stream(i,[=]() { return upto_loop(n,std::int64_t((i+1))) ; }) ;")
+  ;; ... of vectors of one length, whether one is ever put in or not, and handed
+  ;; on from a table; a recursion that ends in a list of several vectors
+  (check-texts "(define top '()) (define (first l) (if (null? l) (vector 0.5 0.25 0.125) (car l))) (define (main) (for-each (lambda (v) (set! top (cons v top))) '()) (display (vector-ref (first top) 0)) 0)"
+	       "std::list< std::array<double,3> > top = std::list<std::array<double,3>> {}" "void operator()( std::array<double,3> & v )")
+  (check-texts (string-append "(define t (make-hash)) (define (bump! l) (if (null? l) 0 (begin (vector-set! (car l) 0 9.0) 1)))"
+			      " (define (main) (hash-set! t 1 (list (vector 1.0 2.0))) (display (bump! (hash-ref t 2 '()))) 0)")
+	       "bump(scm2cpp::lv(( t.count(2) ? t.at(2) : (std::list<scm2cpp::box< std::array<double,2> >> {}) )))")
+  (check-texts "(define (from v) (cons v (delay (from (vector (+ 1.0 (vector-ref v 0)) 0.25))))) (define (f s) 0) (define (main) (display (f (from (vector 2 1)))) 0)"
+	       "f( scm2cpp::stream_cell< std::array<double,2> > s )")
+  (check-texts "(define (f v) (let go ((k 0)) (if (>= k 3) (list (vector 3 0.25 1.0) v v) (cons v (go (+ k 1)))))) (define (main) (display (vector-ref (car (f (vector 1.0 3 1.5))) 1)) 0)"
+	       "std::list< std::array<double,3> > f( const std::array<double,3> & v )" "return std::list<std::array<double,3>> {scm2cpp::make_array<double>(3,0.25,1.0),v,v} ;")
+  ;; the rest of a list whose elements have types of their own is a list where it
+  ;; is one of a function's, or gone through
+  (check-texts "(define (rest l) (cdr l)) (define (main) (for-each (lambda (x) (display x)) (cdr (list \"a\" 2.5))) (display (car (rest (list 1 2.5 3.5)))) 0)"
+	       "std::list< double > rest( const boost::fusion::list< std::int64_t,double,double > & l )" "return scm2cpp::list_as<double >(scm2cpp::cdr (l)) ;"
+	       "scm2cpp::list_as<double >(scm2cpp::cdr (boost::fusion::make_list(\"a\",2.5)))")
+  ;; a functor in the rest of a stream refers to what the closure has copied
+  (check-texts "(define (f x) (cons 6 (lambda () (cons (let ((y 2)) (+ x y)) (lambda () '()))))) (define (main) (display (car ((cdr (f 8))))) 0)"
+	       "return scm2cpp::make_stream(6,[=]() mutable { struct let" "[=]() { return scm2cpp::stream_cell< std::int64_t >() ; }")
+  ;; a type that is left open has a number of its own in each function: what
+  ;; stands in front does not change it
+  (for ([before '("" "(define (g a b) b) ")])
+    (check-texts (string-append before "(define (f x y) y)")
+		 "template< typename Unknown_type1Type,typename Unknown_type2Type > Unknown_type2Type f( Unknown_type1Type x, Unknown_type2Type y )")
+    (check-texts (string-append before "(define (evens s) (cons (car s) (delay (evens (force (cdr (force (cdr s))))))))")
+		 "template< typename Unknown_type1Type > scm2cpp::stream_cell< Unknown_type1Type > evens( scm2cpp::stream_cell< Unknown_type1Type > s )"))
+  (check-texts "(define (f x y) (set! u 20) (+ x y))" "Unknown_type1Type f( Unknown_type1Type x, Unknown_type1Type y )" "u = 20 ;")
+  (check-texts "(define (f x y) (+ 10 (let ((v 3) (u 10)) (set! u 20) (+ u y))))" "std::int64_t f( Unknown_type1Type x, std::int64_t y )" "return (u+y)")
+  (check-texts "(define (f x y) (+ 10 (let ((v (+ x 3)) (u (* 10 y))) (set! u 20) (+ x y))))" "std::int64_t f( std::int64_t x, std::int64_t y )" "(y,x)((x+3),(10*y))")
+  (check-texts "(define (f x y) (let ((z (lambda (x y) (+ x y)))) (lambda (u v) x (+ u v))))"
+	       "std::function< Unknown_type3Type ( Unknown_type3Type,Unknown_type3Type ) > f( Unknown_type1Type x, Unknown_type2Type y )")
+  ;; a function that gives a value and has a branch without one: what stands there
+  ;; is a statement, and the function gives something of its type; a clause of cond
+  ;; that is a test alone gives what the test does
+  (check-texts "(define (f x) (if (> x 0) 1 (do ((i 0 (+ i 1))) ((= i 3)) (display i))))"
+	       "if( x > 0 ) { return 1 ; } else { for( std::int64_t i = 0 ; !(i == 3) ; i = (i+1) ) { std::cout << i ; } } return {} ; }")
+  (check-texts "(define (f x) (cond ((= x 1) \"one\") ((= x 2) \"two\")))" "else if(x == 2) { return \"two\" ; } return {} ; }")
+  (check-texts "(define (f x) (cond ((> x 3)) ((g x)) (else (= x 0)))) (define (g x) (< x -3))" "if(x > 3) { return true ; } else { bool test" " = g(x);" "else { return x == 0 ; } } }")
+  (check-texts "(define (p x) (newline)) (define (f v x) (let ((y (* x 2))) (if (> y 0) (p y) (if (< y -5) y (vector-set! v 0 y)))))"
+	       "if( y > 0 ) { p(y) ; } else { if( y < -5 ) { return y ; } else { v[ 0 ] = y ; } } return {} ; }")
+  (check-texts "(define (f v n) (do ((i 0 (+ i 1)) (s 0 (+ s (vector-ref v i)))) ((= i n) (if (> s 3) s (display s)))))"
+	       "if( i == n ) { if( s > 3 ) { return s ; } else { std::cout << s ; } return {} ; }")
+  (for ([p '("(define (f x) (if (> x 0) x 0))" "(define (f x) (if (> x 0) (display x) (newline)))" "(define (f x) (cond ((> x 0) x) (else (display x) 0)))"
+	     "(define (f v n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i 0)))" "(define (f v n) (do ((i 0 (+ i 1))) ((= i n) i) (vector-set! v i 0)))")])
+    (check-false (regexp-match? #rx"{} ;" (apply string-append (translate p "()"))) p))
+  (check-texts "(define (f v) (let ((s 0.0)) (vector-for-each (lambda (x) (if (> x 1.5) (set! s (+ s x)) 0)) v) s)) (define (main) (display (f (vector 1.0 2.0))) 0)"
+	       "if( x > 1.5 ) { scm2cpp::set_box (s, (scm2cpp::unbox (s)+x)) ; } else { return 0 ; } return {} ; }")
+  ;; a variable of vectors of rows that is given a row: C++ has no type for it, but the translation ends
+  (check-texts "(define (mat n c) (vector (make-vector n c))) (define (f n) (let ((w (vector (mat n 3.0)))) (set! w (mat n 9.5)) (vector-ref (vector-ref w 0) 0)))"
+	       "w = mat(n,9.5) ;")
+  ;; a function that std or Boost has too, where it is given more than numbers
+  (check-texts (string-append "(define (insert t i k) (+ k (vector-ref (car t) i))) (define (end v) (vector-ref v 2)) (define (next a b) (+ a b))"
+			      " (define (f) (+ (insert (list (vector 1 2 3) (vector 7)) 0 4) (end (vector 1 2 3)) (next 1 2)))")
+	       "return (::insert(scm2cpp::lv(" "+::end(scm2cpp::lv(scm2cpp::make_array<int>(1,2,3)))+next(1,2)) ;")
+  (check-texts "(define (f fill v) (fill v 1))" "return fill(v,1) ;")
+  ;; a list that a loop goes through, while its variable is given another one
+  (check-texts "(define (f) (let ((l (list 1 2))) (let loop ((p l)) (if (null? p) 0 (begin (set! l (cons 3 l)) (+ (car p) (loop (cdr p))))))))"
+	       "return loop(scm2cpp::lv(scm2cpp::copied(l))) ;")
   ;; the offset i*p+j is computed in long long; the factors keep their types
   (check-regexp-match
    #px"x\\[\\(\\(\\(long long\\)i\\*p\\)\\+j\\)\\]"
    (apply string-append
           (translate "(define (g x i p j) (+ 1.0 (vector-ref x (+ (* i p) j))))" "()"))))
-
-
-
-
-
-
-
-
-
-
-;; (scm2cpp-match-display '(define (f x y) (set! u 20)  (+ x y)))
-
-;; (scm2cpp-match-display 
-;;  '(define (f x y) 
-;;     (+ 10 (let ( (v (+ x 3)) (u (* 10 y))) 
-;;       (set! u 20)  
-;;       (+ x y))
-;;     )
-;;  ))
-
-;; (scm2cpp-match-display 
-;;  '(define (f x y) 
-;;     (+ 10 (let ( (v 3) (u 10)) 
-;;       (set! u 20)  
-;;       (+ u y))
-;;     )
-;;  ))
-
-;; (scm2cpp-match-display 
-;;  '(define (f x y) 
-;;     (+  10 lambda (x y) (+ x y)) 13)  
-;;     )
-;;  )
-
-;; (scm2cpp-match-display 
-;;  '(define (f x y) 
-;;     (let ((z (lambda (x y) (+ x y))) )
-;;       (lambda (u v) x (+ u v))
-;;     ;0
-;;     )))
-
-
-
-
-
-;; (scm2cpp-match-display '(define (f x) (set! y 10) (+ y x )))
-;;   -- checked in the test submodule after tmp-exp-str; the ones
-;;   above it stay comments: their parameters are unconstrained, so
-;;   their output carries a numbered template type
