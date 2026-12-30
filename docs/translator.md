@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=479 FAIL=0 (413 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=480 FAIL=0 (413 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -714,7 +714,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=479 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=480 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs
@@ -807,10 +807,18 @@ $ g++ -O2 -std=c++17 -shared -fPIC -I. -o libkernel.so kernel_capi.cpp
 $ python3 -c 'import kernel; kernel.lasso(x, beta, resid, xnorm, 0.02, 20000, 360, 40)'
 ```
 
-A parameter whose extent no call site pins down comes out as
-`std::vector<double>` and crosses as a pointer plus a length; one that a
-caller creates with `make-vector` keeps its `std::array<double,N>` and
-crosses as a pointer alone. A kernel written to be called from outside,
+A parameter whose extent no call site pins down comes out as a view
+(`scm2cpp::span<double>`, or `cspan` where it is only read) and crosses as
+a pointer. Its length, `std::int64_t X_len`, follows where the function may
+ask for it: by `vector-length`, by going through the whole vector
+(`vector-map`, `vector-for-each`), by copying, comparing or filling it, by
+giving it a second name, or by handing it to a function that does any of
+these. The loader passes it, the number of elements of the numpy array; a
+caller in C has to. A kernel that gets its sizes as arguments and only
+indexes keeps the plain pointer. One that a caller in the program makes
+with a constant length, `(vector 1.0 2.0 3.0)`, is a
+`std::array<double,N>`: it crosses as a pointer alone, and the loader takes
+arrays of that length only. A kernel written to be called from outside,
 with no `main` of its own, therefore needs no annotation to be exposed --
 see `examples/kernel-only/`. Functions whose signature still does not
 cross -- unions, closures, lists -- are skipped and named in a comment

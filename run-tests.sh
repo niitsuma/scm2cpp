@@ -813,8 +813,8 @@ pymodule_derived() {
 }
 # A small program through its wrapper: `module_of NAME UNIT FLAG..'
 # translates the program on standard input as UNIT.scm with -M, in
-# $work/py/NAME, and `calls NAME UNIT` builds the wrapper and runs the
-# Python on standard input beside it.
+# $work/py/NAME, and `calls NAME UNIT [FLAG..]` builds the wrapper and runs
+# the Python on standard input beside it.
 module_of() {
     local d=$work/py/$1 unit=$2; shift 2
     mkdir -p "$d"; cat > "$d/$unit.scm"
@@ -822,7 +822,7 @@ module_of() {
 }
 calls() {
     local d=$work/py/$1
-    wrapper "$d" "$2" >>"$d/log" 2>&1 &&
+    wrapper "$d" "$2" "${@:3}" >>"$d/log" 2>&1 &&
         (cd "$d" && { echo 'import sys; sys.path.insert(0, "."); import numpy as np'; cat; } | python3 -) >>"$d/log" 2>&1
 }
 verdict() {   # verdict NAME WHY: by the status of the command before
@@ -945,7 +945,54 @@ assert list(tmp) == [20.0, 15.0, 10.0, 5.0] and list(itmp) == [3, 2, 1, 0]
 PY
     verdict entry-elements
 }
-for m in lasso derived written templates entry-length entry-elements; do
+# The length of an array from Python: what the function asks for by
+# vector-length, or by going through the array, copying, comparing or filling
+# it, itself or in a function that it hands the array to.  It was 0, and so was
+# the sum.  A function that only indexes has the pointer alone, as the kernels
+# have, with --blas, too, whose products are told the sizes.
+pymodule_lengths() {
+    local d=$work/py/lengths
+    module_of lengths kernel --blas <<'SCM' \
+        && grep -q '^extern "C" std::int64_t scm2cpp_gram(double\* x, double\* g, std::int64_t n, std::int64_t p) {' $d/kernel_capi.cpp \
+        && module_of lengths measured <<<"$MEASURED" \
+        && grep -q '^extern "C" double scm2cpp_first(double\* v, std::int64_t n) {' $d/measured_capi.cpp \
+        && calls lengths measured $CXXFLAGS <<<"$MEASURED_CALLS" \
+        && module_of lengths measured -P omp <<<"$MEASURED" \
+        && calls lengths measured $CXXFLAGS -fopenmp <<<"$MEASURED_CALLS"
+(define (gram x g n p) (with-arrays ((x (n p)) (g (p p))) (array-set! g (matmul (transpose x) x)) 0))
+SCM
+    verdict lengths
+}
+MEASURED='
+(define (total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (first v n) (* 1.0 (vector-ref v (- n n))))
+(define (hand v v-len) (+ (first v 1) (* 100.0 (total v-len))))
+(define (doubled v) (total (vector-map (lambda (x) (* 2.0 x)) v)))
+(define (walked v) (let ((s 0.0)) (vector-for-each (lambda (x) (set! s (+ (* 10.0 s) x))) v) s))
+(define (longer a b) (let ((c (if (> (vector-length a) (vector-length b)) a b))) (+ 0.5 (vector-ref c 0) (vector-length c))))
+(define (same a b) (if (equal? a b) (* 1.0 (vector-ref a 0)) -9.0))
+(define (zero! v) (vector-fill! v 0.0))
+(define (apart v) (let ((w (vector-copy v))) (vector-set! w 0 9.0) (+ (total w) (* 100.0 (vector-ref v 0)))))
+(define (ends v) (let ((last (lambda () (vector-ref v (- (vector-length v) 1))))) (+ (last) (vector-ref v 0))))
+(define (kept v) (let ((h (make-hash))) (hash-set! h 1 v) (+ 0.5 (vector-ref v 0) (vector-length (hash-ref h 1)))))
+(define (picked v ix) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v (vector-ref ix i))))) ((= i (vector-length ix)) s)))
+(define (count-up! c) (do ((i 0 (+ i 1))) ((= i (vector-length c)) (vector-length c)) (vector-set! c i (quotient i 2))))'
+MEASURED_CALLS='
+import measured as m
+for a in ([1.5, 2.0, 3.0], [1.5, 2.0, 3.0, 4.0], [5.0]):
+    v = np.array(a); n = len(a); s = sum(a)
+    assert m.total(v) == m.total(a) == s and m.first(v, n) == a[0] and m.hand(v, v) == a[0] + 100 * s
+    assert m.doubled(v) == 2 * s and m.walked(v) == sum(x * 10.0 ** (n - 1 - i) for i, x in enumerate(a))
+    assert m.longer(v, np.zeros(2)) == m.longer(np.zeros(2), v) == (a[0] + n if n > 2 else 2) + 0.5
+    assert m.same(v, a) == a[0] and m.same(v, a + [0.0]) == -9.0
+    assert m.apart(v) == 9.0 + s - a[0] + 100 * a[0] and m.ends(v) == a[-1] + a[0] and m.kept(v) == a[0] + n + 0.5
+    assert m.picked(v, np.array([0] * n + [n - 1], dtype=np.int32)) == n * a[0] + a[-1]
+    m.zero(v)
+    assert list(v) == [0.0] * n
+c = np.array([9] * 5, dtype=np.int32)
+assert m.count_up(c) == 5 and list(c) == [0, 0, 1, 1, 2]
+assert m.total(np.ones((3, 4))) == 12.0 and m.total(np.zeros(0)) == 0.0'
+for m in lasso derived written templates entry-length entry-elements lengths; do
     if [ -n "$NUMPY" ]; then
         job pymodule-$m pymodule_${m//-/_}
     else

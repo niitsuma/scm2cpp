@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=479 FAIL=0 (413 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=480 FAIL=0 (413 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -51,7 +51,10 @@ Use `-O3 -march=native` when timing anything: the generated loop nests
 `-M` additionally emits `prog_capi.cpp` (extern "C" wrappers) and
 `prog.py` (ctypes loader) so translated functions can be called from
 Python on numpy arrays; this only covers functions whose types resolved
-concretely (template functions are skipped with a named comment).
+concretely (template functions are skipped with a named comment).  The
+length of a vector crosses beside the pointer, as `X_len`, where the
+function may ask for it (`lengths-asked` in `write-analysis.scm`: all that
+is not reading and writing elements by index counts).
 
 The bundled `vendor/rkanren` is mandatory: it is cKanren's constraint
 framework over the recursive miniKanren core, and the catalog package
@@ -373,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=479 FAIL=0 (413 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=480 FAIL=0 (413 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the

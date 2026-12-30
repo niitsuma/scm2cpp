@@ -10,6 +10,8 @@
 ;;;;                        there already: another variable's, one of two
 ;;;;   top-function-forms / top-other-forms   the program, by function
 ;;;;   param-observable     the written parameters a caller can see
+;;;;   lengths-asked        each function -> the parameters whose length it may
+;;;;                        ask for (no table here: it is made for the caller)
 ;;;;
 ;;;; compute-param-liveness! fills all of them for one program (through
 ;;;; compute-mutation-summaries!); stmt-writes? and expr-mutated-params
@@ -22,8 +24,8 @@
 ;;[ja] 出力器は alpha 変換後のプログラムから表を作る。束縛ごとに名前が違うので、名前 1 つが変数 1 つにあたる。
 
 (require srfi/1)
-(require (only-in "rewrite-cxx.scm" vref-root vref-depth puts-another? sexp-has? flatten-symbols value-tails))
-(require (only-in "custom-binding.scm" binding-op? binding-op-mutates))
+(require (only-in "rewrite-cxx.scm" vref-root vref-depth puts-another? sexp-has? flatten-symbols value-tails program-forms))
+(require (only-in "custom-binding.scm" binding-op? binding-op-mutates binding-op-headers))
 (require (only-in "alpha-conv.scm" translated-primitive?))
 
 (provide
@@ -37,7 +39,7 @@
  ;; the questions
  non-mutating-heads stmt-writes? place-replaced? expr-mutated-params row-alias-ok? vector-use?
  function-written-params function-output-params function-scratch-params
- param-liveness-alist)
+ param-liveness-alist lengths-asked)
 
 ;;;; ---------------- write-free analysis ----------------
 ;;;;
@@ -804,6 +806,59 @@
     [`(,(or 'hash-ref 'memo-call) ,_ ...) #t]
     [_ #f]))
 
+;;;; ---------------- whose length is asked for ----------------
+;;;;
+;;;; A vector knows its length in Scheme.  One that comes from outside, from
+;;;; Python under -M, is a pointer to its first element, and its length has to
+;;;; be handed over beside it if the program may ask for it: by (vector-length
+;;;; v), and by all that goes through a vector, copies it or compares it.  So
+;;;; the question is put the other way round.  No length is needed for a vector
+;;;; of which the function only reads and writes elements, each by its index, or
+;;;; that it hands to a function that does no more with it, or to an op of the
+;;;; translator's own bindings (--blas, --cublas), which is told the sizes;
+;;;; whatever else is done with it, a second name for it included, may ask.
+;;[ja] 長さを問われるかもしれないベクタ。
+;;[ja] Scheme のベクタは自分の長さを知っているが、外(-M では Python)から来るものは先頭の要素へのポインタなので、
+;;[ja] プログラムが長さを問うなら、一緒に渡さなければならない。問うのは vector-length だけではなく、端までたどるもの、
+;;[ja] 写すもの、比べるものすべて。そこで逆に、「要らないと分かるもの」だけを数える。要素を添字で読み書きするだけか、
+;;[ja] それしかしない関数か、大きさを引数で受け取る --blas / --cublas の演算に渡すだけなら要らない。別の名前を
+;;[ja] 付けるだけでも、写しになりうるので要るとする。
+
+;; Each function of PROG -> the indices of the parameters whose length it may
+;; ask for: from none on, until no function adds one.  A number is counted in
+;; as well; nobody asks for its.
+;;[ja] プログラム prog の各関数について、長さを問うかもしれない仮引数の番号。空から始めて、増えなくなるまで繰り返す。
+;;[ja] 数の仮引数も入るが、それを尋ねるものはない。
+(define (lengths-asked prog)
+  (define asked (make-hasheq))
+  (define defs
+    (filter-map (match-lambda [`(define (,(? symbol? f) ,(? symbol? ps) ...) ,body ...) (list* f ps body)] [_ #f])
+                (program-forms prog)))
+  (define (told-sizes? f)
+    (and (binding-op? f) (ormap (lambda (h) (regexp-match? #rx"^\"scm2cpp-(cu)?blas.hpp\"$" h)) (binding-op-headers f))))
+  (define (asks? e x)
+    (match e
+      [(? symbol?) (eq? e x)]
+      [`(quote ,_) #f]
+      [`(vector-ref ,(== x) ,i) (asks? i x)]
+      [`(vector-set! ,(== x) ,i ,v) (or (asks? i x) (asks? v x))]
+      [`(,(? symbol? f) ,args ...) #:when (hash-ref asked f #f)
+       (for/or ([a args] [i (in-naturals)])
+         (if (eq? a x) (and (memv i (hash-ref asked f)) #t) (asks? a x)))]
+      [`(,(? told-sizes?) ,args ...) (for/or ([a args]) (and (not (eq? a x)) (asks? a x)))]
+      [(? list?) (ormap (lambda (y) (asks? y x)) e)]
+      [(cons a b) (or (asks? a x) (asks? b x))]
+      [_ #f]))
+  (for ([d defs]) (hash-set! asked (car d) '()))
+  (let fix ()
+    (define more?
+      (for/fold ([more? #f]) ([d defs])
+        (match-define (list* f ps body) d)
+        (define now (for/list ([p ps] [i (in-naturals)] #:when (ormap (lambda (e) (asks? e p)) body)) i))
+        (begin0 (or more? (not (equal? now (hash-ref asked f)))) (hash-set! asked f now))))
+    (when more? (fix)))
+  asked)
+
 (module+ test
   (require rackunit)
   ;; fill! writes its first parameter and total writes none; both! writes a
@@ -948,6 +1003,29 @@
     (check-false (row-of-m? s)))
   (check-false (row-alias-ok? 'r '(vector-ref (vector-ref m 0) 1) '((vector-set! m 0 v))))
   (check-not-false (row-alias-ok? 'r '(vector-ref (vector-ref m 0) 1) '((vector-set! m 1 v) (vector-set! (vector-ref m 0) 2 v))))
+  ;; the parameters whose length may be asked for: by vector-length, by what is
+  ;; done with a whole vector, in a closure, too, by a second name, and by a
+  ;; function that gets it, two that call each other as well; not where elements are read
+  ;; and written alone
+  (define (asked . defs)
+    (define t (lengths-asked (cons 'begin defs)))
+    (for/list ([d defs]) (match d [`(define (,f ,ps ...) ,_ ...) (map (lambda (i) (list-ref ps i)) (hash-ref t f))])))
+  (check-equal?
+   (asked '(define (total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+          '(define (put! v u ix) (vector-set! v (vector-ref ix 2) (+ (vector-ref u 0) (vector-ref v 1))))
+          '(define (hand! v u w) (put! v u u) (put! v v (vector-map abs w)))
+          '(define (both a b) (+ (total b) (vector-ref a 0)))
+          '(define (named v) (let ((w v)) (vector-ref w 0)))
+          '(define (called v u) (let ((g (lambda (i) (vector-ref v i))) (h (lambda () (total u)))) (+ (g 1) (h))))
+          '(define (stored v) (begin (set! kept v) 0))
+          '(define (handed v g) (g v))
+          '(define (even v) (if (vector-ref v 0) 0 (odd v)))
+          '(define (odd v) (if (vector-ref v 1) (vector-length v) (even v)))
+          '(define (quoted v) (display 'v)))
+   '((v) () (w) (b) (v) (u) (v) (v g) (v) (v) ()))
+  (check-equal? (hash-ref (lengths-asked '(define (alone v) (vector-fill! v 0.0))) 'alone) '(0))
+  ;; a body is no call, though it starts with the name of a function
+  (check-equal? (asked '(define (one v) (vector-ref v 0)) '(define (f v) one v)) '(() (v)))
   ;; is the place given another vector: a variable, a row, by a second name of the array, a table's entry
   (compute-param-liveness!
    '(begin (define (f m h v i) (let ((o m)) (vector-set! o i v) (vector-set! m 1 v)) (hash-set! h 0 v))
