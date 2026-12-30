@@ -25,7 +25,8 @@
 ;;;; denote the same value: Racket writes 2.0 and 3.00009155413138 where C++
 ;;;; writes 2 and 3.00009 (six significant digits by default). Tokens that
 ;;;; both parse as numbers agree within SCM2CPP_TOL (default 1e-5, relative);
-;;;; #t and #f compare equal to 1 and 0; anything else must match exactly.
+;;;; #t and #f compare equal to 1 and 0, +inf.0 to inf; anything else must
+;;;; match exactly.
 
 (require racket/string
          (only-in racket/list partition)
@@ -116,6 +117,8 @@
 (define (normalise t)
   (cond [(string=? t "#t") "1"]
         [(string=? t "#f") "0"]
+        [(member t '("+inf.0" "-inf.0")) (if (string-prefix? t "-") "-inf" "inf")]
+        [(member t '("+nan.0" "-nan")) "nan"]
         [else t]))
 
 ;; A token need not be a bare number: tfs-lasso prints beta_hat=0.000436075.

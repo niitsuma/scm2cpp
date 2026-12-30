@@ -379,11 +379,14 @@
     (define (every-range x ok?)
       (let ([ranges (filter (lambda (n) (eq? (car n) x)) names)])
         (and (pair? ranges) (andmap ok? ranges))))
-    (define (place? t)
+    ;; (GONE: the names on the way; two lets may give them to each other)
+    (define (place? t [gone '()])
       (match t
-        [(? symbol? x) (every-range x (match-lambda [`(,_ below ,end) (ends-there? end)]
-                                                    [`(,_ is ,v) (or (steady? v) (place? v))]
-                                                    [_ #f]))]
+        [(? symbol? x)
+         #:when (not (memq x gone))
+         (every-range x (match-lambda [`(,_ below ,end) (ends-there? end)]
+                                      [`(,_ is ,v) (or (steady? v) (place? v (cons x gone)))]
+                                      [_ #f]))]
         [`(modulo ,_ ,b) (equal? b stride)]
         ;; a remainder is below zero where its operand is
         [`(remainder ,(? symbol? x) ,b) (and (equal? b stride) (every-range x (lambda (n) (eq? (cadr n) 'below))))]
@@ -584,6 +587,9 @@
     (check-equal? (beside-row body) '()))
   (for ([body (list (down 'm) (by-twos 'g) (named '(* 2 j)) (named '(look j)) (named '(- n i)))])
     (check-false (beside-row body)))
+  ;; a let that gives a name to itself, or two names to each other: no way to a place
+  (for ([bs '(((j j)) ((j r) (r j)))])
+    (check-false (beside-row `(do ((j 0 (+ j 1))) ((= j m)) (let ,bs (vector-set! a (+ (* i m) j) 0.0))))))
   ;; two vectors that take turns are two, but either may be the one the
   ;; loop also has under its first name; a name of another function's is
   ;; another variable

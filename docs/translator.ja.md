@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=464 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 398)
+$ ./run-tests.sh                         # PASS=479 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 413)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -283,10 +283,12 @@ memo-propose: accepted -> faster.scm
 `define`、`lambda`、`let`、名前付き `let`、`letrec`、`if`、`cond`、`when`、
 `unless`、`begin`、`do`、`set!`、マクロ(`define-macro`、`define-syntax`)、
 `vector-ref`、`vector-set!`、`vector-length`、`make-vector`、`list`、
-`make-list`、`list-ref`、`car`、`cdr`、`cons`、`display`、`newline`、
+`make-list`、`list-ref`、`car`、`cdr`、`cons`、`'()`、`null?`、`pair?`、
+`append`、`map`、`for-each`、`display`、`newline`、
 `string-append`、`not`、`zero?`、数値演算子と比較、通常の初等超越関数、
 `delay`/`force` と遅延ストリーム、`make-hash`、`hash-ref`、`hash-set!`、
-`hash-has-key?`、`hash-count`。
+`hash-has-key?`、`hash-count`。引数の数が決まっているものは、`(map car rows)` や
+`(fold + 0 l)` のように名前で渡せます(それを呼ぶ lambda として書き出します)。
 
 マクロはトップレベルで定義します。使う所の前でも後でもかまいません。`define-macro`
 (2 通りの書き方)、`defmacro`、`syntax-rules` か手続きによる `define-syntax`、
@@ -294,7 +296,7 @@ memo-propose: accepted -> faster.scm
 その範囲ではマクロではありません。`define-syntax` の雛形が作る変数は、使う側に同じ名前の
 変数があっても別の変数です(`probe/patterns-macros.scm`)。
 
-ほかに `case` と準クォート(前処理で、キーを 1 度だけ束縛した `cond` と、
+ほかに `case` と準クォート(マクロと一緒に、キーを 1 度だけ束縛した `cond` と、
 `list` / `append` に書き換えます)、クォートしたシンボルとリスト、`symbol->string`、
 `string->symbol`、`error`、`dynamic-wind`、`vector-map`、`vector-for-each`、
 `vector-fill!`、1 本のリストに対する `map` / `for-each`、そして文字と文字列:
@@ -341,17 +343,32 @@ return でも例外でも実行されます。
 ベクタなので、要素の型はそれが入る場所すべてで共通です。どこかで実数のベクタと
 並ぶなら、整数で作ったベクタも要素は double になります。ベクタと、ベクタでないもの
 (`#f` や 0)は同じ場所に入りません。行をあとから入れる配列は、空のベクタ `(vector)`
-を入れて始めてください(`probe/patterns-lengths.scm`)。
+を入れて始めてください(`probe/patterns-lengths.scm`)。数と `#f`(添字か `#f` を返す `find`
+を `(if (find x v) ..)` と使うなど)、数と文字、数と文字列も同じです。C++ の型は場所ごとに
+1 つなので、片方がもう片方に変わるか、コンパイルできません。その場合は警告が出ます。ただし、
+本体の途中の文として書いた `if` のように、値を使わないものは数えません。
 
 `map`、`for-each`、ループでたどるリスト、`cons` や `append` で作るリスト、長さの
 違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`std::list<T>`)で、
 要素に実数が 1 つでもあれば double です。`car`、`cdr`、`(list-ref l 1)` で取り出す
 だけのリストには、数と文字列とベクタを並べて入れられます(`boost::fusion::list`)。
-複数の値を返すのにも使えます。整数のリストへの `cons` は新しいリストを作り(必要なら
+複数の値を返すのにも使えます。その `cdr` を変数に置く、返す、たどるときは、要素の型が
+1 つのリストになります(`(cdr (list "a" 1 2.5))` は double のリスト)。整数のリストへの `cons` は新しいリストを作り(必要なら
 double の)、もとのリストは整数のままです。文字列と数の混じったリストをたどると、
-警告が出て、C++ はコンパイルできません。空のリストには型がありません。`null?` で
-調べることはできますが、値としての `'()` では翻訳が止まります。伸びていくリストは
-要素を 1 つ入れて始めてください(`probe/patterns-lists.scm`)。
+警告が出て、C++ はコンパイルできません(`probe/patterns-lists.scm`)。
+
+空リスト `'()` の要素の型は、同じ場所に来るほかのリストから決まります。
+`(if (= n 0) '() (cons n (down (- n 1))))` なら整数のリスト、`'()` で始めた変数に
+あとで `(cons 1.5 l)` を入れるなら実数のリストです。何も入らないまま終わるものは
+実数のリストになります。大域の名前 `(define nil '())` は、使う場所ごとに別の要素の
+リストとして使えます。数やベクタと同じ場所に来る `'()` には警告が出て、C++ は
+コンパイルできません(`probe/patterns-empty-lists.scm`)。
+
+promise か、引数のない関数への `cons` はストリームを作ります
+(`scm2cpp::stream_cell<T>`)。`(cons i (delay (from (+ i 1))))` の残りは
+`(force (cdr s))` で、計算は一度だけです。`(cons i (lambda () (from (+ i 1))))` の
+残りは `((cdr s))` で、呼ぶたびに計算します。ストリームの終わりは `'()` です
+(`probe/patterns-streams.scm`)。
 
 C++ は `main` を実行し、トップレベルの文もそこで動きます。プログラムは
 `main` を定義するだけでも、自分から `(main)` と呼んでも構いません。呼んだ
@@ -366,7 +383,10 @@ C++ は `main` を実行し、トップレベルの文もそこで動きます�
 で作ったカウンタは数を覚え、`vector-for-each` の中で書いた累積値は後から
 読めます(`probe/closure-state.scm`)。対象は明示的な lambda だけです。
 名前付き let、`do` ループ、内部の関数 define は自由変数をもともと参照で
-持つので、ループの変数は箱に入りません。
+持つので、ループの変数は箱に入りません。ただし、
+`(for-each (lambda (x) (set! sum (+ sum x))) l)` のように、ループの中の
+`lambda` が代入するループの変数は箱に入れ、Scheme と同じく回ごとに新しい箱に
+します(`probe/patterns-replaced.scm`)。
 
 ベクタ、リスト、ハッシュ表は参照で捕まえます。作られたスコープが続いている
 あいだはそれで正しいのですが、返されるクロージャや、外に置かれるクロージャ
@@ -396,6 +416,34 @@ fill(a,n)  ;
 その場で作ったベクタのどちらかを条件やループで選ぶ場合は、両方を箱に入れます
 (`probe/patterns-closures.scm`、`probe/patterns-closures-2.scm`)。
 
+そういうクロージャが呼ぶ局所関数は lambda にして、クロージャがその写しを持ちます。
+自分を呼ぶクロージャを作る関数やループは、読むものを引数で受け取るトップレベルの
+関数にします。
+
+```scheme
+(define (upto n)
+  (let loop ((i 0))
+    (if (= i n) '() (cons i (lambda () (loop (+ i 1)))))))
+```
+
+```cpp
+scm2cpp::stream_cell< std::int64_t > upto_loop( std::int64_t n, std::int64_t i )
+{
+    if( i == n ) {
+        return scm2cpp::stream_cell< std::int64_t >()  ;
+    } else {
+        return scm2cpp::make_stream(i,[=]() {
+            return upto_loop(n,std::int64_t((i+1)))  ;
+        })  ;
+    }
+}
+```
+
+互いに呼び合う局所関数も、どこで使うかによらず同じようにします(C++ の関数の中では、
+後ろで定義したものを呼べないからです)。回ごとに変わるループの変数や、`set!` で別の
+ものになるベクタ・リストを読むものは、警告を出してその場に残します
+(`probe/patterns-functions.scm`)。
+
 表そのものを読むクロージャや promise の表は、その関数の中で使い終わるか、関数の
 戻り値になるだけなら、箱が要りません。C++ は受け取る側の場所に表を作るからです。
 箱に入れると、表とクロージャが互いを持ち合うので、解放されません。
@@ -416,7 +464,10 @@ force するループは並列にならず、promise の表は可変参照で捕
 ハッシュ表は鍵型と値型を 1 つずつ持ち、どちらも使われ方から推論されます。
 `(make-hash)` は `std::unordered_map<K,V>` に、鍵自体がコンテナなら
 `std::map<K,V>` になります。既定値付き `hash-ref` は `count ? at : 既定値`、
-`hash-has-key?` は `count > 0`、`hash-count` は `size` です。表はベクタと
+`hash-has-key?` は `count > 0`、`hash-count` は `size` です。既定値が関数のとき
+(`(hash-ref memo n (lambda () ..))`)は、見つからないときだけ中身を計算します。既定値が
+名前の付いたベクタのときは、写しでなくそのベクタです(`(hash-ref h k v)` を通して書くと、
+見つからなければ `v` に書きます)。表はベクタと
 同じく関数呼び出しを参照で越え、`hash-set!` は書き込みとして数えられます。
 これが、引数が小さな整数添字でない関数のメモ化です。表は実際に呼ばれた
 分だけ育ちます(`probe/hash-memo.scm` は疎な引数にわたる Collatz の
@@ -450,7 +501,12 @@ Scheme の値は定まった型の C++ オブジェクトへ対応づけられ�
 `(let ((d a)) ..)`、`(let ((d (if c a b))) ..)`、変数が `a` になり次に `b` に
 なるループのどれでも、一方の名前を通じた書き込みはもう一方からも見えます。
 C++ の名前は参照か、ループの次の歩で別のベクタを指せるビュー
-(`scm2cpp::span`、`cspan`、`ref`)になります。
+(`scm2cpp::span`、`cspan`、`ref`)になります。ベクタは、条件のほか、`case`、
+ループ、枝の中の `let` で選んでもかまいません。選んだ配列から行を取り出す
+`(let ((r (vector-ref (if c m k) 1))) ..)` も同じです。ただし、表・リスト・
+promise が持つ配列の行を枝に書く `(if c (vector-ref m 1) (vector-ref (hash-ref h k) 1))`
+は写しになり、どちらかに書き込みがあれば警告が出ます
+(`probe/patterns-handed-3.scm`)。
 
 表、リスト、promise、クロージャ、ベクタの配列が持つベクタも同じです。C++ の
 入れ物は写しを持つことになるので、そのベクタに書き込みがあれば、入れ物の中身を
@@ -480,6 +536,12 @@ void count( const std::unordered_map< std::int64_t,scm2cpp::box< std::vector<dou
 `(set! v w)` のあと、2 つの名前は同じベクタです。一方がまだ読まれるあいだに他方へ
 書き込みがあれば箱になり、なければ `v` は写しです(`probe/patterns-held-1.scm` から
 `-4.scm`、`probe/patterns-handed-1.scm`、`probe/patterns-assigned.scm`)。
+
+呼び出した関数がその場所に別のものを入れても、名前が表すベクタ・リスト・表と、
+`map`、`for-each`、ループがたどっているものは、もとのままです。写しを持つか、書き込みが
+ある場合と、名前がなくなったあとも残って(関数の値、クロージャ・リスト・表の中)書かれる
+かもしれない場合は箱にします。自分が入っている場所(変数、配列、表)に別の関数を入れる関数も、
+最後まで実行されます(`probe/patterns-replaced.scm`)。
 
 値として渡したり条件で選んだりする関数は、普通のベクタを受け取り、普通のベクタを
 返します。プログラムの中で誰も呼ばない関数(`-M` で Python が呼ぶもの)も同じです。
@@ -546,11 +608,14 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ### 部分集合が期待する作法
 
-- union 型なし: 「ベクタまたは `#f`」は翻訳できない。事前確保バッファ +
-  0/1 フラグを使う。
+- union 型なし: 「ベクタまたは `#f`」は翻訳できない。「数または `#f`」には警告が出る
+  (C++ では 0 が偽になる)。事前確保バッファ + 0/1 フラグか、値がないことを表す数
+  (-1 など)を使う。
 - 複数の値はリスト `(list vec num)` で返し、`car`、`cadr`、`(list-ref l 1)` などで
-  取り出す。2 番目がリストでない組 `(cons vec num)` と、値としての空リスト `'()` は
-  翻訳できない。
+  取り出す。2 番目がリストでない組 `(cons vec num)` は翻訳できない(promise か関数なら
+  ストリーム)。
+- 値を返す関数に、値のない枝があってもよい: `(if (> x 0) x (display x))`。その枝では、型だけ
+  合う値を返す(`return {};`)。Scheme でも決まっていない値なので、使わないこと。
 - ループは `do` か名前付き `let`。ループの非再帰末尾は慣例として `#f`。
 - 素の配列はフラット + 明示的な添字算術(`(+ (* i n) j)`)— または上の
   配列層(同じものに展開される)。
@@ -561,12 +626,17 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
   関数名(`rand`、`time` など)と `omp.h` の名前空間(`omp`、`ompx`)も同じ扱いで、
   C++、`-M` のラッパ(`scm2cpp_omp_scm`)、Python のローダのどれでもこの名前になる。
   `--cuda` では CUDA のヘッダの型(`half`、`dim3`、`int2` など)と同じ名前も同様。
+  トップレベルの関数と変数は、ヘッダが大域に持つ名前(`gamma`、`index`、`close`、`std` など)すべてで
+  `_scm` を付ける。関数の中の名前は、そのまま使える。Python のローダでは、`index` と `index_scm` のどちらでも呼べる。
+  ローダでは、Python の予約語と同じ名前(`from`、`is` など)にも `_scm` を付ける。
+  std や Boost にもある関数名(`insert`、`find`、`fill` など)はそのまま使い、数以外も渡す呼び出しは
+  `::insert(..)` と書く。リストやベクタを渡すと、C++ は std や Boost のほうを呼ぶことがあるため。
 
 ## テスト
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=464 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=479 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ

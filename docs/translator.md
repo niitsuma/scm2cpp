@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=464 FAIL=0 (398 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=479 FAIL=0 (413 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -309,10 +309,13 @@ refused here, told that its cost still grows like the original's.
 `define`, `lambda`, `let`, named `let`, `letrec`, `if`, `cond`, `when`,
 `unless`, `begin`, `do`, `set!`, macros (`define-macro`, `define-syntax`),
 `vector-ref`, `vector-set!`, `vector-length`, `make-vector`, `list`,
-`make-list`, `list-ref`, `car`, `cdr`, `cons`, `display`, `newline`,
+`make-list`, `list-ref`, `car`, `cdr`, `cons`, `'()`, `null?`, `pair?`,
+`append`, `map`, `for-each`, `display`, `newline`,
 `string-append`, `not`, `zero?`, the numeric operators and comparisons, the
 usual transcendental functions, `delay`/`force` and delayed streams,
-`make-hash`, `hash-ref`, `hash-set!`, `hash-has-key?`, `hash-count`.
+`make-hash`, `hash-ref`, `hash-set!`, `hash-has-key?`, `hash-count`.  One that
+takes a fixed number of arguments may be handed on by its name, `(map car
+rows)`, `(fold + 0 l)`: it is written as a lambda that calls it.
 
 A macro is defined at the top level, before or after its uses:
 `define-macro` in both its spellings, `defmacro`, `define-syntax` with
@@ -321,7 +324,7 @@ local variable or an inner function has a macro's name, that name is not
 the macro; and a variable that the template of a `define-syntax` makes is
 not the one of its name in the use (`probe/patterns-macros.scm`).
 
-Also `case` and quasiquote (rewritten by the pre-pass into `cond` over
+Also `case` and quasiquote (opened with the macros into `cond` over
 the key bound once and into `list` / `append`), quoted symbols and lists,
 `symbol->string`, `string->symbol`, `error`, `dynamic-wind`,
 `vector-map`, `vector-for-each`, `vector-fill!`, and `map` /
@@ -376,20 +379,39 @@ put, so its elements have one type in all those places: a vector of integers
 that stands beside one of reals anywhere holds doubles.  A vector and what is
 no vector, `#f` or 0, do not go into one place; an array that gets its rows
 later starts with the empty vector, `(vector)`, in them
-(`probe/patterns-lengths.scm`).
+(`probe/patterns-lengths.scm`).  The same goes for a number and `#f`, as in
+`(if (find x v) ..)` where `find` gives an index or `#f`, for a number and a
+character, and for a number and a string: C++ has one type for the place,
+turns the one into the other or does not compile, and a warning says so,
+unless nobody takes the value, as that of an `if` among the statements of a
+body.
 
 A list that `map`, `for-each` or a loop goes through, that `cons` or
 `append` makes, or that stands where one of another length does, has one
 type of element, `std::list<T>`: doubles, as soon as one of the elements
 is a real.  A list that is only taken apart, by `car`, `cdr` or
 `(list-ref l 1)`, may hold a number, a string and a vector side by side
-(`boost::fusion::list`), and is a way to return several values.  `cons`
-onto a list of integers makes a new list, of doubles if need be, and the
-old one keeps its integers.  A list with a string and a number in it that
+(`boost::fusion::list`), and is a way to return several values; its `cdr`
+is a list with one type of element where it is kept, returned or gone
+through, so `(cdr (list "a" 1 2.5))` is one of doubles.  `cons` onto a list
+of integers makes a new list, of doubles if need be, and the old one keeps its
+integers.  A list with a string and a number in it that
 is gone through all the same gets a warning, and C++ that does not
-compile.  The empty list has no type: `null?` asks for it, but as a value
-`'()` stops the translation; a list that grows starts with an element
-(`probe/patterns-lists.scm`).
+compile (`probe/patterns-lists.scm`).
+
+The empty list `'()` is a list of what the lists have that stand where it
+does: of integers in `(if (= n 0) '() (cons n (down (- n 1))))`, of reals
+for a variable that starts as `'()` and is given `(cons 1.5 l)` later.  One
+that nothing is ever put into is a list of reals.  A global name for it,
+`(define nil '())`, is a list of something else in each place it stands in.
+Beside a number or a vector the empty list gets a warning, and C++ that does
+not compile (`probe/patterns-empty-lists.scm`).
+
+A `cons` onto a promise or a function without parameters makes a stream,
+`scm2cpp::stream_cell<T>`.  The rest of `(cons i (delay (from (+ i 1))))` is
+`(force (cdr s))`, and is worked out once; that of `(cons i (lambda () (from
+(+ i 1))))` is `((cdr s))`, and is worked out each time.  `'()` is the end of
+a stream (`probe/patterns-streams.scm`).
 
 C++ runs `main`, and the statements of the top level run there.  A
 program may define `main` and leave it at that, or call `(main)` itself;
@@ -406,7 +428,10 @@ by `(let ((n 0)) (lambda () (set! n (+ n 1)) n))` keeps its count, and
 an accumulator written from `vector-for-each` is seen afterwards
 (`probe/closure-state.scm`).  Only explicit lambdas count: named lets,
 `do` loops and internal function defines hold their free variables by
-reference already, so the variables of a loop stay plain.
+reference already, so the variables of a loop stay plain, except one that a
+`lambda` in the loop assigns, `(for-each (lambda (x) (set! sum (+ sum x))) l)`:
+it has a cell, a new one in each round, as in Scheme
+(`probe/patterns-replaced.scm`).
 
 A vector, a list or a hash table is captured by reference, which is right
 as long as the scope it was made in lasts.  A closure that is returned, or
@@ -438,6 +463,34 @@ where a test or a loop chooses between such a vector and one made there,
 both are in boxes (`probe/patterns-closures.scm`,
 `probe/patterns-closures-2.scm`).
 
+A local function that such a closure calls is a lambda, and the closure has
+a copy of it.  A function or a loop that makes the closures which call it is
+a function of the top level instead, and is given what it reads:
+
+```scheme
+(define (upto n)
+  (let loop ((i 0))
+    (if (= i n) '() (cons i (lambda () (loop (+ i 1)))))))
+```
+
+```cpp
+scm2cpp::stream_cell< std::int64_t > upto_loop( std::int64_t n, std::int64_t i )
+{
+    if( i == n ) {
+        return scm2cpp::stream_cell< std::int64_t >()  ;
+    } else {
+        return scm2cpp::make_stream(i,[=]() {
+            return upto_loop(n,std::int64_t((i+1)))  ;
+        })  ;
+    }
+}
+```
+
+So are local functions that call one another, wherever they are used: C++
+knows none in a body that is defined later.  One that reads a loop's variable
+that changes, or a vector or list that `set!` gives another, stays where it
+is, with a warning (`probe/patterns-functions.scm`).
+
 A table of closures or promises that read the table itself needs no box as
 long as it stays in its function, or is what the function returns: C++
 makes it where it goes.  In a box, the table and its closures hold one
@@ -462,7 +515,11 @@ A hash table holds one key type and one value type, both inferred from
 its uses: `(make-hash)` becomes `std::unordered_map<K,V>`, or
 `std::map<K,V>` when the key is itself a container. `hash-ref` with a
 default is `count ? at : default`, `hash-has-key?` is `count > 0`,
-`hash-count` is `size`. Tables cross function calls by reference like
+`hash-count` is `size`. A default that is a function, `(hash-ref memo n
+(lambda () ..))`, is what is in it, worked out where there is no entry.
+A default that is a vector with a name is that vector, not a copy: what is
+written through `(hash-ref h k v)` is written to `v` where there is no entry.
+Tables cross function calls by reference like
 vectors, and `hash-set!` counts as a write. This is memoisation for a
 function whose argument is not a small integer index: the table grows
 with the calls actually made (`probe/hash-memo.scm` memoises the
@@ -498,7 +555,13 @@ consequence is worth stating. A second name for a vector is no copy: with
 `(let ((d a)) ..)`, `(let ((d (if c a b))) ..)` or a loop whose variable is
 `a`, then `b`, a write through one name is seen through the other. The C++
 name is a reference, or a view -- `scm2cpp::span`, `cspan` or `ref`, which
-can be given another vector at the next step of a loop.
+can be given another vector at the next step of a loop.  What chooses the
+vector may be a test, a `case`, a loop or a `let` in an arm, and what is chosen
+an array of which a row is taken, `(let ((r (vector-ref (if c m k) 1))) ..)`.
+In an arm, though, a row of an array that a table, a list or a promise has,
+`(if c (vector-ref m 1) (vector-ref (hash-ref h k) 1))`, is a copy, and a
+warning says so where one of the two is written
+(`probe/patterns-handed-3.scm`).
 
 The same goes for a vector that a table, a list, a promise, a closure or
 an array of vectors holds. A C++ container would have a copy of it, so
@@ -531,6 +594,14 @@ name when another one takes its place. After
 written while the other is still read, else `v` gets a copy
 (`probe/patterns-held-1.scm` to `-4.scm`, `probe/patterns-handed-1.scm`,
 `probe/patterns-assigned.scm`).
+
+What a name stands for, and what `map`, `for-each` or a loop goes through,
+stays the vector, the list or the table that it was when a function called
+puts another in its place: a copy, or a box where it is written, or where it
+goes on after the name -- as the value of a function, in a closure, a list or
+a table -- and may be.  A function that puts another into its own place, a
+variable, an array or a table, runs to its end
+(`probe/patterns-replaced.scm`).
 
 A function that is itself a value, handed on or chosen by a test, takes
 and gives plain vectors, and so does one that nothing in the program calls:
@@ -607,12 +678,16 @@ meaning; the call is the same product from a library).
 
 ### Idioms the subset expects
 
-- No union types: "a vector or `#f`" does not translate.  Use a
-  preallocated buffer plus a 0/1 flag.
+- No union types: "a vector or `#f`" does not translate, and "a number or
+  `#f`" gets a warning: 0 is false in C++.  Use a preallocated buffer plus a
+  0/1 flag, or a number that stands for no value, -1.
 - Several values are returned as a list, `(list vec num)`, taken apart by
   `car`, `cadr`, .. or `(list-ref l 1)`.  A pair whose second part is no
-  list, `(cons vec num)`, does not translate, nor does the empty list
-  `'()` as a value.
+  list, `(cons vec num)`, does not translate, unless that is a promise or a
+  function: a stream.
+- A function that gives a value may have a branch without one,
+  `(if (> x 0) x (display x))`: it gives something of its type there
+  (`return {};`), where Scheme leaves open what.
 - Loops are `do` or named `let`; a loop's non-recursive tail is `#f`
   by convention.
 - Plain arrays are flat with explicit index arithmetic
@@ -626,13 +701,20 @@ meaning; the call is the same product from a library).
   `time` ..) or a namespace of `omp.h` (`omp`, `ompx`), in the C++, in
   the `-M` wrapper (`scm2cpp_omp_scm`) and in its Python loader; under
   `--cuda` also one of a type of CUDA's headers (`half`, `dim3`,
-  `int2` ..).
+  `int2` ..).  A function or a variable of the top level gets the suffix
+  under every name that the headers have at global scope: `gamma`,
+  `index`, `close`, `std` ..; inside a function such a name is as good as
+  any, and the Python loader has both, `index` and `index_scm`.  There
+  a word of Python's own gets the suffix, too (`from`, `is`).  A
+  function whose name std or Boost has as well (`insert`, `find`, `fill`
+  ..) keeps it, and is called by `::insert(..)` where it is given more
+  than numbers: C++ would take theirs, for a list or a vector.
 
 ## Tests
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=464 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=479 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

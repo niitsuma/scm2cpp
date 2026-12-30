@@ -10,10 +10,10 @@
 ;;;; translator in mind.  These put together what nobody thought of: a
 ;;;; device call between two reads of the array it writes, a double among
 ;;;; the integers of a vector literal, a definition after an assignment.
-;;;; CHANGES.ja.md, sections 221 to 235 and 244, is what they found.  Run some
+;;;; CHANGES.ja.md, sections 221 to 235, 244 and 251, is what they found.  Run some
 ;;;; after a change to the translator.
 ;;;;
-;;;; There are six kinds of program.
+;;;; There are seven kinds of program.
 ;;;;   expressions  functions of two integers and two doubles, each one
 ;;;;                expression: arithmetic, let, set!, cond, case, loops,
 ;;;;                short vectors, calls of one another
@@ -29,6 +29,9 @@
 ;;;;                another, or asks whether the two are one
 ;;;;   lengths      functions that hand one another vectors and arrays of
 ;;;;                rows whose lengths and elements differ
+;;;;   lists        functions that make lists and streams, take them apart
+;;;;                and hand them on, from the empty list to a list of
+;;;;                vectors that is replaced while a loop goes through it
 ;;;; and three ways to run one: plain; omp, translated with -P omp, every
 ;;;; loop parallel whatever its size; cuda, translated with --cuda, every
 ;;;; loop on the device.
@@ -38,11 +41,11 @@
 ;;;; program about which the translator warned that a vector is a copy, or
 ;;;; may be replaced while a name still stands for it, may differ from
 ;;;; Racket, or stop, and is not counted as a failure.
-;;[ja] 乱数で作った小さなプログラムを翻訳して動かし、Racket の答えと比べる道具。種類は 6 つ:
+;;[ja] 乱数で作った小さなプログラムを翻訳して動かし、Racket の答えと比べる道具。種類は 7 つ:
 ;;[ja] expressions は式だけの関数、arrays は配列を共有する関数、toplevel はトップレベルの文と定義、
 ;;[ja] tables は表・行の配列・リスト・promise・クロージャを通してベクタを共有する関数、
 ;;[ja] handed は 1 つのベクタを持ち主から持ち主へ渡し、どれか 1 つで書いて別の所で読む短い関数、
-;;[ja] lengths は長さと要素の型の違うベクタや行の配列を渡し合う関数。
+;;[ja] lengths は長さと要素の型の違うベクタや行の配列を渡し合う関数、lists はリストとストリームを作って渡し合う関数。
 ;;[ja] 手書きの試験が思い付かない組み合わせを作るためのもので、翻訳器を変えたら各種類を何本か走らせる。
 
 (require "random-choice.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell))
@@ -267,6 +270,11 @@
           [2 `(if ,(test 1 s) ,a ,(like a s))]
           [1 `(if ,(test 1 s) ,a ,(made))]
           [1 `(cond (,(test 1 s) ,(made)) (,(test 1 s) ,a) (else ,(like a s)))]
+          ;; by a let in an arm, or by a loop
+          [1 (let ([x (name 's)]) `(if ,(test 1 s) (let ((,x ,(value 0 s))) (if (> ,x ,(constant)) ,a ,(like a s))) ,(like a s)))]
+          [1 (let* ([j (name 'j)] [next (name 'next)] [row `(vector-ref m ,j)])
+               (define-values (t found) (if (constant-length? a) (values (test 1 s) (like a s)) (values `(> (vector-ref ,row ,(index s)) ,(constant)) row)))
+               `(let ,next ((,j 0)) (if (= ,j 3) ,a (if ,t ,found (,next (+ ,j 1))))))]
           [1 `(begin ,(statement (- d 1) s) ,a)]
           [1 (let ([x (name 's)]) `(let ((,x ,(value 0 s))) ,(statement (- d 1) (with s #:scalar x)) ,a))]
           [1 (let ([j (name 'j)]) `(do ((,j 0 (+ ,j 1))) ((= ,j 2) ,a) ,(statement (- d 1) (with s #:index j))))]))
@@ -454,7 +462,9 @@
        [2 (values (cons (statement (- depth 1) s) forms) s)]
        [1 (let ([x (name 'x)]) (values (cons `(define ,x ,(value 2 s)) forms) (with s #:scalar x)))]
        [1 (let ([a (name 'a)])
-            (values (cons `(define ,a (,(pick 'make-vector 'ramp) n ,(value 1 s))) forms) (with s #:array a)))])))
+            (values (cons `(define ,a (,(pick 'make-vector 'ramp) n ,(value 1 s))) forms) (with s #:array a)))]
+       [1 (let* ([old (array s)] [a (name (if (constant-length? old) 'ga 'a))]) ; another name
+            (values (cons `(define ,a ,(an-array 1 s old)) forms) (with s #:array a)))])))
   `((define n 40)
     ,@array-helpers
     (define g2 (make-vector 40 0.5))
@@ -498,7 +508,11 @@
     (define (filed! t k v) (hash-set! t k v) v)
     (define (renewed! t k n x) (let ((v (make-vector n x))) (hash-set! t k v) v))
     (define (exchange! t j k) (let ((v (hash-ref t j))) (hash-set! t j (hash-ref t k)) (hash-set! t k v)))
+    (define (keeper v) (lambda () v))
+    (define (promised v) (delay v))
     (define (put! v k x) (vector-set! v k x) x)
+    (define (by-list! m k l v n x) (vector-set! m k (make-vector n x)) (vector-set! (car l) 7 (* 2.0 x)) (vector-ref v 7))
+    (define (by-array! t k o v n x) (hash-set! t k (make-vector n x)) (vector-set! (vector-ref o 1) 7 (* 2.0 x)) (vector-ref v 7))
     (define (start! a b m h n x)
       (do ((i 0 (+ i 1))) ((= i n)) (vector-set! a i (+ x (* 0.25 i))) (vector-set! b i (- 3.0 (* 0.0625 i))))
       (do ((k 0 (+ k 1))) ((= k 4))
@@ -577,13 +591,24 @@
   (if (chance 0.35)
       (choose [2 `(make-vector n ,(constant))]
               [1 `(ramp n ,(constant))]
-              [1 `(vector-copy ,(a-vector 0 s))])
+              [1 `(vector-copy ,(a-vector 0 s))]
+              [1 `(if ,(truth s) ,(a-vector 0 s) (begin ,(change 0 s) (make-vector n ,(constant))))])
       (a-vector d s)))
 ;; what set! gives a name, with the number X to make it of
 (define (another-vector x s) (if (chance 0.3) `(ramp n ,x) (vector-to-keep 0 s)))
 (define (amount s)
-  (choose [2 (constant)] [1 'x] [3 `(vector-ref ,(a-vector 0 s) ,(random 40))] [1 `(* 0.125 (digest ,(a-vector 0 s) n))]
-          [1 `(put! ,(a-vector 0 s) ,(random 40) ,(constant))]))
+  (choose [2 (constant)] [1 'x] [3 `(vector-ref ,(a-vector 0 s) ,(random 40))] [1 `(* 0.125 (digest ,(vector-to-keep 0 s) n))]
+          [1 `(put! ,(a-vector 0 s) ,(random 40) ,(constant))]
+          [1 (by-two-names s)]))
+;; a function that gives a place another vector while one of its arguments is
+;; the vector from there, and writes that by a holder made for the call
+;;[ja] 引数のベクタの元の場所に別のベクタを入れ、前のベクタには、引数の場所で作った入れ物から書く関数を呼ぶ。
+(define (by-two-names s)
+  (define array? (chance 0.5))
+  (define place `(,(if array? (some-array s) (some-table s)) ,(key s)))
+  (define (one) (if (chance 0.7) (cons (if array? 'vector-ref 'hash-ref) place) (a-vector 0 s)))
+  (define holder (if array? `(list ,(one) ,(one)) (array-of (list (one) (one) (one) (one)))))
+  `(,(if array? 'by-list! 'by-array!) ,@place ,holder ,(one) n ,(constant)))
 (define (truth s) `(,(pick '> '<) (vector-ref ,(a-vector 0 s) ,(random 40)) ,(pick 1.0 4.0 10.0)))
 
 ;; A vector handed from one holder to the next, two or three times, then
@@ -683,6 +708,10 @@
       [1 (with-new 'list 'l (lambda () (new-list s)))]
       [1 (with-new 'promise 'p (lambda () `(delay ,(vector-to-keep (- d 1) s))))]
       [1 (with-new 'function 'f (lambda () `(lambda () ,(vector-to-keep (- d 1) s))))]
+      ;; ... that keeps a name whose scope has ended
+      [1 (let ([kind (pick 'promise 'function)] [v (name 'v)] [e (a-vector 0 s)])
+           (define kept (if (eq? kind 'promise) `(delay ,v) `(lambda () ,v)))
+           (with-new kind 'f (lambda () (pick `(let ((,v ,e)) ,kept) `(,(if (eq? kind 'promise) 'promised 'keeper) ,e)))))]
       [1 `(if ,(truth s) ,(sub) ,(sub))]
       [1 `(when ,(truth s) ,@(two))]
       [2 (let ([k (name 'k)]) `(do ((,k 0 (+ ,k 1))) ((= ,k 4)) ,@(two (add s 'key k k))))]
@@ -694,6 +723,11 @@
               (if (< ,k 3)
                   (begin ,(sub (add s1 'key k)) (,next (+ ,k 1) ,(vector-to-keep 0 s1)))
                   (put! ,v ,(random 40) 1.0))))]
+      ;; a walk through a vector, or through the vectors of an array or a list, which may get others meanwhile
+      [2 (let ([v (name 'v)] [x (name 'x)])
+           `(let ((,v (vector-map (lambda (,x) ,(sub) (+ ,x ,(constant))) ,(a-vector 0 s)))) ,@(two (add s 'vector v v))))]
+      [1 (let ([v (name 'v)] [listed? (and (positive? (some s 'list 1)) (chance 0.5))])
+           `(,(if listed? 'for-each 'vector-for-each) (lambda (,v) ,@(two (add s 'vector v v))) ,(if listed? (any s 'list) (some-array s))))]
       ;; ... and one in an expression
       [1 (let* ([k (name 'k)] [v (name 'v)] [next (name 'next)] [s1 (add (add s 'vector v v) 'key k)])
            (define (after-use e) (if (chance 0.3) e `(begin ,(if (chance 0.6) `(twice! ,v n) (change 0 s1)) ,e)))
@@ -785,7 +819,9 @@
    [1 (values (lambda (x u) `(map (lambda (r) r) (list ,x ,u))) first)]
    [1 (let ([f (helper 'filed '(a) '(let ((t (make-hash))) (hash-set! t 0 a) t))]) (values (lambda (x u) `(,f ,x)) (lambda (h) `(hash-ref ,h 0))))]
    [1 (values (lambda (x u) `(delay ,x)) (lambda (h) `(force ,h)))]
-   [1 (values (lambda (x u) `(lambda () ,x)) (lambda (h) `(,h)))]))
+   [1 (values (lambda (x u) `(lambda () ,x)) (lambda (h) `(,h)))]
+   [1 (let ([f (helper 'keeper '(a) '(lambda () a))]) (values (lambda (x u) `(,f ,x)) (lambda (h) `(,h))))]
+   [1 (let ([q (name 'q)]) (values (lambda (x u) `(let ((,q ,x)) (delay ,q))) (lambda (h) `(force ,h))))]))
 ;; One way on for the vector X: where it is then, the variables there are,
 ;; and what puts the forms that come after into it.
 (define (way-on x names)
@@ -966,6 +1002,194 @@
                (newline)))
         0))))
 
+;;;; ---- lists and streams ----
+
+;; Functions that make lists and streams, take them apart and hand them on: of
+;; integers, of reals and of vectors of three reals.  Lists begin and end as
+;; '(), are made by recursion, by loops, by map, by local functions that call
+;; one another, and stand in variables of the top level, in a table and in a
+;; vector, where a function called may put others while they are gone through.
+;; A stream's rest is (delay E) in one program and (lambda () E) in another.
+;; The kinds: i, r and v are an integer, a real and a vector, li a list of
+;; integers, si a stream of them, and so on.
+;;[ja] 整数・実数・長さ 3 のベクタのリストとストリームを作り、ほどき、渡し合う関数。リストは '() で始まるか終わり、
+;;[ja] 再帰、ループ、map、互いに呼び合う局所関数で作る。大域変数・表・ベクタに入れたリストは、たどっているあいだに
+;;[ja] 呼び出した関数が差し替えることもある。ストリームの残りは、プログラムごとに (delay E) か (lambda () E) で書く。
+(define rest-by 'delay)
+(define (later e) (if (eq? rest-by 'delay) `(delay ,e) `(lambda () ,e)))
+(define (rest-of e) (if (eq? rest-by 'delay) `(force (cdr ,e)) `((cdr ,e))))
+(define (kind-of prefix t) (string->symbol (format "~a~a" prefix t)))
+(define (with-type base t) (string->symbol (format "~a-~a" base t)))   ; the helper for elements of the type T
+
+(define (of-kind kind d s)
+  (case kind
+    [(i r v) (an-element kind d s)]
+    [(li lr lv) (a-list (type-in kind) d s)]
+    [else (a-stream (type-in kind) d s)]))
+(define (type-in kind) (string->symbol (substring (symbol->string kind) 1)))
+(define (few s) (choose [3 (+ 1 (random 4))] [(some s 'i 1) `(modulo ,(any s 'i) 4)]))   ; how many elements
+(define (list-test s)
+  (choose
+   [2 `(,(pick '< '>) ,(an-element 'i 0 s) ,(random 9))]
+   [1 `(,(pick 'null? 'pair?) ,(a-list (pick 'i 'r 'v) 0 s))]
+   [1 `(even? ,(an-element 'i 0 s))]))
+;; a call of one of the functions made so far whose value is of the KIND
+(define (calls-for kind weight) (if (findf (lambda (g) (eq? (cadr g) kind)) signatures) weight 0))
+(define (call-for kind d s)
+  (match-define (list* f _ kinds) (one-of (filter (lambda (g) (eq? (cadr g) kind)) signatures)))
+  (cons f (map (lambda (kind) (of-kind kind (- d 1) s)) kinds)))
+
+(define (an-element t d s)
+  (define (sub [t t]) (an-element t (- d 1) s))
+  (define (items [t t]) (a-list t (- d 1) s))
+  (define deep (if (> d 0) 1 0))
+  (define x (name 'x))
+  (define a (name 'a))
+  (define (fold t) `(fold ,(pick 'max '+ `(lambda (,x ,a) (+ ,x (* 0.5 ,a)))) ,(if (eq? t 'i) 0 0.0) ,(items t)))
+  (choose
+   [(some s t 5) (any s t)]
+   [3 (case t [(i) (random 9)] [(r) (constant)] [(v) `(vector ,(sub 'r) ,(constant) ,(constant))])]
+   [(* 2 deep) `(,(with-type 'first t) ,(items))]
+   [deep `(,(with-type 'first-of-stream t) ,(a-stream t (- d 1) s))]
+   [(calls-for t (* 2 deep)) (call-for t d s)]
+   [(* 2 deep) `(let ((,x ,(sub))) ,@(list-acts 1 (- d 1) (add s t x)) ,(an-element t (- d 1) (add s t x)))]
+   [(if (eq? t 'v) 0 (* 2 deep)) `(+ ,(sub) ,(sub))]
+   [(if (eq? t 'v) 0 (* 2 deep)) `(,(with-type 'sum t) ,(items))]
+   [(if (eq? t 'i) deep 0) `(,(let ([t (pick 'i 'r 'v)]) (with-type 'count t)) ,(items (pick 'i)))]
+   [(if (eq? t 'r) deep 0) `(vector-ref ,(sub 'v) ,(random 3))]))
+
+(define (a-list t d s)
+  (define (sub [s s]) (a-list t (- d 1) s))
+  (define (item [s s] [t t]) (an-element t (- d 1) s))
+  (define deep (if (> d 0) 1 0))
+  (define-values (x k acc go og) (values (name 'x) (name 'k) (name 'acc) (name 'go) (name 'og)))
+  (define in (add s 'i k))
+  (choose
+   [(some s (kind-of 'l t) 5) (any s (kind-of 'l t))]
+   [2 `(quote ())]
+   [2 `(list ,@(for/list ([_ (+ 1 (random 3))]) (an-element t 0 s)))]
+   [1 (pick `(hash-ref ,(with-type 'table t) ,(random 3) '()) `(vector-ref ,(with-type 'lists t) ,(random 2)))]
+   [(* 3 deep) `(cons ,(item) ,(sub))]
+   [deep `(append ,(sub) ,(sub))]
+   [(* 2 deep) `(if ,(list-test s) ,(sub) ,(sub))]
+   [deep `(,(with-type 'rest t) ,(sub))]
+   [deep `(,(with-type 'reversed t) ,(sub))]
+   [(* 2 deep) `(,(with-type 'take t) ,(a-stream t (- d 1) s) ,(few s))]
+   [(calls-for (kind-of 'l t) (* 3 deep)) (call-for (kind-of 'l t) d s)]
+   [(* 2 deep) (let ([t2 (pick 'i 'r 'v)])
+                 `(map (lambda (,x) ,@(list-acts 1 0 (add s t2 x)) ,(item (add s t2 x))) ,(a-list t2 (- d 1) s)))]
+   [(if (eq? t 'v) 0 deep) `(map - ,(sub))]
+   [deep `(,(with-type 'keep t) (lambda (,x) ,(list-test (add s t x))) ,(sub))]
+   [(* 2 deep) `(let ,go ((,k 0) (,acc ,(pick ''() (sub)))) (if (>= ,k ,(few s)) ,acc (,go (+ ,k 1) (cons ,(item (add in (kind-of 'l t) acc)) ,acc))))]
+   [(* 2 deep) `(let ,go ((,k 0)) (if (>= ,k ,(few s)) ,(pick ''() (sub)) (cons ,(item in) (,go (+ ,k 1)))))]
+   [(* 2 deep) `(let ((,acc '())) (do ((,k 0 (+ ,k 1))) ((>= ,k ,(few s))) (set! ,acc (cons ,(item (add in (kind-of 'l t) acc)) ,acc))) ,acc)]
+   [deep `(let ()
+            (define (,go ,k) (if (<= ,k 0) '() (cons ,(item in) (,og (- ,k 1)))))
+            (define (,og ,k) (if (<= ,k 0) '() (cons ,(item in) (,go (- ,k 1)))))
+            (,go ,(few s)))]
+   [(* 2 deep) `(let ((,acc ,(sub))) ,@(list-acts 2 (- d 1) (add s (kind-of 'l t) acc)) ,(sub (add s (kind-of 'l t) acc)))]))
+
+(define (a-stream t d s)
+  (define (sub [s s]) (a-stream t (- d 1) s))
+  (define (item [s s] [d (- d 1)]) (an-element t d s))
+  (define deep (if (> d 0) 1 0))
+  (define-values (x k n go z) (values (name 'x) (name 'k) (name 'n) (name 'go) (name 'z)))
+  (define in (add s 'i k))
+  (choose
+   [(some s (kind-of 's t) 5) (any s (kind-of 's t))]
+   [2 `(,(with-type 'from t) ,(an-element t 0 s))]
+   [(* 2 deep) `(cons ,(item) ,(later (sub)))]
+   [deep `(cons ,(item) ,(later ''()))]
+   [deep `(if ,(list-test s) ,(sub) ,(sub))]
+   [deep `(if ,(list-test s) '() ,(sub))]
+   [(calls-for (kind-of 's t) (* 2 deep)) (call-for (kind-of 's t) d s)]
+   [(* 2 deep) `(let ,go ((,k ,(random 3))) (cons ,(item in 0) ,(later `(,go (+ ,k 1)))))]
+   [(* 2 deep) `(let ,go ((,k 0)) (if (>= ,k ,(+ 1 (random 4))) '() (cons ,(item in 0) ,(later `(,go (+ ,k 1))))))]
+   [(* 2 deep) `(let () (define (,go ,x ,k) (cons ,x ,(later `(,go ,(item (add in t x) 0) (+ ,k 1))))) (,go ,(item) 0))]
+   [(* 2 deep) (let ([t2 (pick 'i 'r)])
+                 `(let ,go ((,z ,(a-stream t2 (- d 1) s)))
+                    (if (null? ,z) '() (let ((,x (car ,z))) (cons ,(item (add s t2 x) 0) ,(later `(,go ,(rest-of z))))))))]
+   [deep `(let ((,n ,(an-element 'i 0 s))) (let ,go ((,k 0)) (set! ,n (+ ,n 1)) (cons ,(item (add in 'i n) 0) ,(later `(,go (+ ,k 1))))))]
+   [deep `(let ((,z ,(sub))) ,(sub (add s (kind-of 's t) z)))]))
+
+;; Statements: a list, or a vector in one, gives way to another.  Not more
+;; than six elements stay where they are kept, so that nothing grows without end.
+(define (list-acts most d s)
+  (for/list ([_ (random (+ most 1))])
+    (define t (pick 'i 'r 'v))
+    (define (short) `(,(with-type 'short t) ,(a-list t d s)))
+    (define x (name 'x))
+    (choose
+     [2 `(set! ,(with-type 'top t) ,(short))]
+     [1 `(hash-set! ,(with-type 'table t) ,(random 3) ,(short))]
+     [1 `(vector-set! ,(with-type 'lists t) ,(random 2) ,(short))]
+     [2 `(vector-set! ,(an-element 'v 0 s) ,(random 3) ,(an-element 'r 0 s))]
+     [(if (> d 0) 2 0) `(for-each (lambda (,x) ,@(list-acts 1 0 (add s t x)) (set! ,(with-type 'top t) (,(with-type 'short t) (cons ,x ,(with-type 'top t))))) ,(a-list t (- d 1) s))]
+     [(if (> d 0) 1 0) `(for-each (lambda (,x) (vector-set! ,x ,(random 3) ,(an-element 'r 0 (add s 'v x)))) ,(a-list 'v (- d 1) s))])))
+
+(define (list-helpers t zero)
+  (define (h base) (with-type base t))
+  (define next (case t [(i) '(+ x 1)] [(r) '(* 0.5 x)] [(v) '(vector (+ 1.0 (vector-ref x 0)) (vector-ref x 1) 0.25)]))
+  (define seen (if (eq? t 'v) '((display (vector-ref x 0)) (display " ") (display (vector-ref x 1))) '((display x))))
+  `((define (,(h 'first) l) (if (null? l) ,zero (car l)))
+    (define (,(h 'rest) l) (if (null? l) '() (cdr l)))
+    (define (,(h 'count) l) (if (null? l) 0 (+ 1 (,(h 'count) (cdr l)))))
+    (define (,(h 'reversed) l) (let loop ((l l) (acc '())) (if (null? l) acc (loop (cdr l) (cons (car l) acc)))))
+    (define (,(h 'keep) f l) (cond ((null? l) '()) ((f (car l)) (cons (car l) (,(h 'keep) f (cdr l)))) (else (,(h 'keep) f (cdr l)))))
+    (define (,(h 'short) l) (let loop ((l l) (k 0)) (if (or (null? l) (= k 6)) '() (cons (car l) (loop (cdr l) (+ k 1))))))
+    (define (,(h 'show) l) (for-each (lambda (x) ,@seen (display " ")) l) (display "| "))
+    (define (,(h 'from) x) (cons x ,(later `(,(h 'from) ,next))))
+    (define (,(h 'first-of-stream) z) (if (null? z) ,zero (car z)))
+    (define (,(h 'take) z n) (if (or (null? z) (<= n 0)) '() (cons (car z) (,(h 'take) ,(rest-of 'z) (- n 1)))))
+    ,@(if (eq? t 'v) '() `((define (,(h 'sum) l) (do ((l l (cdr l)) (s ,zero (+ s (car l)))) ((null? l) s)))))))
+(define (lists count depth)
+  (set! signatures '())
+  (set! rest-by (pick 'delay 'lambda))
+  (define zeros '((i 0) (r 0.0) (v (vector 0.5 0.25 0.125))))
+  (define top (for/fold ([s (hash)]) ([t '(i r v)]) (hash-set* s t '() (kind-of 'l t) (list (with-type 'top t)) (kind-of 's t) '())))
+  (define functions
+    (for/list ([k count])
+      (define f (string->symbol (format "f~a" k)))
+      (define result (pick 'i 'r 'li 'lr 'lv 'si 'sr 'sv))
+      (define kinds (for/list ([_ (+ 1 (random 2))]) (pick 'i 'r 'v 'li 'lr 'lv 'si 'sr 'sv)))
+      (define names (for/list ([kind kinds]) (name (case kind [(i r) 'n] [(v) 'v] [(li lr lv) 'l] [else 'z]))))
+      (define s (for/fold ([s top]) ([kind kinds] [n names]) (add s kind n)))
+      (begin0 `(define (,f ,@names) ,@(list-acts 1 1 s) ,(of-kind result depth s))
+              (set! signatures (cons (list* f result kinds) signatures)))))
+  (define (fresh kind)
+    (case kind
+      [(i) (random 9)]
+      [(r) (constant)]
+      [(v) `(vector ,(constant) ,(constant) ,(constant))]
+      [(li lr lv) (pick ''() `(list ,@(for/list ([_ 3]) (fresh (type-in kind)))))]
+      [else `(,(with-type 'from (type-in kind)) ,(fresh (type-in kind)))]))
+  `((define (fold f a l) (if (null? l) a (fold f (f (car l) a) (cdr l))))
+    ,@(append-map (lambda (z)
+                    (define t (car z))
+                    `(,@(list-helpers t (cadr z))
+                      (define ,(with-type 'top t) '())
+                      (define ,(with-type 'table t) (make-hash))
+                      (define ,(with-type 'lists t) (vector '() (list ,(fresh t))))))
+                  zeros)
+    ,@functions
+    (define (main)
+      ,@(append-map (lambda (g)
+                      (match-define (list* f result kinds) g)
+                      (define call `(,f ,@(map fresh kinds)))
+                      (define t (if (memq result '(i r v)) result (type-in result)))
+                      `(,@(for*/list ([t '(i r v)] #:when (chance 0.5)) `(set! ,(with-type 'top t) ,(fresh (kind-of 'l t))))
+                        ,(case result
+                           [(i r) `(begin (display ,call) (display " | "))]
+                           [(v) `(display (vector-ref ,call 0))]
+                           [(li lr lv) `(,(with-type 'show t) ,call)]
+                           [else `(,(with-type 'show t) (,(with-type 'take t) ,call 5))])
+                        ,@(for/list ([t '(i r v)]) `(,(with-type 'show t) ,(with-type 'top t)))
+                        (,(with-type 'show t) (hash-ref ,(with-type 'table t) ,(random 3) '()))
+                        (,(with-type 'show t) (vector-ref ,(with-type 'lists t) ,(random 2)))
+                        (newline)))
+                    (reverse signatures))
+      0)))
+
 ;;;; ---- one name for several variables ----
 
 ;; The program with the names of most of its local variables out of a few,
@@ -1016,7 +1240,7 @@
 
 ;;;; ---- one program from the kind and the seed ----
 
-(define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed "lengths" several-lengths))
+(define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed "lengths" several-lengths "lists" lists))
 (define (program kind seed count depth)
   (start-with! seed)
   (let* ([p ((hash-ref kinds kind) count depth)]
@@ -1136,7 +1360,7 @@
   (command-line
    #:program "random-programs.rkt"
    #:once-each
-   [("--kind") k "expressions, arrays, toplevel, tables, handed or lengths; else all six" (set! chosen (list (known k kinds)))]
+   [("--kind") k "expressions, arrays, toplevel, tables, handed, lengths or lists; else all seven" (set! chosen (list (known k kinds)))]
    [("--mode") m "plain (the default), omp or cuda" (set! mode (known m modes))]
    [("--print") "write the programs and stop" (set! only-print? #t)]
    [("--count") n "functions, or pairs of top-level forms, in a program (8)" (set! count (natural n))]

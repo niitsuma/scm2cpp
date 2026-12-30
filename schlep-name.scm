@@ -39,6 +39,8 @@
  schlep-name
  schlep-symbol-str
  schlep-symbol
+ library-function-names
+ c-global-name?
  vartype
  proctype
 
@@ -305,10 +307,109 @@
 ;; Global functions of the C library that the generated code sees through
 ;; the standard headers and that no Scheme builtin of the subset emits:
 ;; a program's own rand would otherwise redeclare ::rand, which only
-;; compiled while both happened to return int.
+;; compiled while both happened to return int.  And macros of theirs.
 (define c-library-names
   '("rand" "srand" "time" "clock" "malloc" "calloc" "realloc" "free"
-    "printf" "puts" "putchar" "getchar"))
+    "printf" "puts" "putchar" "getchar"
+    "assert" "errno" "offsetof" "EOF" "NULL" "NAN" "INFINITY" "BUFSIZ" "RAND_MAX" "EDOM" "ERANGE" "M_PI" "M_E"
+    "CHAR_BIT" "INT_MAX" "INT_MIN" "LONG_MAX" "LONG_MIN" "FLT_MAX" "FLT_MIN" "FLT_EPSILON" "DBL_MAX" "DBL_MIN" "DBL_EPSILON"))
+
+;; What the headers of the generated code have at global scope: the functions of
+;; the C library, a few types and namespaces.  A name of the program's top level
+;; that is one of these goes by NAME_scm (own-functions-apart, rewrite-cxx.scm):
+;; a variable (define gamma 0.5) and a function (define (std v) ..) do not
+;; compile, and (close 3) was the library's close, which takes an int.  Inside a
+;; function the program's name hides the library's.  (Left out: the functions for
+;; wide characters, and most of what Linux adds.)
+;;[ja] 生成コードのヘッダが大域に持つ名前(C ライブラリの関数、型、名前空間)。トップレベルの変数や関数が同じ名前だと、
+;;[ja] コンパイルできないか、黙ってライブラリの関数が呼ばれるので、NAME_scm と書く。関数の中の名前は、そのままでよい。
+(define c-global-names
+  (string-split "
+    abi abort abs access acct acos acosh acospi alarm aligned_alloc alloca asctime asin asinh asinpi
+    at_quick_exit atan atan2 atan2pi atanh atanpi atexit atof atoi atol basename bcmp bcopy boost brk
+    bsearch bzero canonicalize cbrt ceil chdir chown chroot clearenv clearerr clone close close_range
+    compoundn copysign cos cosh cospi crypt ctime daemon daylight difftime div drand48 drem dup dup2 dup3
+    environ erf erfc errno execl execle execlp execv execve execvp execvpe exit exp exp10 exp10m1 exp2
+    exp2m1 expm1 fabs fadd fchdir fchown fclose fcloseall fdatasync fdim fdiv fdopen feof ferror fflush ffs
+    fgetc fgetpos fgets fileno finite flockfile floor fma fmax fmaximum fmaxmag fmin fminimum fminmag fmod
+    fmul fopen force fork fprintf fputc fputs fread freopen frexp fscanf fseek fseeko fsetpos fsqrt fsub
+    fsync ftell ftello ftruncate ftrylockfile funlockfile fwrite gamma gcvt getc getcpu getcwd getenv getgid
+    getgroups gethostid gethostname getline getloadavg getlogin getopt getpagesize getpass getpgid getpgrp
+    getpid getppid getsid gettid getuid getw getwd gmtime group_member hypot ilogb index initstate isalnum
+    isalpha isascii isatty isblank iscanonical iscntrl isctype isdigit iseqsig isgraph islower isprint
+    ispunct issignaling isspace isupper isxdigit iszero j0 j1 jn labs lchown ldexp ldiv lgamma link llabs
+    lldiv llogb llrint llround localeconv localtime lockf log log10 log10p1 log1p log2 log2p1 logb logp1
+    lrint lround lseek make_promise mblen mbstowcs mbtowc memccpy memchr memcmp memcpy memmem memmove
+    mempcpy memrchr memset mktemp mktime modf nan nanosleep nearbyint nextafter nextdown nexttoward nextup
+    nice on_exit optarg opterr optind optopt pause pclose perror pipe pipe2 popen pow pow10 pown powr pread
+    profil promise putc putenv putw pwrite qsort quick_exit random rawmemchr read readlink realpath
+    remainder remove remquo rename revoke rewind rindex rint rmdir rootn round roundeven rsqrt sbrk scalb
+    scalbln scalbn scanf sched_yield scm2cpp select setbuf setgid setlogin setns setpgid setpgrp setsid
+    setstate setuid setvbuf signgam significand sin sincos sinh sinpi sleep snprintf sprintf sqrt srandom
+    sscanf std stderr stdin stdout stpcpy stpncpy strcasecmp strcasestr strcat strchr strchrnul strcmp
+    strcoll strcpy strcspn strdup strerror strftime strlcpy strlen strncasecmp strncat strncmp strncpy
+    strndup strnlen strpbrk strptime strrchr strsep strsignal strspn strstr strtod strtof strtok strtol
+    strverscmp strxfrm swab symlink sync syscall system tan tanh tanpi tempnam tgamma timegm timelocal
+    timer_create timer_delete timezone tmpfile tmpnam toascii tolower toupper trunc truncate ttyname tzname
+    tzset uabs ualarm uint ulabs ullabs ulong ungetc unlink unsetenv unshare ushort usleep valloc vfork
+    wider_number write y0 y1 yn"))
+;; ... those for floats, cosf, and long doubles, logl, and under --cuda the functions of CUDA's headers
+(define (c-global-name? s)
+  (or (member s c-global-names)
+      (match (regexp-match #px"^(.+)[fl]$" s) [(list _ base) (member base c-global-names)] [_ #f])
+      (and (equal? (getenv "SCM2CPP_PARALLEL") "cuda") (regexp-match? cuda-header-functions s))))
+(define cuda-header-functions
+  #px"^(all|any|ballot|clock64|d(add|mul|sub)|erfc?inv|erfcx|fdivide|h2?(ceil|cos|floor|log(2|10)?|exp(2|10)?|rcp|rint|rsqrt|sin|sqrt|tanh|trunc)|(ll|u|ull)?(max|min)|r?norm([34]d)?|normcdf(inv)?|rcbrt|rhypot|sincospi)$")
+
+;; Functions of std, Boost and scm2cpp.hpp that take a vector, a list, a string or
+;; a function: C++ looks for the function of a call in the namespaces of its
+;; arguments as well, so (insert t 0 k), t a list, was boost::fusion::insert, and
+;; (end v) an iterator.  A program's function under one of these names is called
+;; by ::name there (callee-name, scm2cpp-match.scm).  From clang's list of what
+;; scm2cpp.hpp and the headers of the generated code declare, and scm2cpp-cublas.hpp.
+;;[ja] std、Boost、scm2cpp.hpp にある、ベクタ・リスト・文字列・関数を受け取る関数の名前。C++ は、引数の型の名前空間も
+;;[ja] 探すので、プログラムの関数がこの名前だと、そちらが呼ばれることがある。そういう呼び出しは ::name と書く。
+(define library-function-names
+  '("accumulate" "addressof" "adjacent_difference" "adjacent_find" "advance" "advance_c" "align"
+    "all" "all_of" "any" "any_of" "append" "apply" "as_const" "as_list" "as_vector" "at" "at_c"
+    "at_key" "back" "back_inserter" "begin" "binary_search" "bind" "box_made" "car" "car_pointer"
+    "cbegin" "cdr" "cend" "clamp" "clear" "combine" "cons" "convert" "copied" "copy"
+    "copy_backward" "copy_if" "copy_n" "count" "count_if" "crbegin" "cref" "crend" "data"
+    "declval" "deref" "deref_data" "destroy" "destroy_at" "destroy_n" "distance" "download"
+    "dynamic_wind" "each_element" "emplace" "emplace_back" "empty" "end" "equal" "equal_elements"
+    "equal_entries" "equal_lists" "equal_range" "equal_to" "erase" "erase_key" "error"
+    "error_irritants" "exchange" "exclusive_scan" "fill" "fill_n" "filled_array" "filter"
+    "filter_if" "find" "find_end" "find_first_of" "find_if" "find_if_not" "flatten" "fold"
+    "for_each" "for_each_n" "forward" "forward_as_tuple" "front" "front_inserter" "generate"
+    "generate_n" "get" "get_c_array" "get_number" "get_optional_value_or" "getline" "greater"
+    "greater_equal" "has_key" "hash_combine" "hash_range" "hash_value" "held_as" "in" "includes"
+    "inclusive_scan" "inner_product" "inplace_merge" "insert" "insert_range" "inserter" "invoke"
+    "iota" "is_eq" "is_equal" "is_eqv" "is_heap" "is_heap_until" "is_list" "is_null" "is_pair"
+    "is_partitioned" "is_permutation" "is_sorted" "is_sorted_until" "iter_fold" "iter_swap" "join"
+    "keep" "launder" "len_of" "less" "less_equal" "lexicographical_compare" "list_as"
+    "list_for_each" "list_map" "list_ref" "list_ref_pointer" "list_tail" "lower_bound" "lv"
+    "make_array" "make_box" "make_cons" "make_from_tuple" "make_heap" "make_integral_image2"
+    "make_list" "make_move_iterator" "make_optional" "make_pair" "make_reverse_iterator"
+    "make_segmented_iterator" "make_shared" "make_single_view" "make_stream" "make_string"
+    "make_tuple" "make_uniform_list" "make_uniform_vector" "make_unique" "max" "max_element"
+    "mem_fn" "memo_get" "merge" "min" "min_element" "minmax" "minmax_element" "mismatch" "move"
+    "move_backward" "move_if_noexcept" "next" "next_permutation" "none" "none_of" "not1" "not2"
+    "not_equal_to" "not_fn" "nth_element" "number_to_string" "one_thing" "optional_attach" "out"
+    "pair" "partial_sort" "partial_sort_copy" "partial_sum" "partition" "partition_copy"
+    "partition_point" "pop_back" "pop_front" "pop_heap" "prev_permutation" "prior" "push_back"
+    "push_front" "push_heap" "random_shuffle" "rbegin" "reduce" "ref" "remove" "remove_copy"
+    "remove_copy_if" "remove_if" "rend" "replace" "replace_copy" "replace_copy_if" "replace_if"
+    "resize_to" "reverse" "reverse_copy" "reverse_fold" "reverse_iter_fold" "rotate" "rotate_copy"
+    "sample" "search" "search_n" "segmented_fold_until" "segments" "set_box" "set_car" "set_cdr"
+    "set_difference" "set_intersection" "set_symmetric_difference" "set_union" "shared_ptr"
+    "shift" "shuffle" "size" "sort" "sort_heap" "stable_partition" "stable_sort" "stod" "stof"
+    "stoi" "stol" "stold" "stoll" "stoul" "stoull" "string_append" "string_copy" "string_downcase"
+    "string_eq" "string_gt" "string_length" "string_lt" "string_ref" "string_to_number"
+    "string_to_symbol" "string_upcase" "substring" "swap" "swap_ranges" "sym_intern" "sym_name"
+    "symbol_to_string" "tie" "to_array" "to_device" "to_string" "to_wstring" "transform"
+    "transform_exclusive_scan" "transform_inclusive_scan" "transform_reduce" "tuple_cat" "unbox"
+    "unique" "unique_copy" "unique_ptr" "upload" "upper_bound" "vector_fill" "vector_for_each"
+    "vector_map" "writable" "zip"))
 
 ;; C++20's keywords and alternative tokens
 (define cxx-keywords

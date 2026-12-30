@@ -200,7 +200,7 @@
       [`(define (,(? symbol? f) . ,ps) ,_ ...) (stands-for! f (cons f ps))]
       [`(define ,(? symbol? x) ,_) (hash-set! globals x #t)]
       [_ (void)]))
-  (define functions (cons 'main (remq 'main (hash-keys callable))))
+  (define functions (cons 'main (remq 'main (remove-duplicates (filter-map (match-lambda [`(define (,(? symbol? f) . ,_) ,_ ...) f] [_ #f]) forms) eq?))))
   (define (function? f) (memq f functions))
   (let find ([e forms])
     (match e

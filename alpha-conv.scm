@@ -51,6 +51,7 @@
 
 (require "list-util.scm")
 (require "cl-util.scm")
+(require (only-in "schlep-name.scm" c-global-name?))
 
 ;(require srfi/1)
 ;(require mzlib/defmacro)
@@ -246,13 +247,15 @@ f64vector	;inexact real
 ;; them starts the search over with the next number.  (Going on with the
 ;; remaining environments only gave out a name the earlier ones held, and
 ;; two variables of a function shared one name and one type.)
-(define (symbol-envs->gensym v env-list [k 1])
+;; TAKEN?: of a name, whether it cannot be used for another reason.
+(define (symbol-envs->gensym v env-list [k 1] [taken? (lambda (s) #f)])
   ;; Decimal digits: a single character overflowed past 9 into ':' ';'
   ;; '<' -- the QAP core has eleven loops over a.
   (let ([g (string->symbol (string-append (symbol->string v) (number->string k)))])
     (if (or (hash-ref alpha-reserved g #f)
+	    (taken? (symbol->string g))
 	    (ormap (lambda (env) (assq g env)) env-list))
-	(symbol-envs->gensym v env-list (+ k 1))
+	(symbol-envs->gensym v env-list (+ k 1) taken?)
 	g)))
 
 ;; (symbol-envs->gensym 'k '(((x . x ) (y . y) ) ((u . u ) (v . v) )  ((a . a ) (b . b) )   ))
@@ -262,13 +265,13 @@ f64vector	;inexact real
 ;; (symbol-envs->gensym 'b '(((x . x ) (b1 . b) ) ((u . u ) (v . v) )  ((a . a ) (b2 . b) )   ))
 ;; => b3
 
-(define (var-envs2gensym v env-list-total)
+(define (var-envs2gensym v env-list-total [taken? (lambda (s) #f)])
   (let ([env-rev-list (map (lambda (l) (map cons-reverse l)) env-list-total)])
   (let loop ([v v] [env-list env-list-total])
     (if (null? env-list) v
 	(if (assq v (car env-list))  
 	    ;(gensym v)
-	    (symbol-envs->gensym v env-rev-list)
+	    (symbol-envs->gensym v env-rev-list 1 taken?)
 	    (loop v (cdr env-list))))))) 
 
 
@@ -504,7 +507,9 @@ f64vector	;inexact real
      [`(let ,(? symbol? v) ,bindings ,E ... )  ;;named let
       ;; the first values are outside the loop: (let loop ((l l)) ..)
       (let* ((firsts (map (lambda (b) (aca (cadr b))) bindings))
-	     (fresh-params  (var-gen-single-env v))
+	     ;; in the value of a top-level variable a loop is a C++ function
+	     ;; beside those of C's headers: y1, of a loop y, is one
+	     (fresh-params (list (cons v (var-envs2gensym v (list env freev env-apend-after) c-global-name?))))
 	     (fresh-vars (fresh-vars-env bindings)))
 	(envup fresh-params) (envup fresh-vars)
 	`(let ,(cdar fresh-params)

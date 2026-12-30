@@ -4,14 +4,16 @@
 ;;;; has (array-macros.scm).  (expand-macros FORMS) is the program without
 ;;;; them: each use is replaced by what it stands for, the definitions are
 ;;;; gone, and all else is as it was written.  LAYER is the macros that are
-;;;; there without a definition.
+;;;; there without a definition.  Two forms of the language itself, case and
+;;;; quasiquote, go with them, and no later stage has to know those.
 ;;;;
 ;;;; A macro is a procedure from a use to a form.  Where a name means the
 ;;;; macro, and which variable a name of the result means, is scope.scm's to
 ;;;; say: a symbol that a macro made (by gensym, or a name in the template of
 ;;;; a define-syntax) is a variable of its own, however it is spelled.
 ;;[ja] プログラムのマクロの展開。自前の定義と、どのプログラムにもある配列と畳み込みの層
-;;[ja] (array-macros.scm)を、使っている所で置き換える。ほかは書かれたまま残す。
+;;[ja] (array-macros.scm)を、使っている所で置き換える。ほかは書かれたまま残す。言語そのものの
+;;[ja] case と準クォートもここで開くので、後の段は知らなくてよい。
 ;;[ja] マクロは「使用の式 -> 式」の手続き。名前がマクロを指すか、結果の中の名前がどの変数を
 ;;[ja] 指すかは scope.scm が決める。マクロが作った記号(gensym、define-syntax の雛形の名前)は、
 ;;[ja] 綴りが何であっても、それだけの変数になる。
@@ -42,10 +44,52 @@
     [(list* 'begin fs) (append-map defined-names fs)]
     [_ '()]))
 
+;; What the two forms stand for.  The oracle's Racket has its own, so they are
+;; not in the layer.  A name in the result is the builtin's, also where the
+;; program has a variable of that name.
+;;[ja] 2 つの形が表すもの。判定役の Racket には元からあるので、共有する層には入れない。
+(define language-macros
+  (hasheq 'case (lambda (use) (case-as-cond use))
+          'quasiquote (lambda (use) (as-list (cadr use)))))
+(define (builtin name) (string->uninterned-symbol name))
+
+;; (case KEY ((1 a) E) .. (else F)): the key gets a name, unless it is one.  A
+;; number compares by =, any other datum by eqv?.
+(define (case-as-cond use)
+  (match use
+    [(list 'case key (and clauses (list (or 'else (? list?)) _ ...)) ..1)
+     #:when (not (memq 'else (map car (drop-right clauses 1))))
+     (define k (if (symbol? key) key (string->uninterned-symbol "scm2cpp-case-key")))
+     (define (same? d)
+       (cond [(number? d) (list (builtin "=") k d)]
+             [else (list (builtin "eqv?") k (if (symbol? d) `(quote ,d) d))]))
+     (define (test data) (match (map same? data) [(list t) t] [ts `(or ,@ts)]))
+     (define choice `(cond ,@(map (lambda (c) (cons (if (list? (car c)) (test (car c)) 'else) (cdr c))) clauses)))
+     (if (symbol? key) choice `(let ((,k ,key)) ,choice))]
+    [_ use]))
+
+;; `(a ,x ,@l): an unquote is the expression, a splice is appended, and
+;; anything else is quoted (a number or a string is itself).
+(define (as-list q)
+  (match q
+    [(list 'unquote e) e]
+    [(? symbol?) `(quote ,q)]
+    ['() ''()]
+    [(? list?)
+     (define (splice? x) (and (pair? x) (eq? (car x) 'unquote-splicing)))
+     (define (one x) (list (builtin "list") (as-list x)))
+     (if (ormap splice? q)
+         ;; the runtime's append takes two lists, so the parts nest
+         (let nest ([parts (map (lambda (x) (if (splice? x) (cadr x) (one x))) q)])
+           (if (null? (cdr parts)) (car parts) (list (builtin "append") (car parts) (nest (cdr parts)))))
+         (cons (builtin "list") (map as-list q)))]
+    [_ q]))
+
 ;; name -> macro: the program's own, and those of the layer that it defines
 ;; nothing in the place of.  What a macro does is Racket's to evaluate.
 (define (macros-of definitions layer globals)
   (define macros (hash-copy layer))
+  (for ([(name macro) language-macros]) (hash-set! macros name macro))
   (for ([name globals]) (hash-remove! macros name))
   (for ([name definers])
     (hash-set! macros name (lambda (use) (error "a macro is defined at the top level, not inside a form"))))
@@ -221,9 +265,21 @@
                 (define (f x) (define (sq y) (- y 1)) (sq x))
                 (define (f x) (let ((sq (lambda (y) (- y 1)))) (sq x)))
                 (define (f x) (let sq ((k x)) (if (= k 0) 0 (sq (- k 1)))))
-                (define (f x) (case x ((sq (sq 1)) '(sq 2)) (else `(sq (sq 3))))))])
+                (define (f x) (eq? x '(sq 2))))])
     (check-equal? (expanded square same) (list same)))
-  (check-equal? (expanded square '(define (f x) `(sq ,(sq x)))) '((define (f x) `(sq ,(* x x)))))
+  (check-equal? (expanded square '(define (f x) (case x ((sq) '(sq 2)) (else `(sq ,(sq x) (sq 3))))))
+                '((define (f x) (cond ((eqv? x 'sq) '(sq 2)) (else (list 'sq (* x x) (list 'sq 3)))))))
+  ;; the key of a case has a name of its own, counted in each function, unless
+  ;; it is one; the names in what a form stands for are the builtins'
+  (check-equal? (expanded '(define (f x) (case (h x) ((1) 2) (else 3)))
+                          '(define (g x) (case (h x) ((4 b) 2) (else (case (k x) ((#\a) 1) (else `()))))))
+                '((define (f x) (let ((scm2cpp-case-key1 (h x))) (cond ((= scm2cpp-case-key1 1) 2) (else 3))))
+                  (define (g x)
+                    (let ((scm2cpp-case-key1 (h x)))
+                      (cond ((or (= scm2cpp-case-key1 4) (eqv? scm2cpp-case-key1 'b)) 2)
+                            (else (let ((scm2cpp-case-key2 (k x))) (cond ((eqv? scm2cpp-case-key2 #\a) 1) (else '())))))))))
+  (check-equal? (expanded '(define (f list l) `(1 ,list ,@l (a "b"))))
+                '((define (f list_2 l) (append (list 1) (append (list list_2) (append l (list (list 'a "b"))))))))
   ;; a variable of the template beside one of its name in the use
   (define swap '(define-syntax-rule (swap! a b) (let ((tmp a)) (set! a b) (set! b tmp))))
   (check-equal? (expanded swap '(define (f tmp x) (swap! tmp x)))

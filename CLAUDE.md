@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=464 FAIL=0 (398 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=479 FAIL=0 (413 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -373,7 +373,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=464 FAIL=0 (398 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=479 FAIL=0 (413 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -386,9 +386,9 @@ there). New subset features get a case under `probe/` and a line in
 names its rounds. `scm2cpp-match.scm` carries `module+ test`
 submodules (`raco test scm2cpp-match.scm`, the suite's `match-unit`)
 for the examples.  The number of a type that is left open
-(`Unknown_type1Type`) is counted in each top-level form, and so is that
-of a name that `case` makes; that of a closure's struct (`lambda734`) is
-not, so a check leaves it out.
+(`Unknown_type1Type`) is counted in each top-level form, and that of a
+name that a macro or a `case` makes in each function; that of a closure's
+struct (`lambda734`) is not, so a check leaves it out.
 `scribblings/scm2cpp.scrbl` is the manual of the provided interface
 (`read-source-forms`, `scm2cpp-match-list`, ...); its `eval:check`
 examples run when it is built (`raco scribble --dest DIR
@@ -425,7 +425,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    spelled `k1`, `k2`, .. as counted in each function: the C++ of a
    function does not depend on what stands around it.  What a macro wants
    evaluated once it gives a name; one that makes no difference goes again
-   (`without-idle-names`), and the loop reads as if written by hand.  The oracle shares
+   (`without-idle-names`), and the loop reads as if written by hand.  `case` and
+   quasiquote are opened with them, into `cond` and `list`, so no later pass
+   needs a clause for either.  The oracle shares
    the layer's definitions and nothing else of this: Racket expands there.
 2. **What C++ would read differently** (`same-in-cxx`, `rewrite-cxx.scm`)
    -- source-to-source passes on the expanded program, each leaving it
@@ -436,40 +438,56 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    definition that stands after a statement of the top level (C++ gives
    the globals their values before `main` runs), constant arithmetic beyond
    32 bits, a list spelled by `cons` (`list-elements`), a table made in the
-   middle of an expression (`tables-by-name`), a function that hands back
+   middle of an expression (`tables-by-name`), a lambda called where it
+   stands (`lambdas-on-the-spot`: a `let`), a function that hands back
    its own argument or a top-level vector (a copy in C++: the call is
-   rewritten to name the vector; a function that gives one of several is
-   left to `held-vectors.scm`, below), a copy of a vector made for it, or of
+   rewritten to name the vector, by a name given before the call where
+   that may put another one in its place; a function that gives one of
+   several is left to `held-vectors.scm`, below), a `hash-ref` whose default
+   is a vector that has a name (`entries-or-vectors`: a choice between the
+   entry and that vector), a copy of a vector made for it, or of
    a choice (`copies-where-made`: that vector, or a choice between copies), a
    second name for a vector given by
    a `define` or
    in the middle of an expression (`names-by-let`: a `let` around what
-   uses it, the statements of its value before that), a vector, row or
+   uses it, the statements of its value before that; where a loop, or a `let`
+   in an arm of a test, chooses the vector, its number comes first and the
+   name stands for the vector of that number, `by-number`; an array that is
+   chosen has a name before one of its rows is taken, or, where the row is
+   stored or given back, the row is chosen, `rows-of-choices`), a vector, row or
    list that a function called replaces while a name still stands for the
-   old one (`keep-replaced-vectors`: the name gets a copy, or, where the
-   vector is written as well, the mark `(scm2cpp-kept V)`, which
+   old one, or while `map`, `for-each` or a loop goes through it
+   (`keep-replaced-vectors`: the name gets a copy, or, where the
+   vector is written as well, or goes on where the name ends, as a value,
+   in a closure or by a `set!`, the mark `(scm2cpp-kept V)`, which
    `closure-boxes.scm` makes a box), a vector parameter that is assigned
    (`assigned-parameters`: it gets a variable), `(or A B)` for its value,
    argument order (`order-arguments`: C++ has none, so a value that a later
-   argument may change gets a name first; a `let` inside an expression, a
-   lambda called on the spot and a named let that is no `while` there are
-   calls too), names
+   argument may change gets a name first; a `let` inside an expression and
+   a named let that is no `while` there are calls too), names
    C++ would spell alike, a local in a lambda spelled like a top-level
    variable, a global defined after its reader.  They run
    between `resolve-scopes` and `unresolve-scopes` (`scope.scm`), where
    every local binding has a symbol of its own: key a table there by
    the symbol, never by `(function . name)`, and make new names with
-   `gensym` or `scope-respell`.
+   `gensym` or `scope-respell`, one that only an analysis uses with
+   `scope-mark`: the numbers of `gensym` are in the C++.  Which functions
+   `(g x)` may call, `g` being no function's name, is
+   `functions-coming-to`'s to answer.
 2b. **Pre-pass** (`rewrite-named-let` in `rewrite-forms.scm`, with
-   `operator-values`, `lift-letrecs`, `index-repointed-rows`,
-   `assign-convert`, the two passes of `closure-boxes.scm` (below) and
+   `operator-values` (a builtin that is handed on, `(map car l)`: a lambda
+   that calls it), `index-repointed-rows`,
+   `assign-convert` (a variable that a closure has and something assigns: a
+   cell; a loop's variable gets a new one each round), the two passes of
+   `closure-boxes.scm` (below) and
    `one-function-per-vector-shape`, which copies a function called with
    vectors of several element types, one copy per type; the copies are
    written as one C++ template at the very end, on the finished text,
    by `merge-shape-copies` in `shape-templates.scm`, under `-M` too,
    where each C entry calls the template) -- rewrites
    forms so later stages never see them: self-tail named lets become
-   `do` loops, `letrec` of one lambda becomes a named let, `(delay E)`
+   `do` loops, `letrec` of one lambda becomes a named let and one of
+   several the definitions of a body, `(delay E)`
    becomes `(make-promise (lambda () E))`, `let*` becomes nested `let`s.
    When a shape misbehaves in inference or emission, first check whether
    it should be normalised away here instead.
@@ -599,7 +617,10 @@ call (`gram-ridge-solve`); the
    has a length of its own, none where it is given vectors of several
    (`own-name` for a variable, `elements` for the rows of an array and the
    vectors of a list) or a vector that has none itself in the end, when all
-   the calls are read (`close-arguments!`); a parameter is a view of what it is handed, the
+   the calls are read (`close-arguments!`); the empty list, which has a name
+   each time by then (`'(none12)`, `empty-lists-by-name`), is a list of what
+   the lists have that stand where it does, or the end of a stream
+   (`empty-list`); a parameter is a view of what it is handed, the
    elements the same and the length its own (`argument!`), so what a
    function gets elsewhere says nothing of its caller's vector; a
    statement-position `if` does not unify its branches,
@@ -630,10 +651,14 @@ call (`gram-ridge-solve`); the
    it), so **whatever makes an array must `cu::fresh` it**: a dead
    array's mirror may be at the same address (`cuda-declared`,
    `cu::argument` for one made in an argument list, `make_box` for one
-   made in a box).  The brackets go by C++ names: a top-level array that
+   made in a box), and one put into a row, a table or a variable is
+   marked where it is put (`cuda-put?`), by functions that stay on the host,
+   too.  The brackets go by C++ names: a top-level array that
    a called function uses is `::g` where a local variable has its name,
-   and what a statement writes through a variable is marked before the
-   variable is given another box (`cuda-gives-box?`).
+   what a statement writes through a variable is marked before the
+   variable is given another box (`cuda-gives-box?`), and what a bracket
+   names counts as code after the statement (`with-code-after`): a `let`
+   in it that spells a variable so gets a block.
    `SCM2CPP_CUDA_DEBUG=1` synchronises and reports every launch
    and transfer; `SCM2CPP_CUDA_MIN=1` puts every loop on the device,
    which is how a program is tried against Racket. Functions go through `cdeffun`;
@@ -689,7 +714,8 @@ inside `scm2cpp-match.scm`:
   (mutation summaries, `stmt-writes?`, the parallel-loop test). A row
   re-pointed by `set!` only to rows of the same place, or captured, is
   first rewritten to its index (`index-repointed-rows` in
-  `rewrite-forms.scm`, before `assign-convert`); one that cannot be a
+  `rewrite-forms.scm`, before `assign-convert`), unless that array may get
+  another row meanwhile, under this name or any other; one that cannot be a
   reference otherwise -- the name or the array is given another vector,
   the row replaced in scope -- is a copy where nothing can tell, else in a
   box (below).
@@ -712,7 +738,11 @@ inside `scm2cpp-match.scm`:
   a name stands for it is asked before any of that, by
   `keep-replaced-vectors` in `rewrite-cxx.scm`, on places: `(m 1)` is
   `m`'s row 1, `(m 1 j)` an element of it, and the effect of a function is
-  the places it puts something at.
+  the places it puts something at, those whose vector it puts elsewhere,
+  `(m * 1)`, those whose vector it gives on, `(m + 1)`, and those that a
+  closure reads that it gives on, `(m & 1)`: that one may be called at any
+  time.  Whether two places may have one vector is said by their kin, a
+  union over the whole program, not by following every name.
 - **A vector that something other than a name holds**
   (`held-vectors.scm`): a table, a list, a promise, a function's value and
   an array of vectors hold the vector itself in Scheme, a copy in C++.
@@ -722,9 +752,12 @@ inside `scm2cpp-match.scm`:
   out of them is written; an array, a variable that `set!` gives another
   vector, a loop's variable and a function that gives one of its arguments
   only where a copy would give other results (to be compared by `eq?` with
-  a vector that may be the same one counts as well) -- `(make-vector n row)`, a
+  a vector that may be the same one counts as well), and so does a variable
+  of the top level, a C++ variable of its own -- `(make-vector n row)`, a
   row in two arrays, a row that a name stands for when another takes its
-  place -- so that a matrix stays an array of arrays.  An array that no
+  place -- so that a matrix stays an array of arrays.  A copy is the vector
+  itself where no name is used for the original again before that is given
+  another one (`done-with?`): two that change places need no box.  An array that no
   name stands for, made where it is used or given by a call, has a symbol
   of its own in the analysis (`made-arrays`); one that has a vector twice
   (`repeated?`), or gets the rows of an array that has (`twice?`), is a
@@ -733,7 +766,9 @@ inside `scm2cpp-match.scm`:
   union over calls, holders and variables), and is asked again with more
   holders until no copy is left that matters; so is a function given by its
   name to `map` or `for-each` where boxes are handed on, written as a lambda
-  that calls it.  `held-vectors` answers per
+  that calls it.  What a function takes out of one holder and puts into
+  another is asked about after each call of it as well (`put!`): its caller may
+  write the vector then.  `held-vectors` answers per
   binding and per expression (`held-variable?`, `held-gives?`,
   `held-fetch?`, `held-put?`); `closure-boxes.scm` writes the boxes.  A
   function that is itself a value takes and gives none, nor does one that
@@ -753,12 +788,16 @@ inside `scm2cpp-match.scm`:
   box, and the closure holds `a-box`.  Before it `long-lived-closures`
   replaces a call that hands such a vector to a function whose closure
   reads it by the function's body, and makes lambdas of the local functions
-  that live on.  A function whose value is such a vector gives the box
-  (`gives`), so that the caller's writes and the closure's are one
-  vector's; a vector that is just the function's value, a table of closures
-  that read the table, needs none as long as the variable it goes to stays
-  (`moved`).  Where a test or a loop chooses between vectors, all of them
-  have boxes.  What is in a box goes by the box's name in the analyses
+  that live on, but functions of the top level (`OUTER-name`, given what
+  they read; no C entry under `-M`) of those that make the closures which
+  call them, as a stream's loop does, and of those that call one another.
+  A function that may put another into the place it is called from is held
+  while it runs (`scm2cpp-keep`).  A function whose value is such a vector
+  gives the box (`gives`), so that the caller's writes and the closure's are
+  one vector's; a vector that is just the function's value, a table of
+  closures that read the table, needs none as long as the variable it goes
+  to stays (`moved`).  Where a test or a loop chooses between vectors, all of
+  them have boxes.  What is in a box goes by the box's name in the analyses
   (`vref-root`, `value-names`).
 - **Integral images** (`integral-image.scm`, `integ-*`): `-I` recognises box-sum-from-origin
   nests of any rank (the rank is discovered by peeling loops, not
@@ -798,7 +837,7 @@ array names.
 
 Two tools look for what nobody thought of.  `racket
 tools/random-programs.rkt 1-100` makes a hundred small programs of each
-of six kinds, half of them with a few letters for the names of their
+of seven kinds, half of them with a few letters for the names of their
 local variables, translates, compiles and runs them, and compares them
 with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
 on the device; `--print --kind arrays 7`: one program, to look at);
@@ -811,13 +850,16 @@ change to the translator, and make a case of what they find.
 
 ## The subset, when writing Scheme meant for translation
 
-- No union types: "a vector or `#f`" does not translate. Use a
+- No union types: "a vector or `#f`" does not translate, and "a number or
+  `#f`" gets a warning (`meet!` in `type-infer-hm.scm`). Use a
   preallocated buffer plus a 0/1 flag.
 - Several values are returned as a list, `(list vec num)`, taken apart by
   `car`, `cadr`, .. or `(list-ref l 1)`. A pair whose second part is no
-  list, `(cons vec num)`, does not translate, nor does the empty list
-  `'()` as a value. A function that Python calls (`-M`) still takes an
+  list, `(cons vec num)`, does not translate, unless that is a promise or a
+  function: a stream. A function that Python calls (`-M`) still takes an
   out-parameter.
+- `'()` is a list of what the lists have that stand where it does, or the
+  end of a stream; beside a number or a vector it does not translate.
 - Loops are `do` or named `let`; a loop's non-recursive tail is `#f` by
   convention.
 - Arrays are flat with explicit index arithmetic (`(+ (* i n) j)`).
@@ -834,7 +876,15 @@ change to the translator, and make a case of what they find.
   `omp.h` (`omp`, `ompx`: GCC 16 declares them, and `scm2cpp.hpp`
   includes `omp.h` under OpenMP), also in the `-M` wrapper and loader:
   `omp.scm`'s `omp` is `omp_scm`, `lib.omp_scm` in the package.  Under
-  `--cuda` so is a type of CUDA's headers (`half`, `dim3`, `int2`).
+  `--cuda` so is a type of CUDA's headers (`half`, `dim3`, `int2`).  A
+  function or a variable of the top level is `gamma_scm`, `std_scm` under
+  any name that the headers have at global scope (`c-global-names`); inside
+  a function such a name is itself.  The loader has both, `gamma` and
+  `gamma_scm`, and `from_scm` for a word of Python's own (`python-names`).
+  A function that std, Boost or `scm2cpp.hpp` has too (`insert`, `find`,
+  `fill`: `library-function-names`) keeps its name and is called by
+  `::insert(..)` where it is given more than numbers; C++ would look in the
+  namespaces of its arguments as well.
 - Column-major flat matrices indexed `j*n+i` suit kernels whose sweeps
   touch one column at a time (see `examples/kernel-only/`).
 - A definition several programs share is written once and taken by
