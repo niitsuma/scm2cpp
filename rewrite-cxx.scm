@@ -50,7 +50,7 @@
 (provide same-in-cxx note-big-elements
          ;; the passes one by one, for tests
          list-elements empty-lists-by-name tables-by-name idle-sets-out own-functions-apart fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters names-by-let keep-replaced-vectors assigned-parameters cond-results value-or do-results
-         by-rounds? order-arguments effects-in distinct-names locals-off-globals globals-first
+         by-rounds? next-rounds order-arguments effects-in distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
          vref-root vref-depth may-be-same? puts-another? fresh-vector? sexp-has? flatten-symbols param-names names-bound-in arithmetic-heads
          walk-forms walk-in-order map-subexprs program-forms with-forms with-names value-tails vector-variables vector-operators
@@ -1189,7 +1189,7 @@
   (define (vector-name? x) (or (hash-ref vectors x #f) (hash-ref tables x #f)))
   (define bound (make-hasheq))
   (for ([x (names-bound-in (cons 'begin forms))]) (hash-set! bound x #t))
-  (define rounds (make-hasheq))         ; a named let that is a function in C++, not a loop -> its variables
+  (define rounds (make-hasheq))         ; a named let that may be a function in C++ -> its variables
   (walk-forms forms
               (lambda (e)
                 (match e
@@ -2475,9 +2475,9 @@
       (loop)))
   (values effects seen-by?))
 
-;; A named let of which C++ makes a loop: it is called again in one place, the
-;; last thing of a round, and works out the new values one after the other.
-;; Any other is a function, and its calls are calls.
+;; A named let that becomes a do (named-let->do in rewrite-forms.scm): it is
+;; called again in one place, the last thing of a round.  Any other may be a
+;; function in C++, and its calls are calls.
 (define (by-rounds? e)
   (match e
     [(list 'let (? symbol? f) (list (list xs _) ...) (list 'if test arms ...))
@@ -2489,6 +2489,31 @@
 	    [(or (list (? again?) (? free?)) (list (? free?) (? again?))) #t]
 	    [(list (list 'begin (? free?) ... (? again?)) (? literal?) ...) #t]
 	    [_ #f]))]
+    [_ #f]))
+
+;; The calls by which the named let E goes on, each as its arguments, where
+;; every one of them is the last thing of a round: C++ gives the variables their
+;; next values there, in a loop.  #f where E is called, or named, at any other
+;; place.  A loop in the last place of a round may go on with a round of E, too.
+(define (next-rounds e)
+  (match e
+    [(list 'let (? symbol? f) (list (list xs _) ...) es ..1)
+     (define (free? x) (not (sexp-has? x (list f))))
+     (let/ec return
+       (define (last-of es) (if (andmap free? (drop-right es 1)) (at-end (last es)) (return #f)))
+       (define (at-end e)
+	 (match e
+	   [(? free?) '()]
+	   [(list (== f) (? free? as) ...) #:when (= (length as) (length xs)) (list as)]
+	   [(list 'if (? free?) arms ..1) (append-map at-end arms)]
+	   [(list* (or 'when 'unless) (? free?) (? pair? es)) (last-of es)]
+	   [(list (or 'and 'or) (? free?) ... e) (at-end e)]
+	   [(list 'cond (list (? free? cs) es ..1) ...) #:when (not (memq '=> (append* es))) (append-map last-of es)]
+	   [(list 'begin es ..1) (last-of es)]
+	   [(or (list (or 'let 'let*) (? list? (? free?)) es ..1) (list 'let (? symbol?) (? free?) es ..1)) (last-of es)]
+	   [(list* 'do (? free?) (list (? free?) rs ..1) (? free?)) (last-of rs)]
+	   [_ (return #f)]))
+       (last-of es))]
     [_ #f]))
 
 ;; Scheme (Racket) evaluates arguments from left to right; C++ leaves the
@@ -2580,15 +2605,13 @@
       [(? symbol?) (not (or (memq f not-a-call) (hash-ref functions f #f)))]
       [(cons (? symbol? h) _) (not (or (memq h '(lambda let let* letrec)) (hash-ref functions h #f) (scope-local? h)))]
       [_ #f]))
-  ;; LOOPS: those of which C++ makes loops (by-rounds?).  BLOCK?: E is one of
-  ;; the statements of a body, where the names of a let are declarations, one
-  ;; after the other
-  (define (in-order e loops [header? #f] [block? #f])
-    (define (sub x) (in-order x loops header?))
-    (define (statements es) (map (lambda (x) (in-order x loops header? #t)) es))
+  ;; BLOCK?: E is one of the statements of a body, where the names of a let are
+  ;; declarations, one after the other
+  (define (in-order e [header? #f] [block? #f])
+    (define (sub x) (in-order x header?))
+    (define (statements es) (map (lambda (x) (in-order x header? #t)) es))
     (match e
-      [(? by-rounds?) (map-subexprs (lambda (x) (in-order x (cons (cadr e) loops) header?)) e)]
-      ;; the first values of a named let that is a function in C++, or those of
+      ;; the first values of a named let, which may be a function in C++, or those of
       ;; a let in the middle of an expression, are the arguments of a call too
       [(list* 'let (? symbol? n) (list (list xs vs) ...) body)
        (called (lambda (vs) `(let ,n ,(map list xs vs) ,@(map sub body))) (map sub vs) header? (lambda (i) #f)
@@ -2606,11 +2629,10 @@
        #:when (list? rs)
        `(do ,(map (lambda (b)
 		    (if (and (pair? b) (pair? (cdr b)))
-			(list* (car b) (in-order (cadr b) loops header?)
-			       (map (lambda (x) (in-order x loops #t)) (cddr b)))
+			(list* (car b) (sub (cadr b)) (map (lambda (x) (in-order x #t)) (cddr b)))
 			b)) bs)
-	    (,(in-order t loops #t) ,@(map (lambda (x) (in-order x loops header?)) rs))
-	  ,@(map (lambda (x) (in-order x loops header?)) body))]
+	    (,(in-order t #t) ,@(map sub rs))
+	  ,@(map sub body))]
       ;; the row written, (vector-set! (vector-ref m i) j x): its index
       ;; is evaluated before J and X
       [(list (and h (or 'vector-set! 'vector-fill!)) (list 'vector-ref m i) rest ...)
@@ -2620,16 +2642,16 @@
 	 (in-order (if header?
 		       `(begin (define ,a ,i) (,h (vector-ref ,m ,a) ,@rest))
 		       `(let* ((,a ,i)) (,h (vector-ref ,m ,a) ,@rest)))
-		   loops header?))]
+		   header?))]
       ;; ... and the vector that is written or read is fetched before the rest
       ;; (a let in any case: a define would make a copy)
       [(list (and h (or 'vector-ref 'vector-set! 'vector-fill! 'hash-ref 'hash-set! 'hash-has-key?)) x rest ...)
        #:when (another-after? x (append-map effects rest))
-       (let ([a (gensym 'arg)]) (in-order `(let ((,a ,x)) (,h ,a ,@rest)) loops header?))]
+       (let ([a (gensym 'arg)]) (in-order `(let ((,a ,x)) (,h ,a ,@rest)) header?))]
       ;; ... and so is the function called, where an argument gives its place another
       [(cons (? may-be-replaced? f) (? list? args))
        #:when (let ([changes (remq '%io (append-map effects args))]) (and (pair? changes) (seen-by? f changes)))
-       (let ([a (gensym 'arg)]) (in-order `(let ((,a ,f)) (,a ,@args)) loops header?))]
+       (let ([a (gensym 'arg)]) (in-order `(let ((,a ,f)) (,a ,@args)) header?))]
       [(list* (? symbol? h) (? list? args))
        #:when (and (pair? args) (pair? (cdr args)) (not (memq h not-a-call)))
        (define given (map sub args))
@@ -2641,11 +2663,9 @@
 	 (or (puts-all? h) (and (memq h '(vector-set! vector-fill! hash-set!)) (= i (- (length args) 1)))))
        ;; (hash-ref h k d) has h and k twice in C++, and d only where there is no entry
        (define once? (and (eq? h 'hash-ref) (pair? (cddr args))))
-       (if (memq h loops)
-	   (cons h given)
-	   (called (lambda (args) (cons h args)) given header? place? (lambda (i) (takes-vector? h i)) put? #:once? once?))]
+       (called (lambda (args) (cons h args)) given header? place? (lambda (i) (takes-vector? h i)) put? #:once? once?)]
       [_ (map-subexprs sub e)]))
-  (with-forms prog (map (lambda (f) (in-order f '() #f #t)) (program-forms prog))))
+  (with-forms prog (map (lambda (f) (in-order f #f #t)) (program-forms prog))))
 
 ;; Two names of one function, or one of them the program's, that C++
 ;; would spell alike -- a-b and a_b, ok and ok! --: the later one gets
@@ -3003,22 +3023,34 @@
     (check-match (step '(put! (vector-ref m 1) (begin (vector-set! a 0 1.0) (vector-ref a 1))))
                  `(let* ((,r (vector-ref m 1)) (,y (begin (vector-set! a 0 1.0) (vector-ref a 1)))) (put! ,r ,y)))
     (check-match (step '(- (vector-ref a 0) (put! a 2.0))) `(begin (define ,x (vector-ref a 0)) (define ,y (put! a 2.0)) (- ,x ,y))))
-  ;; ... the values that a let in the middle of an expression starts with, or a
-  ;; named let that is a function in C++, one that calls itself in two places;
-  ;; those of a loop are worked out one after the other there
+  ;; ... the values that a let in the middle of an expression or a named let
+  ;; starts with, and those that a named let goes on with: it may be a function
+  ;; in C++
   (let ([tick '(begin (define n 0) (define (tick) (set! n (+ n 1)) n))])
     (define (first-values e) (last (run (append tick `((define (f k) (+ 1 ,e)))))))
     (check-match (first-values '(let ((a (tick)) (b (tick))) (- a b)))
                  `(define (f k) (+ 1 (let ((,a (tick))) (let ((,b (tick))) (- ,a ,b))))))
-    (check-match (first-values '(let lp ((a (tick)) (b (tick))) (cond ((> a k) b) ((= a 2) (lp (+ a 1) b)) (else (lp (+ a 2) b)))))
-                 `(define (f k) (+ 1 (let* ((,x (tick)) (,y (tick))) (let lp ((a ,x) (b ,y)) ,_ ...)))))
-    (for ([e '((let ((a (tick)) (b 2)) (- a b)) (let lp ((a (tick)) (b (tick))) (if (> a k) b (lp (+ a 1) b))))])
-      (check-equal? (first-values e) `(define (f k) (+ 1 ,e)))))
+    (check-equal? (first-values '(let ((a (tick)) (b 2)) (- a b))) '(define (f k) (+ 1 (let ((a (tick)) (b 2)) (- a b)))))
+    (for ([round '((if (> a k) b (lp (+ a 1) b)) (cond ((> a k) b) ((= a 2) (lp (+ a 1) b)) (else (lp (+ a 2) b))))])
+      (check-match (first-values `(let lp ((a (tick)) (b (tick))) ,round))
+                   `(define (f k) (+ 1 (let* ((,x (tick)) (,y (tick))) (let lp ((a ,x) (b ,y)) ,_ ...))))))
+    (check-match (first-values '(let lp ((a 0) (b 0)) (if (> a k) b (lp (+ a 1) (- (tick) (tick))))))
+                 `(define (f k) (+ 1 (let lp ((a 0) (b 0)) (if (> a k) b (lp (+ a 1) (let* ((,x (tick)) (,y (tick))) (- ,x ,y))))))))
+    (check-match (first-values '(let lp ((a 0) (b 0)) (if (> a k) b (lp (+ a (tick)) (+ b (tick))))))
+                 `(define (f k) (+ 1 (let lp ((a 0) (b 0)) (if (> a k) b (let* ((,x (+ a (tick))) (,y (+ b (tick)))) (lp ,x ,y))))))))
   (for ([e '((let lp ((i 0)) (if (= i n) s (lp (+ i 1)))) (let lp ((i 0)) (if (= i n) (lp (+ i 1)) s)) (let lp ((i 0)) (if (< i n) (begin (f i) (lp (+ i 1))) #f))
              (let lp ((i 0)) (if (= i n) s (+ 1 (lp (+ i 1))))) (let lp ((i 0)) (cond ((= i n) s) (else (lp (+ i 1))))) (let lp ((i 0)) (if (= i n) s (begin (f i) (lp (+ i 1)))))
              (let ((i 0)) (if (= i n) s (f (+ i 1)))))]
         [loop? '(#t #t #t #f #f #f #f)])
     (check-equal? (by-rounds? e) loop? (~s e)))
+  ;; the next values of every round, where each stands at the end of one
+  (check-equal? (next-rounds '(let loop ((i 0) (s 0)) (cond ((= i n) s) ((f i) (g i) (loop (+ i 1) s)) (else (let ((j (+ i 2))) (loop j (+ s i)))))))
+		'(((+ i 1) s) (j (+ s i))))
+  (check-equal? (next-rounds '(let loop ((i 0)) (when (< i n) (let in ((j i)) (if (= j 0) (loop (+ i 1)) (in (- j 1))))))) '(((+ i 1))))
+  (check-equal? (next-rounds '(let loop ((i 0)) (or (> i 9) (do ((j 0 (+ j 1))) ((= j 3) (loop (+ i j))) (g j))))) '(((+ i j))))
+  (check-equal? (next-rounds '(let loop ((i 0)) i)) '())
+  (for ([body '((+ 1 (loop (+ i 1))) (begin (loop (+ i 1)) i) (if (loop (+ i 1)) 1 2) (map loop l) (let ((j (loop (+ i 1)))) j) (loop) (f (lambda () (loop i))))])
+    (check-false (next-rounds `(let loop ((i 0)) (if (= i n) i ,body))) (~s body)))
   ;; ... the vector that a table has is fetched first, if the value may put
   ;; another one there; not for a value that only writes into some vector
   (let ([replace! '(define (replace! h) (hash-set! h 1 (vector 2.0)) 1.5)] [put! '(define (put! v) (vector-set! v 0 2.0) 1.5)])

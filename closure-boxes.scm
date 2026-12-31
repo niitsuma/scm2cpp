@@ -93,6 +93,7 @@
   (define bound (make-hasheq))		; variable -> what it is bound to: a loop's to the next ones, too, a parameter to the arguments
   (define given (make-hasheq))		; variable, no parameter -> that, what it is set to, what is put into it
   (define loops (make-hasheq))		; a named let -> #t
+  (define in-rounds (make-hasheq))	; ... of which C++ makes a loop -> its variables
   (define turning (make-hasheq))	; a variable of a loop -> #t
   (define (bind! x vs turns?)
     (for ([v vs]) (add! bound x v) (add! given x v))
@@ -111,6 +112,7 @@
         [(list* 'let (? symbol? f) (list (list xs vs) ...) body)
          (function! f xs body)
          (hash-set! loops f #t)
+         (when (next-rounds e) (hash-set! in-rounds f xs))
          (for ([x xs] [v vs]) (bind! x (list v) #t))]
         [(list* (and h (or 'let 'let* 'letrec 'letrec* 'do)) (list (list* xs vss) ...) _)
          (for ([x xs] [vs vss]) (bind! x vs (eq? h 'do)))]
@@ -184,18 +186,21 @@
     (define fs (functions-of h))
     (append (append-map (lambda (f) (append-map (lambda (x) (as-called x f args)) (of results f))) (filter values fs))
 	    (if (memq #f fs) (append (held h) (append-map held args)) '())))
-  ;; what E, itself, puts into variables: (to . what), ..
+  ;; what E, itself, puts into variables: (to . what), ..  The next values of a
+  ;; loop go to its variables, which stay when all that the round has bound is gone.
   (define pairs (make-hasheq))		; ... each pair made once
   (define (into to y) (hash-ref! (hash-ref! pairs to make-hasheq) y (lambda () (cons to y))))
   (define (put-by e)
     (match e
       [(app put (cons x v)) (map (lambda (y) (into x y)) (held v))]
       [(cons h (? list? args))
-       (for*/list ([f (functions-of h)] #:when f
-		   [p (of puts f)]
-		   [to (cond [(argument (car p) f args) => named-by] [else (list (car p))])]
-		   [y (as-called (cdr p) f args)])
-	 (into to y))]
+       (append
+	(for*/list ([(x a) (in-parallel (hash-ref in-rounds h '()) args)] [y (held a)]) (into x y))
+	(for*/list ([f (functions-of h)] #:when f
+		    [p (of puts f)]
+		    [to (cond [(argument (car p) f args) => named-by] [else (list (car p))])]
+		    [y (as-called (cdr p) f args)])
+	  (into to y)))]
       [_ '()]))
   ;; X, said of F, in the words of a call of it
   (define (argument x f args)
@@ -335,24 +340,25 @@
   (define moved (make-hasheq))		; the variables whose vectors are handed on so -> #t
   (define home (make-hasheq))		; the expressions whose values go to such a variable, or are a scope's value -> #t
   (define (home! v) (for ([t (cons v (value-tails (list v)))]) (hash-set! home t #t)))
-  (define (variables! xs scope)
+  (define (variables! xs scope [nexts '()]) ; NEXTS: a loop's next values, which are there when the round is over
     (define ys (append-map (lambda (x) (let ([from (append-map brought (of bound x))])
 					 (if (or (container? x) (pair? from)) (list (cons x from)) '())))
 			   xs))
     (when (pair? ys)
-      (define after (left scope xs (append-map (lambda (x) (of bound x)) (map car ys))))
+      (define after (append (left scope xs (append-map (lambda (x) (of bound x)) (map car ys))) (append-map held nexts)))
       (define tails (remove-duplicates (value-tails scope) eq?))
       (for* ([l ys] [y l] #:when (memq y after))
 	(if (equal? tails (list (car l))) (hash-set! moved y #t) (read! (list y))))))
   (walk-forms forms
     (lambda (e)
       (match e
-        [(list* 'let (? symbol?) (list (list xs _) ...) scope) (variables! xs scope) (body! scope)]
+        [(list* 'let (? symbol?) (list (list xs _) ...) scope) (variables! xs scope (append* (or (next-rounds e) '()))) (body! scope)]
         [(list* (or 'let 'let*) (list (list xs vs) ...) scope)
 	 (for ([x xs] [v vs] #:unless (hash-ref again x #f)) (home! v))
 	 (variables! xs scope)
 	 (body! scope)]
-        [(list* 'do (list (list* xs _) ...) test scope) (variables! xs (append scope test))]
+        [(list* 'do (list (list* xs vss) ...) test scope)
+	 (variables! xs (append scope test) (append-map (lambda (vs) (if (pair? vs) (cdr vs) '())) vss))]
 	[(list 'define (? symbol? x) v) #:when (not (hash-ref again x #f)) (home! v)]
         [(or (list* 'define (cons _ _) scope) (list* 'lambda _ scope)) (body! scope)]
         [_ (void)])
@@ -1015,6 +1021,14 @@
                 '(define (mk n) (do ((k 0 (+ k 1)) (v-box (scm2cpp-box (make-vector n 1.0)) (scm2cpp-box (step (scm2cpp-unbox v-box)))))
 				    ((= k 3) (lambda (i) (let ((v (scm2cpp-unbox v-box))) (vector-ref v i))))
 				  (let ((v (scm2cpp-unbox v-box))) (fill! v)))))
+  ;; ... and a loop whose next round has the closure: C++ gives the variable its next value then
+  (check-equal? (converted '(define (last-seen l) (let loop ((f (lambda () 0)) (l l)) (if (null? l) (f) (loop (lambda () (car l)) (cdr l))))))
+                '(define (last-seen l) (let loop ((f (lambda () 0)) (l-box (scm2cpp-box (vector-copy l))))
+					 (if (null? (scm2cpp-unbox l-box))
+					     (f)
+					     (loop (lambda () (let ((l (scm2cpp-unbox l-box))) (car l))) (scm2cpp-box (cdr (scm2cpp-unbox l-box))))))))
+  (let ([p '(define (count l) (let loop ((f (lambda () 0)) (l l)) (if (null? l) (f) (+ 1 (loop (lambda () (car l)) (cdr l))))))])
+    (check-equal? (converted p) p))
   ;; a local function given back is a lambda; around its definition, if it calls itself
   (check-equal? (converted '(define (mk) (let ((n 0)) (define (next) (set! n (+ n 1)) n) next)))
                 '(define (mk) (let ((n 0)) (define next (lambda () (set! n (+ n 1)) n)) next)))

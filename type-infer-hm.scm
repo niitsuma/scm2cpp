@@ -483,14 +483,19 @@
 ;;;; ---------------- inference ----------------
 
 ;; The type of the value of E, that of one of two branches, a TT or a TF.  In
-;; statement position one branch may not yield a value: do not force a match.
+;; statement position one branch may not yield a value: do not force a match,
+;; nor let one that is open yet have the type of the other -- in (when (< i n) (if c
+;; (put! v x) (loop (+ i 1)))) the loop gives nothing, and what put! gives is a number.
 (define (either! tt tf e)
+  (define statement? (hash-ref statements e #f))
+  (define (open? t) (tvar? (walk t)))
   (define (one-of-both)
     (cond [(eq? (walk tt) Void) (void-if-open! tf) (value-of tf)]
           [(eq? (walk tf) Void) (void-if-open! tt) (value-of tt)]
+          [(and statement? (or (open? tt) (open? tf))) (value-of (if (open? tt) tf tt))]
           [(number-t? (walk tt)) (alike! tt tf) (widest-of (list tt tf))]
           [else (let ([one (fresh-tvar!)]) (unify! one tt) (note-held! one tt) (put! one tf) (value-of one))]))
-  (if (hash-ref statements e #f) (unsaid one-of-both) (one-of-both)))
+  (if statement? (unsaid one-of-both) (one-of-both)))
 ;; The forms whose value nobody takes, as that of an if among the statements of a
 ;; body: there (if c 1 #f) does not have two kinds of value in one place.
 (define statements (make-weak-hasheq))
@@ -519,10 +524,21 @@
 
 ;; A branch still open beside one without a value -- the loop's own call
 ;; in (if (= i n) (display a) (lp (+ i 1))) -- has none either, unless
-;; something settles it by the end.
+;; something settles it by the end, or a variable is of that type, which has one.
 (define open-beside-void '())
 (define (void-if-open! t)
   (when (tvar? (walk t)) (set! open-beside-void (cons t open-beside-void))))
+
+;; The types of what the functions take.  One that is a value is no template in
+;; C++: a parameter of it that nothing says the type of, since nobody calls it,
+;; and that is not of a type which a function of the top level leaves open (one
+;; of FUNS, their types: a template) takes integers.
+(define taken '())
+(define (settle-taken! funs)
+  (define open (make-hasheq))
+  (let look ([t funs])
+    (let ([t (walk t)]) (cond [(tvar? t) (hash-set! open t #t)] [(pair? t) (look (car t)) (look (cdr t))])))
+  (for ([t taken]) (when (and (tvar? (walk t)) (not (hash-ref open (walk t) #f))) (unify! t Int))))
 
 ;; The two sides of an eq?, eqv? or equal?, or of a <, have one type, but for
 ;; numbers: 2 is not eqv? to 2.0, and to be compared with a real makes no
@@ -669,6 +685,7 @@
     [`(lambda (,ps ...) ,body ...)
      (let* ([pts (param-types e ps)]
             [rt (infer-body (env-set* env ps pts) body)])
+       (set! taken (append pts taken))
        (list 'lambda pts (own (held-type rt))))]
     ;; internal define (already registered at the head of the body)
     [`(define (,name ,ps ...) ,body ...)
@@ -677,6 +694,7 @@
                     (list 'lambda (param-types e ps) (fresh-tvar!)))]
             [pts (cadr ft)] [rt (caddr ft)]
             [env2 (env-set* env ps pts)])
+       (set! taken (append pts taken))
        (gives! rt (infer-body env2 body))
        Void)]
     [`(define ,(? symbol? name) ,v)
@@ -1342,6 +1360,7 @@
   (set! names-bound '())
   (set! index-uses '())
   (set! open-beside-void '())
+  (set! taken '())
   (set! tuples-only '())
   (set! compared '())
   (set! above (make-hasheq))
@@ -1430,8 +1449,11 @@
   (settle-turns! list?)
   (settle-walks!)
   (settle-empty-lists! entry-params)
-  (for ([t open-beside-void])
-    (when (tvar? (walk t)) (unify! t Void)))
+  (let ([of-variables (for*/hasheq ([x names-bound] [t (in-value (walk (hash-ref all-bindings x)))] #:when (tvar? t)) (values t #t))])
+    (for ([t open-beside-void])
+      (when (and (tvar? (walk t)) (not (hash-ref of-variables (walk t) #f))) (unify! t Void))))
+  (when program?
+    (settle-taken! (for*/list ([f forms] [name (in-value (match f [`(define (,(? symbol? n) ,_ ...) ,_ ...) n] [_ #f]))] #:when name) (env-ref env1 name))))
   ;; Defaulting. An array's element type can be left open by a program that
   ;; only divides its elements -- (/ a b) is floating whatever a and b are,
   ;; so it says nothing about them. Such an element would become a template

@@ -841,8 +841,9 @@
   ;; that it is given, or the row, is given another vector in the loop; or it
   ;; has a vector made at a step, and another variable has the one before.
   ;; (loop-views, scm2cpp-match.scm; variables that only hand on vectors the
-  ;; loop makes are as good so.)
-  (define (hands-on! xs firsts scope)
+  ;; loop makes are as good so.)  Of a table there is no view: a do has a copy of
+  ;; each that it gives its variable, DO?.
+  (define (hands-on! xs firsts scope [do? #f])
     (define (steps x v) (remq v (from x)))
     (define (named? a) (or (symbol? a) (eq? (car a) 'vector-ref)))
     (define vectors (for/hasheq ([x xs] [v firsts] #:when (vector? x)) (values x (cons (tails-of v) (append-map tails-of (steps x v))))))
@@ -850,6 +851,7 @@
     (define (linked x) (for/list ([(y _) vectors] #:when (or (memq y (arms x)) (memq x (arms y)))) y))
     (define (view? x)
       (and (not (hash-ref again x #f))
+	   (not (and do? (marked? (thing-at x) 'table) (ormap (lambda (s) (not (eq? s x))) (steps x (list-ref firsts (index-of xs x eq?))))))
 	   (for/and ([a (arms x)] #:unless (memq a xs))
 	     (match a
 	       [(? symbol?) (not (given-another? a scope))]
@@ -872,7 +874,7 @@
    (lambda (e f)
      (match e
        [(list* 'let (? symbol?) (list (list xs vs) ...) body) (hands-on! xs vs body)]
-       [(list* 'do (list (list* xs vss) ...) test body) (hands-on! xs (map (lambda (l) (if (pair? l) (car l) #f)) vss) (append (list test) body (append-map (lambda (l) (if (pair? l) (cdr l) '())) vss)))]
+       [(list* 'do (list (list* xs vss) ...) test body) (hands-on! xs (map (lambda (l) (if (pair? l) (car l) #f)) vss) (append (list test) body (append-map (lambda (l) (if (pair? l) (cdr l) '())) vss)) #t)]
        [_ (void)])))
   (define (stands! x v scope)
     (for ([t (tails-of v)] #:when (and (symbol? t) (hash-ref again t #f) (given-another? t scope)))
@@ -1514,6 +1516,14 @@
   ;; ... and a table in a table
   (check-held '((g) () ())
 	      (define (main) (let ((h (make-hash)) (g (make-hash))) (hash-set! h 0 g) (hash-set! (hash-ref h 0) 3 1.5) (hash-ref g 3))))
+  ;; ... and two tables that change places in a do, which has a copy of what it gives a variable;
+  ;; one that stays the variable's is no other table's copy, nor is one that a named let hands on
+  (check-held '((a b g h) () ())
+	      (define (main) (let ((a (make-hash)) (b (make-hash)))
+			       (do ((k 0 (+ k 1)) (g a h) (h b g)) ((= k 2)) (hash-set! g k 1.5))
+			       (hash-ref a 0))))
+  (check-held #f
+	      (define (main) (let ((a (make-hash))) (do ((k 0 (+ k 1)) (g a)) ((= k 2)) (hash-set! g k 1.5)) (hash-ref a 0))))
   ;; a list, a promise, the value of a closure, or of one that map calls
   (check-held '((a) () ())
 	      (define (f a) (let ((l (list a (make-vector 2 0.0)))) (vector-set! (car l) 0 1.0) (vector-ref a 0)))

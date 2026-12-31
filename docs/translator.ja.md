@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=492 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 422)
+$ ./run-tests.sh                         # PASS=495 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 425)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -362,11 +362,21 @@ double の)、もとのリストは整数のままです。`reverse` も新し�
 要素の型が 1 つのリストは、Scheme と同じく、もとにしたリストと要素を共有します。
 `(cons x l)` は `x` の後ろに `l` そのものを持ち、`(cdr l)` は `l` の先頭より後ろの部分そのものです。
 別の名前、仮引数、表に入れたときも、渡るのは写しではなく同じリストです。`cons`、`cdr`、`length` の
-時間はリストの長さによらず、`append` が写すのは最後のリスト以外です。`do` と、
-`(let loop ((l l) (s 0)) (if (null? l) s (loop (cdr l) (+ s (car l)))))` の形の名前付き `let` は、
-C++ でも `for` か `while` になるので、どんなに長いリストもたどれます。要素ごとに自分を呼ぶ関数は、
-全要素分のスタックを使います。ほかの形の名前付き `let` も、C++ ではそのような関数になるので同じです。
-普通の 8 MB なら 5 万要素ほどまで動きます(`probe/patterns-lists-3.scm`)。
+時間はリストの長さによらず、`append` が写すのは最後のリスト以外です(`probe/patterns-lists-3.scm`)。
+
+`do` は C++ の `for` になります。次の回を、回の最後でだけ呼ぶ名前付き `let` は `while` になります。最後というのは、
+`if` や `cond` の枝、`when`・`let`・`begin` の最後の式、そこに置いた別のループの中です。
+
+```scheme
+(let loop ((l l) (few '()) (many '()))
+  (cond ((null? l) (list few many))
+        ((< (car l) k) (loop (cdr l) (cons (car l) few) many))
+        (else (loop (cdr l) few (cons (car l) many)))))
+```
+
+このループは、どんなに長いリストもたどれます(`probe/patterns-rounds.scm`)。要素ごとに自分を呼ぶ関数は、全要素分の
+スタックを使います。`(+ 1 (loop (cdr l)))` のように、次の回の値を使って何かする名前付き `let` も、C++ では
+そのような関数になるので同じです。普通の 8 MB なら 5 万要素ほどまで動きます。
 
 空リスト `'()` の要素の型は、同じ場所に来るほかのリストから決まります。
 `(if (= n 0) '() (cons n (down (- n 1))))` なら整数のリスト、`'()` で始めた変数に
@@ -460,9 +470,10 @@ scm2cpp::stream_cell< std::int64_t > upto_loop( std::int64_t n, std::int64_t i )
 箱に入れると、表とクロージャが互いを持ち合うので、解放されません。
 
 非対応: 継続、一般の末尾呼び出し除去、提供されるリスト型・ストリーム型を
-超える任意のヒープ確保再帰データ、および上記以外の R7RS。末尾位置の
-相互再帰でスタックが伸びないのは、C++ コンパイラが呼び出しをジャンプに
-変える場合だけです(g++ では `-O2` 以上)。
+超える任意のヒープ確保再帰データ、および上記以外の R7RS。`define` で作った
+関数が末尾位置で自分を呼ぶ形と、2 つの関数が呼び合う形でスタックが伸びないのは、
+C++ コンパイラが呼び出しをジャンプに変える場合だけです(g++ では `-O2` 以上)。
+名前付き `let` で書いたループなら、いつでもループになります。
 
 promise はメモ化する呼び出し可能オブジェクトで、promise のベクタは遅延表に
 なります。`(make-vector n (delay 0))` に、他のセルを force する `(delay ..)`
@@ -647,7 +658,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=492 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=495 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
