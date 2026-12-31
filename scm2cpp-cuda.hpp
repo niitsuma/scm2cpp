@@ -24,7 +24,8 @@
 // address by an array that no longer exists; argument(e) does so for an
 // array made in the argument list of a call.  One that is put into a row, a
 // table or a variable is marked right there, wrote_host(m[0] = v), where the
-// marks of its statement do not come after it.  end_call() -- at the
+// marks of its statement do not come after it; one that is put into a list, or
+// into a box, where the node or the box is made.  end_call() -- at the
 // return of every extern "C" entry -- forgets what the host has not
 // seen and frees every mirror; the caller may change its arrays before
 // the next call, and nothing survives it.  (The wrapper first brings back
@@ -45,6 +46,7 @@
 
 namespace scm2cpp {
 template <class T> struct box;	// scm2cpp.hpp
+template <class T> class list;
 namespace cu {
 
 inline void check(cudaError_t e, const char* what) {
@@ -86,7 +88,7 @@ inline std::unordered_map<const void*, mirror>& registry() {
 }
 
 // The arrays that have a mirror are those of numbers.  An array, list or
-// hash table of arrays, or a box with one in it, has none of its own: what
+// hash table of arrays (is_range), or a box with one in it, has none of its own: what
 // the host needs of it, it needs of every array in it (one handed to a
 // function is a device array there).  Anything else a statement mentions is
 // passed over.  each_element: the elements of a list that have a type each;
@@ -101,8 +103,10 @@ struct is_array<V, std::void_t<decltype(std::declval<V&>().size()),
 template <class V, class = void>
 struct is_range : std::false_type {};
 template <class V>
-struct is_range<V, std::void_t<decltype(std::declval<V&>().begin()),
-                               decltype(std::declval<V&>().end())>> : std::true_type {};
+struct is_range<V, std::void_t<decltype(*std::declval<V&>().begin()),
+                               decltype(std::declval<V&>().end())>>
+    : std::integral_constant<bool, !std::is_arithmetic<typename std::decay<
+                                       decltype(*std::declval<V&>().begin())>::type>::value> {};
 
 template <class V, class F>
 inline void each_element(V&, F, long) {}
@@ -189,7 +193,8 @@ template <class V>
 inline void wrote_host(V& v) { each_array(v, written{false}); }
 
 // An array in a box is new when the box is made, and only then: a variable,
-// a list or a table that is given the box has an old one.
+// a list or a table that is given the box has an old one.  So is one in a
+// list, whose nodes other lists have too.
 struct forget {
   template <class A>
   void operator()(A& a) const {
@@ -203,6 +208,10 @@ template <class T>
 inline void each_array(scm2cpp::box<T>&, forget) {}
 template <class T>
 inline void each_array(const scm2cpp::box<T>&, forget) {}
+template <class T>
+inline void each_array(scm2cpp::list<T>&, forget) {}
+template <class T>
+inline void each_array(const scm2cpp::list<T>&, forget) {}
 template <class V>
 inline void fresh(V& v) { each_array(v, forget()); }
 
@@ -349,9 +358,11 @@ inline void blas_syrk(Y& y, A& a, double alpha, double beta, int ta, int m, int 
 
 }  // namespace cu
 
-// a box has just been given an array (scm2cpp.hpp)
+// a box, or a node of a list, has just been given an array (scm2cpp.hpp)
 template <class T>
 inline void box_made(const box<T>& b, int) { cu::fresh(*b.p); }
+template <class N>
+inline auto node_made(N& n, int) -> decltype(void(n.value)) { cu::fresh(n.value); }
 }  // namespace scm2cpp
 
 #endif

@@ -127,7 +127,7 @@ scm2cpp-file.scm                          the command line
 
 | file | role |
 |---|---|
-| `scm2cpp.hpp` | The single runtime header: streams (`stream_cell<T>`), memoising promises (`promise<F,T>`, `make_promise`, `force`; the copies of a promise have one state), `integral_image<T,N>`, `make_array`, the views `span` / `cspan` (a vector somebody else holds) and `ref` (a name that can be given another array).  Under `SCM2CPP_MINIMAL` (numeric kernels) it is std-only and nvcc takes it. |
+| `scm2cpp.hpp` | The single runtime header: streams (`stream_cell<T>`), memoising promises (`promise<F,T>`, `make_promise`, `force`; the copies of a promise have one state), `list<T>` (a list with one type of element, whose copies share the nodes), `integral_image<T,N>`, `make_array`, the views `span` / `cspan` (a vector somebody else holds) and `ref` (a name that can be given another array).  Under `SCM2CPP_MINIMAL` (numeric kernels) it is std-only and nvcc takes it. |
 | `scm2cpp-blas.hpp` | The four binding ops as cblas calls: `blas_gemm` (dgemm with flags, alpha, beta), `blas_gemv`, `blas_syrk` (dsyrk + mirror), `blas_gemm_batched` (a loop of dgemm over contiguous slabs). |
 | `scm2cpp-cublas.hpp` | The same ops as cuBLAS calls over a `device_matrix` uploaded once. |
 | `scm2cpp-cuda.hpp` | The `--cuda` runtime: the registry of device mirrors (`dev`, `need_host`, `wrote_dev`, `wrote_host`, `fresh`, `end_call`; `then` and `argument` for a device call in the middle of an expression), the reduction slots, `min_trip`, the products on device arrays, `SCM2CPP_CUDA_DEBUG`. |
@@ -136,8 +136,8 @@ scm2cpp-file.scm                          the command line
 
 ## 3. Tests
 
-`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=483 FAIL=0`;
-416 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
+`run-tests.sh` is the suite (`./run-tests.sh`, expect `PASS=486 FAIL=0`;
+419 on CI, which has no CUDA device, no `cblas.h` and no numpy; `--part 1` and
 `--part 2` are its two halves, `--only REGEX` the checks whose names match).
 Each check is a `job` with files of its own under the work directory, `-j N` of
 them at a time; `late` checks read what others wrote and run at the end.  In the
@@ -205,7 +205,7 @@ script's order:
 | `test-rel-infer.rkt` | The relational inferencer forwards and backwards. | `type-infer-rel.scm`, `scm-include.rkt` |
 | `binding-check.rkt` | Runs each binding-test program twice, under the Scheme models and translated against the real header, and compares. | `custom-binding.scm` |
 | `verify-tr.rkt` | Turns the inferred types into Typed Racket annotations and type-checks the program there: an independent witness for the HM pass. | `type-infer-match`, `macro-expand`, `scm-include.rkt` |
-| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=416 in all). | |
+| `.github/workflows/tests.yml` | CI: Racket, Boost headers, astyle, g++; links the bundled rkanren; runs `./run-tests.sh --part 1` and `--part 2` as two jobs side by side (no CUDA, no cblas, no numpy: PASS=419 in all). | |
 | `notebooks/compare-sklearn.ipynb` | The Colab notebook behind the README's "Open in Colab" badge: installs the package (the wheel on a CPU runtime, the sdist with its CUDA builds on a GPU runtime) and times it against scikit-learn -- the lasso grid from zero, LassoCV, L-BFGS logistic regression, RFE(Ridge), LassoLarsIC, the estimators inside GridSearchCV and a Pipeline and, on a device, DerivedLasso -- each checked for agreement. | |
 | `.github/workflows/wheels.yml` | The wheels, by hand (`gh workflow run wheels.yml`): cibuildwheel, manylinux x86_64, macOS arm64 and Windows AMD64, one `py3-none` wheel each, OpenBLAS bundled, no CUDA; `check-wheel.py` is the test; the wheels are the run's artifacts. | |
 | `makefile` | Builds the hand-written C++ examples of section 2. | |

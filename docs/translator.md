@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=483 FAIL=0 (416 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=486 FAIL=0 (419 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -346,11 +346,12 @@ integers.  `eq?`, `eqv?` and `equal?` compare numbers by their values: an
 integer is an `std::int64_t` as a variable and an `int` as an element of an
 array.  `equal?` goes through vectors, lists, tables and strings, element
 by element; `eq?` of two vectors asks whether they are one, out of whatever
-table, list or array they come (`probe/patterns-equal.scm`).  Two
-questions C++ cannot answer, and a warning says so: whether a variable
-that is a double was a real in Scheme (`(eqv? n x)` is true of 2 and
-2.0), and whether two lists are one (a list is a value, a copy wherever
-it is put).  `string->number` yields a double, NaN where Scheme yields
+table, list or array they come (`probe/patterns-equal.scm`), and so does
+that of two lists (`probe/patterns-lists-3.scm`).  Two questions C++ cannot
+answer, and a warning says so: whether a variable that is a double was a real
+in Scheme (`(eqv? n x)` is true of 2 and 2.0), and whether two lists are one
+whose elements have several types (such a list is a value, a copy wherever it
+is put).  `string->number` yields a double, NaN where Scheme yields
 `#f`.  Strings are values -- a function receives a copy -- so
 `string-set!` is not provided.  `error` throws `std::runtime_error`
 with the message and irritants; `dynamic-wind` runs its after thunk
@@ -388,7 +389,7 @@ body.
 
 A list that `map`, `for-each` or a loop goes through, that `cons`,
 `append` or `make-list` makes, or that stands where one of another length
-does, has one type of element, `std::list<T>`: doubles, as soon as one of
+does, has one type of element, `scm2cpp::list<T>`: doubles, as soon as one of
 the elements is a real.  A list that is only taken apart, by `car`, `cdr` or
 `(list-ref l 1)`, may hold a number, a string and a vector side by side
 (`boost::fusion::list`), and is a way to return several values; its `cdr`
@@ -400,6 +401,18 @@ old one; that of a list with a string and a number in it holds the two the
 other way round.  Such a list that is gone through all the same gets a
 warning, and C++ that does not compile (`probe/patterns-lists.scm`,
 `probe/patterns-lists-2.scm`).
+
+A list with one type of element shares its elements with the lists made from
+it, as in Scheme: `(cons x l)` has `l` itself behind `x`, `(cdr l)` is what
+stands behind the first of `l`, and another name, a parameter or a table gets
+the list, not a copy of it.  `cons`, `cdr` and `length` take no longer where
+the list is longer, and `append` copies all but its last list.  A `do`, or a
+named `let` of the form `(let loop ((l l) (s 0)) (if (null? l) s (loop (cdr l)
+(+ s (car l)))))`, is a `for` or a `while` in C++ and goes through a list of any
+length.  A function that calls itself for every element needs the stack for
+all of them, and so does a named `let` of another form, which is such a
+function in C++; the usual 8 MB are enough for some 50,000
+(`probe/patterns-lists-3.scm`).
 
 The empty list `'()` is a list of what the lists have that stand where it
 does: of integers in `(if (= n 0) '() (cons n (down (- n 1))))`, of reals
@@ -716,7 +729,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=483 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=486 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs
@@ -875,26 +888,30 @@ the C++ keys it by the key's bytes.
 Lisp operators over the usual C++ containers, so that `car`, `cdr`, `cons` and
 `list-ref` apply to
 
-    std::vector    std::list    std::array    boost::fusion::list
+    scm2cpp::list    std::vector    std::list    std::array    boost::fusion::list
 
 with `std::pair` treated as a cons cell; `append`, `length` and `reverse` take
-a `std::list` or a `boost::fusion::list`. `eq?`, `eqv?`, `equal?`, `quote` and
-the symbol operations are provided as well. `eq?` compares numbers by their
+a `scm2cpp::list` or a `boost::fusion::list`. `eq?`, `eqv?`, `equal?`, `quote`
+and the symbol operations are provided as well. `eq?` compares numbers by their
 values, whatever their types, and other things by where they are; a vector
-is where its elements are, so that a view of it is the same vector:
+is where its elements are, so that a view of it is the same vector, and a list
+is where its first element is:
 
 ```cpp
 template<typename A, typename B> bool one_thing(const A & x, const B & y){
   if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
   else if constexpr (vector_type<A>::value && vector_type<B>::value)
     return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+  else if constexpr (uniform_list_type<A>::value && uniform_list_type<B>::value)
+    return static_cast<const void*>(x.begin().p) == static_cast<const void*>(y.begin().p);
   else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
 ```
 
-`cons` and `cdr` over a uniform sequence answer with a `std::list` copy,
-which is the persistent semantics Scheme means; an earlier version handed
-back a `boost::ptr_container` view sharing the caller's storage, and that
-dependency is gone.
+`scm2cpp::list<T>` is a chain of nodes that are never written, each with a count
+of what has it (`std::shared_ptr`).  `cons` and `cdr` of one share the nodes;
+those of a vector, an array or a `std::list` copy the elements into a new
+one.  A copy of a list is a pointer and the length, so passing it by value
+costs next to nothing, and it may go to several threads.
 
 A numeric program gets a smaller header still. When the generated text
 stays inside the numeric subset -- no closures, no lists, no promises --

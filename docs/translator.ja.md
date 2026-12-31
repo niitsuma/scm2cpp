@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=483 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 416)
+$ ./run-tests.sh                         # PASS=486 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 419)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -315,10 +315,10 @@ memo-propose: accepted -> faster.scm
 `eq?`、`eqv?`、`equal?` は、数を値で比べます(整数は、変数なら `std::int64_t`、
 配列の要素なら `int` です)。`equal?` はベクタ、リスト、表、文字列の中身を
 1 つずつ比べ、2 つのベクタの `eq?` は、どの表・リスト・配列から取り出したもので
-あっても、同じベクタかどうかを答えます(`probe/patterns-equal.scm`)。C++ では
-答えられない問いが 2 つあり、警告が出ます。double の変数が Scheme でも実数だったか
-(`(eqv? n x)` は 2 と 2.0 で真になる)と、2 つのリストが同じリストか(リストは値で、
-置いた場所ごとに写しがある)です。
+あっても、同じベクタかどうかを答えます(`probe/patterns-equal.scm`)。2 つのリストの `eq?` も
+同じです(`probe/patterns-lists-3.scm`)。C++ では答えられない問いが 2 つあり、警告が出ます。
+double の変数が Scheme でも実数だったか(`(eqv? n x)` は 2 と 2.0 で真になる)と、型の違う要素を
+持つ 2 つのリストが同じリストか(そのようなリストは値で、置いた場所ごとに写しがある)です。
 `string->number` は double を返し、Scheme が `#f` を返す場合は NaN です。
 文字列は値です(関数には複製が渡ります)。そのため `string-set!` は提供
 しません。`error` はメッセージと irritant を持つ `std::runtime_error` を
@@ -349,7 +349,7 @@ return でも例外でも実行されます。
 本体の途中の文として書いた `if` のように、値を使わないものは数えません。
 
 `map`、`for-each`、ループでたどるリスト、`cons`・`append`・`make-list` で作るリスト、
-長さの違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`std::list<T>`)で、
+長さの違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`scm2cpp::list<T>`)で、
 要素に実数が 1 つでもあれば double です。`car`、`cdr`、`(list-ref l 1)` で取り出す
 だけのリストには、数と文字列とベクタを並べて入れられます(`boost::fusion::list`)。
 複数の値を返すのにも使えます。その `cdr` を変数に置く、返す、たどるときは、要素の型が
@@ -358,6 +358,15 @@ double の)、もとのリストは整数のままです。`reverse` も新し�
 もとのリストのものと同じです。文字列と数の混じったリストの `reverse` は、2 つを逆の順に持ちます。
 そのようなリストをたどると、警告が出て、C++ はコンパイルできません(`probe/patterns-lists.scm`、
 `probe/patterns-lists-2.scm`)。
+
+要素の型が 1 つのリストは、Scheme と同じく、もとにしたリストと要素を共有します。
+`(cons x l)` は `x` の後ろに `l` そのものを持ち、`(cdr l)` は `l` の先頭より後ろの部分そのものです。
+別の名前、仮引数、表に入れたときも、渡るのは写しではなく同じリストです。`cons`、`cdr`、`length` の
+時間はリストの長さによらず、`append` が写すのは最後のリスト以外です。`do` と、
+`(let loop ((l l) (s 0)) (if (null? l) s (loop (cdr l) (+ s (car l)))))` の形の名前付き `let` は、
+C++ でも `for` か `while` になるので、どんなに長いリストもたどれます。要素ごとに自分を呼ぶ関数は、
+全要素分のスタックを使います。ほかの形の名前付き `let` も、C++ ではそのような関数になるので同じです。
+普通の 8 MB なら 5 万要素ほどまで動きます(`probe/patterns-lists-3.scm`)。
 
 空リスト `'()` の要素の型は、同じ場所に来るほかのリストから決まります。
 `(if (= n 0) '() (cons n (down (- n 1))))` なら整数のリスト、`'()` で始めた変数に
@@ -638,7 +647,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=483 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=486 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
@@ -781,26 +790,28 @@ thunk だけだからです)、`memo-call` / `memo-range` には補助定義が�
 `scm2cpp.hpp` は翻訳器なしで単体でも使えます。通常の C++ コンテナに対する
 Lisp 演算子を与えるので、`car`、`cdr`、`cons`、`list-ref` が
 
-    std::vector    std::list    std::array    boost::fusion::list
+    scm2cpp::list    std::vector    std::list    std::array    boost::fusion::list
 
 に適用でき、`std::pair` はコンスセルとして扱われます。`append`、`length`、`reverse` は
-`std::list` と `boost::fusion::list` を受け取ります。`eq?`、`eqv?`、
+`scm2cpp::list` と `boost::fusion::list` を受け取ります。`eq?`、`eqv?`、
 `equal?`、`quote` と記号演算も提供されます。`eq?` は、数なら型によらず値で、
 それ以外は場所で比べます。ベクタの場所は要素のある場所なので、見方(`span`)も
-同じベクタです。
+同じベクタです。リストの場所は先頭の要素のある場所です。
 
 ```cpp
 template<typename A, typename B> bool one_thing(const A & x, const B & y){
   if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
   else if constexpr (vector_type<A>::value && vector_type<B>::value)
     return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+  else if constexpr (uniform_list_type<A>::value && uniform_list_type<B>::value)
+    return static_cast<const void*>(x.begin().p) == static_cast<const void*>(y.begin().p);
   else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
 ```
 
-一様な列に対する `cons` と `cdr` は `std::list` のコピーを返します。それが
-Scheme の意図する持続的な意味論だからです。以前の版は呼び出し側の記憶領域を
-共有する `boost::ptr_container` のビューを返していましたが、その依存は
-なくなりました。
+`scm2cpp::list<T>` は、書き換えられることのない節の連なりで、どの節も、自分を持つものの数を
+数えています(`std::shared_ptr`)。このリストの `cons` と `cdr` は節を共有します。ベクタ、配列、
+`std::list` に対する `cons` と `cdr` は、要素を新しいリストに写します。リストの写しはポインタと
+長さだけなので、値で渡しても手間はほとんどなく、複数のスレッドに渡しても構いません。
 
 数値プログラムにはさらに小さなヘッダが与えられます。生成された本文が数値
 部分集合の内側に収まっているとき — クロージャなし、リストなし、プロミス

@@ -305,11 +305,11 @@
 ;; ---- lists ----
 ;; (list T1 .. Tn) has the types of its elements, and C++ two things for it: a
 ;; tuple, boost::fusion::list, as long as they are taken one by one, as an index
-;; and a value are out of (list i 2.5), and std::list<T>, whose elements have
+;; and a value are out of (list i 2.5), and scm2cpp::list<T>, whose elements have
 ;; one type, the widest.  A list that is gone through or has another length
 ;; elsewhere is the second, and so is what cons, append and map make: (list T).
 ;;[ja] リストの型 (list T1 .. Tn) は要素ごとの型の並び。C++ では 2 通りになる。要素を 1 つずつ取り出すあいだは
-;;[ja] 組 boost::fusion::list(添字と値の (list i 2.5) など)、そうでなければ要素の型が 1 つの std::list<T>。
+;;[ja] 組 boost::fusion::list(添字と値の (list i 2.5) など)、そうでなければ要素の型が 1 つの scm2cpp::list<T>。
 ;;[ja] 順にたどられるリスト、別の所で長さの違うリスト、cons・append・map の作るリスト (list T) が後者。
 (define (one-type! t)			; the one type of its elements, or #f if they cannot have one
   (let ([one (fresh-tvar!)])
@@ -1080,7 +1080,7 @@
        r)]
     ;; (map f l) and (for-each f l) over one list.  A list's type is
     ;; (list T ...) with one T per element, all the same type (the C++
-    ;; is std::list<T>), so map gives one result type per element.
+    ;; is scm2cpp::list<T>), so map gives one result type per element.
     [`(map ,f ,l)
      (let ([lt (walk (infer env l))])
        (cond

@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=483 FAIL=0 (416 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=486 FAIL=0 (419 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=483 FAIL=0 (416 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=486 FAIL=0 (419 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -655,7 +655,8 @@ call (`gram-ridge-solve`); the
    it), so **whatever makes an array must `cu::fresh` it**: a dead
    array's mirror may be at the same address (`cuda-declared`,
    `cu::argument` for one made in an argument list, `make_box` for one
-   made in a box), and one put into a row, a table or a variable is
+   made in a box, a node of a list for one put into that), and one put into a
+   row, a table or a variable is
    marked where it is put (`cuda-put?`), by functions that stay on the host,
    too.  The brackets go by C++ names: a top-level array that
    a called function uses is `::g` where a local variable has its name,
@@ -824,7 +825,9 @@ inside `scm2cpp-match.scm`:
 The runtime is a single header, `scm2cpp.hpp`: streams
 (`stream_cell<T>`), memoising promises (`promise<F,T>`/`make_promise` --
 promises of vectors work, and the copies of a promise, in a closure or in
-the copy of a vector, have one state: the body runs once),
+the copy of a vector, have one state: the body runs once), lists of one
+type of element (`list<T>`: `cons`, `cdr` and a copy share the nodes, which
+nothing may write),
 `integral_image<T,N>`, `make_array` for `(vector ...)` literals. Non-template functions emitted into the header
 get `inline` (ODR plus real performance: a non-inlined per-element
 helper cost 3x).

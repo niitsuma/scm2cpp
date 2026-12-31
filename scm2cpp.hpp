@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <memory>
 #include <functional>
+#include <unordered_map>
 
 // The team of a `-P omp` loop.  Every directive the translator writes
 // carries num_threads(scm2cpp::omp_team()): the threads OpenMP would
@@ -210,6 +211,9 @@ SCM2CPP_FN inline bool is_integer(double x) { return x == static_cast<double>(st
 #include <memory>
 #include <cctype>
 #include <cstdlib>
+#include <initializer_list>
+#include <iterator>
+#include <utility>
 namespace scm2cpp {
 inline std::int64_t string_length(const std::string& s) { return (std::int64_t)s.size(); }
 inline char string_ref(const std::string& s, std::int64_t i) { return s.at((std::size_t)i); }
@@ -254,6 +258,7 @@ struct symbol {
   constexpr symbol(const char* s = "") : h(hash(s)), name(s) {}
   bool operator==(const symbol& o) const { return h == o.h; }
   bool operator!=(const symbol& o) const { return h != o.h; }
+  bool operator<(const symbol& o) const { return h < o.h; } // any order will do, for a table's keys
 };
 inline std::ostream& operator<<(std::ostream& o, const symbol& s) { return o << s.name; }
 inline bool is_eq(symbol a, symbol b) { return a.h == b.h; }
@@ -309,21 +314,79 @@ inline mapped<F, V> vector_map(F f, V&& v) { return mapped<F, V>{f, std::forward
 template <class F, class V>
 inline void vector_for_each(F f, V&& v)
 { for (std::size_t i = 0; i < v.size(); i++) f(writable(v[i])); }
-// (map f l) and (for-each f l) over one list, a std::list<T>.
+// A list whose elements have one type.  A copy of it has the same elements,
+// not copies of them: (cons x l) has L itself behind X and (cdr l) is what
+// stands behind the first of L, as in Scheme, and neither takes longer where L
+// is longer.  A node goes with the last list that has it, and nothing changes
+// one that a list has, so the threads of a parallel loop may share lists.
+// node_made is, as box_made, for scm2cpp-cuda.hpp.
+template <class N> inline void node_made(N&, long) {}
+template <class T> class list {
+  struct node {
+    T value; std::shared_ptr<node> next;
+    node(T x, std::shared_ptr<node> l) : value(std::move(x)), next(std::move(l)) { node_made(*this, 0); }
+    // The nodes behind it that nothing else has, one after the other: each of
+    // them within the destructor of the one before would need a stack as deep
+    // as the list is long.  None is written: another thread that has just left
+    // the list may have been reading it.
+    ~node() { while (next && next.use_count() == 1) { std::shared_ptr<node> l = next->next; next = std::move(l); } }
+  };
+  std::shared_ptr<node> first; std::int64_t n = 0;
+ public:
+  typedef T value_type;
+  struct const_iterator {
+    typedef std::forward_iterator_tag iterator_category; typedef T value_type; typedef std::ptrdiff_t difference_type;
+    typedef const T* pointer; typedef const T& reference;
+    const node* p;
+    const T& operator*() const { return p->value; }
+    const T* operator->() const { return &p->value; }
+    const_iterator& operator++() { p = p->next.get(); return *this; }
+    const_iterator operator++(int) { const_iterator i = *this; ++*this; return i; }
+    bool operator==(const const_iterator& i) const { return p == i.p; }
+    bool operator!=(const const_iterator& i) const { return p != i.p; }
+  };
+  typedef const_iterator iterator;
+  list() {}
+  list(std::initializer_list<T> xs) { for (auto x = xs.end(); x != xs.begin(); ) push_front(*--x); }
+  list(std::int64_t k, const T& x) { while (n < k) push_front(x); }
+  const_iterator begin() const { return {first.get()}; }
+  const_iterator end() const { return {nullptr}; }
+  const T& front() const { return first->value; }
+  bool empty() const { return !first; }
+  std::size_t size() const { return (std::size_t)n; }
+  void push_front(T x) { first = std::make_shared<node>(std::move(x), std::move(first)); n++; }
+  // the order of a table whose keys are lists: by the first elements that differ
+  friend bool operator<(const list& a, const list& b) {
+    const_iterator x = a.begin(), y = b.begin();
+    for (; x != y && y != b.end(); ++x, ++y) { if (x == a.end() || *x < *y) return true; if (*y < *x) return false; }
+    return false; }
+  friend bool operator==(const list& a, const list& b)
+  { return a.n == b.n && (a.first == b.first || std::equal(a.begin(), a.end(), b.begin())); }
+  list tail(std::int64_t k) const // what stands behind the first K
+  { const std::shared_ptr<node>* p = &first; for (std::int64_t i = 0; i < k; i++) p = &(*p)->next;
+    list l; l.first = *p; l.n = n - k; return l; }
+  // A list that is made from its first element on, and then has REST behind them.
+  class maker {
+    list l; std::shared_ptr<node>* last;
+   public:
+    maker() : last(&l.first) {}
+    maker(const maker&) = delete;
+    void push_back(T x) { *last = std::make_shared<node>(std::move(x), nullptr); last = &(*last)->next; l.n++; }
+    list made(const list& rest = list()) { *last = rest.first; l.n += rest.n; return std::move(l); }
+  };
+};
+// (map f l) and (for-each f l) over one list.
 template <class F, class L>
-inline auto list_map(F f, L&& l) -> std::list<decltype(f(writable(*l.begin())))>
-{ std::list<decltype(f(writable(*l.begin())))> r; for (auto& x : l) r.push_back(f(writable(x))); return r; }
-// (append l1 l2) of two lists of one element type.  More specialised
-// than the generic append below, which builds a pointer container
-// that does not convert to std::list.
-template <class T>
-inline std::list<T> append(const std::list<T>& a, const std::list<T>& b)
-{ std::list<T> r(a); r.insert(r.end(), b.begin(), b.end()); return r; }
-// (reverse l), a list of its own, and (length l), which goes through nothing.
-template <class T> inline std::list<T> reverse(std::list<T> l) { l.reverse(); return l; }
-template <class T> inline std::int64_t length(const std::list<T>& l) { return (std::int64_t)l.size(); }
+inline auto list_map(F f, const L& l) -> list<decltype(f(writable(*l.begin())))>
+{ typename list<decltype(f(writable(*l.begin())))>::maker r; for (const auto& x : l) r.push_back(f(writable(x))); return r.made(); }
 template <class F, class L>
-inline void list_for_each(F f, L&& l) { for (auto& x : l) f(writable(x)); }
+inline void list_for_each(F f, const L& l) { for (const auto& x : l) f(writable(x)); }
+// (append a b), which has B itself behind the elements of A; (reverse l), a
+// list of its own; and (length l), which goes through nothing.
+template <class T> inline list<T> append(const list<T>& a, const list<T>& b)
+{ typename list<T>::maker r; for (const T& x : a) r.push_back(x); return r.made(b); }
+template <class T> inline list<T> reverse(const list<T>& l) { list<T> r; for (const T& x : l) r.push_front(x); return r; }
+template <class T> inline std::int64_t length(const list<T>& l) { return (std::int64_t)l.size(); }
 template <class V, class T>
 inline V& vector_fill(V&& v, const T& x)
 { for (std::size_t i = 0; i < v.size(); i++) v[i] = x; return v; }
@@ -561,24 +624,34 @@ namespace scm2cpp
   template<typename T> struct is_uniform_sequence :public boost::mpl::false_ {}; 
   template<> struct is_uniform_sequence<std::string > :public boost::mpl::true_ {};
   template<typename T> struct is_uniform_sequence<std::vector<T> > :public boost::mpl::true_ {};
-  template<typename T> struct is_uniform_sequence<std::list<T> > :public boost::mpl::true_ {};  
+  template<typename T> struct is_uniform_sequence<list<T> > :public boost::mpl::true_ {};
+  template<typename T> struct is_uniform_sequence<std::list<T> > :public boost::mpl::true_ {};
   template<typename T,std::size_t N> struct is_uniform_sequence<std::array<T,N> >  :public boost::mpl::true_ {};
 
   template<typename T,typename E> struct is_uniform_sequence_of :public boost::mpl::false_ {}; 
   template<> struct is_uniform_sequence_of<std::string,char> :public boost::mpl::true_ {};
   template<typename T> struct is_uniform_sequence_of<std::vector<T>,T> :public boost::mpl::true_ {};
-  template<typename T> struct is_uniform_sequence_of<std::list<T>,T> :public boost::mpl::true_ {};  
+  template<typename T> struct is_uniform_sequence_of<list<T>,T> :public boost::mpl::true_ {};
+  template<typename T> struct is_uniform_sequence_of<std::list<T>,T> :public boost::mpl::true_ {};
   template<typename T,std::size_t N> struct is_uniform_sequence_of<std::array<T,N>,T>  :public boost::mpl::true_ {};
 
-  // cons and cdr on a uniform sequence used to answer with a
-  // boost::ptr_container view sharing the caller's storage; without
-  // boost they answer with a std::list copy, which is the persistent
-  // semantics Scheme meant anyway.
-  template<typename T> struct uniform_sequence_to_boost_ptr_sequence_view {typedef T type;};
-  template<typename T> struct uniform_sequence_to_boost_ptr_sequence_view<std::vector<T> >
-  {typedef std::list<T> type; };
-  template<typename T,std::size_t N> struct uniform_sequence_to_boost_ptr_sequence_view<std::array<T,N> >
-  {typedef std::list<T> type; };
+  // The sequence L as a list<T>, whose elements may be wider: a list of narrower
+  // numbers, a tuple of numbers, (list 1 2.5), or a list of such lists.
+  template<typename T> struct uniform_list_type : std::false_type {};
+  template<typename T> struct uniform_list_type<list<T> > : std::true_type {};
+  template<typename T, typename L> list<T> list_as(const L & l);
+  template<typename T> struct put_as {
+    typename list<T>::maker & r;
+    template<typename U> void operator()(const U & x) const {
+      if constexpr (std::is_arithmetic<T>::value) r.push_back(wider_number<T>(x));
+      else if constexpr (uniform_list_type<T>::value) r.push_back(list_as<typename T::value_type>(x));
+      else r.push_back(held_as<T>(x));}
+  };
+  template<typename T, typename L> list<T> list_as(const L & l){
+    typename list<T>::maker r;
+    if constexpr (is_uniform_sequence<L>::value) std::for_each(l.begin(),l.end(),put_as<T>{r});
+    else boost::fusion::for_each(l,put_as<T>{r});
+    return r.made();}
 
   template<typename T> struct 
   uniform_sequence_value_type 
@@ -604,6 +677,7 @@ namespace scm2cpp
   template<> struct 
   is_pair_type<nil_type> : boost::mpl::false_ {};
   template<typename T> bool is_pair(const T& dummy){return is_pair_type<T>::value; }
+  template<typename T> bool is_pair(const list<T> & l){return !l.empty();}
   template<typename T> bool is_pair(const std::list<T> & l){return !l.empty();}
 
   template<typename T> struct 
@@ -634,8 +708,9 @@ namespace scm2cpp
     >::type {};
 
   inline bool is_null(const nil_type  & dummy){return true;}
-  template<typename T> bool is_null(const std::list<T> & l){return (l.size()==0);}
-  template<typename T> bool is_null(const std::vector<T> & l){return (l.size()==0);}
+  template<typename T> bool is_null(const list<T> & l){return l.empty();}
+  template<typename T> bool is_null(const std::list<T> & l){return l.empty();}
+  template<typename T> bool is_null(const std::vector<T> & l){return l.empty();}
   template<typename T> bool is_null(const T & dummy){return false;}
 
   template<typename C, typename D> std::pair<
@@ -660,63 +735,21 @@ namespace scm2cpp
        ){ typedef typename std::conditional<std::is_array<T>::value,std::string,T>::type element;
     return boost::fusion::cons<element,Sequence>(element(e),seq);}
 
-  template <typename T>
-  std::list<T>
-  cons(const T & e,const nil_type & seq){
-    std::list<T> l;
-    l.push_front(e);
-    return l;}
+  template <typename T> list<T> cons(const T & e,const nil_type &){return list<T>{e};}
 
-  template<typename C, typename D> 
-  typename uniform_sequence_to_boost_ptr_sequence_view<D>::type   
-  cons(C e
-       ,const D & d
-       ,typename boost::enable_if<boost::mpl::and_<
-	 is_subst_copy_object<C>
-	 ,is_uniform_sequence_of<D,C>	 
-	 > >::type*  = 0            
-       ){typename uniform_sequence_to_boost_ptr_sequence_view<D>::type
-      l(d.begin(),d.end()); l.push_front(e); return l;}
-
-  template<typename C, typename D> 
-  typename uniform_sequence_to_boost_ptr_sequence_view<D>::type   
-  cons(const C & e
-       ,const D & d
-       ,typename boost::enable_if<boost::mpl::and_<
-	 is_subst_ref_object<C>
-	 ,is_uniform_sequence_of<D,C>	 
-	 > >::type* = 0            
-       ){typename uniform_sequence_to_boost_ptr_sequence_view<D>::type
-      l(d.begin(),d.end()); l.push_front(e); return l;}
+  // onto a list, which the new one has behind E; onto a vector or an array, whose elements it copies
+  template<typename T> list<T> cons(const T & e,list<T> l){l.push_front(e); return l;}
+  template<typename C, typename D> list<C>
+  cons(const C & e,const D & d
+       ,typename boost::enable_if<is_uniform_sequence_of<D,C> >::type* = 0){return cons(e,list_as<C>(d));}
 
   // a number spelled with another type, onto a list of numbers: (cons 10 l) is an int's
-  template<typename C, typename T>
-  std::list<T>
-  cons(const C & e,const std::list<T> & d
+  template<typename C, typename T> list<T>
+  cons(const C & e,const list<T> & l
        ,typename std::enable_if<std::is_arithmetic<C>::value && std::is_arithmetic<T>::value && !std::is_same<C,T>::value>::type* = 0){
-    std::list<T> l(d); l.push_front(wider_number<T>(e)); return l;}
+    return cons(wider_number<T>(e),l);}
 
-  inline std::list<std::string>
-  cons(const char * e,const std::list<std::string> & d){
-    std::list<std::string> l(d); l.push_front(e); return l;}
-
-  // The list L as a std::list<T>, whose elements are wider: one of narrower
-  // numbers, a tuple of numbers, (list 1 2.5), or a list of such lists.
-  template<typename T> struct std_list_type : std::false_type {};
-  template<typename T> struct std_list_type<std::list<T> > : std::true_type {};
-  template<typename T, typename L> std::list<T> list_as(const L & l);
-  template<typename T> struct put_as {
-    std::list<T> & r;
-    template<typename U> void operator()(const U & x) const {
-      if constexpr (std::is_arithmetic<T>::value) r.push_back(wider_number<T>(x));
-      else if constexpr (std_list_type<T>::value) r.push_back(list_as<typename T::value_type>(x));
-      else r.push_back(held_as<T>(x));}
-  };
-  template<typename T, typename L> std::list<T> list_as(const L & l){
-    std::list<T> r;
-    if constexpr (is_uniform_sequence<L>::value) std::for_each(l.begin(),l.end(),put_as<T>{r});
-    else boost::fusion::for_each(l,put_as<T>{r});
-    return r;}
+  inline list<std::string> cons(const char * e,const list<std::string> & l){return cons(std::string(e),l);}
 
   // the elements of a list that have a type each, for scm2cpp-cuda.hpp
   namespace cu {
@@ -725,13 +758,12 @@ namespace scm2cpp
   }
 
   // a box made on the spot, onto a list of boxes
-  template<typename U, typename T> std::list<box<T> >
-  cons(box_init<U> e,const std::list<box<T> > & d){
-    std::list<box<T> > l(d); l.push_front(box<T>(std::move(e))); return l;}
+  template<typename U, typename T> list<box<T> >
+  cons(box_init<U> e,const list<box<T> > & l){return cons(box<T>(std::move(e)),l);}
 
-  template<typename T>  std::list<T>
+  template<typename T>  list<T>
   make_uniform_list(const int n,const T & x)
-  {return std::list<T>(n,x);}
+  {return list<T>(n,x);}
 
   template<typename T>  std::vector<T>
   make_uniform_vector(const int n,const T & x)
@@ -742,14 +774,11 @@ namespace scm2cpp
   template<typename C, typename D> D
   cdr(const std::pair<C,D> & seq){return seq.second;}
 
-  template<typename Seq> 
-  typename uniform_sequence_to_boost_ptr_sequence_view<Seq>::type   
+  // of a list, what stands behind its first; of a vector or an array, a list with its elements copied
+  template<typename T> list<T> cdr(const list<T> & l){return l.tail(1);}
+  template<typename Seq> list<typename Seq::value_type>
   cdr(const Seq & seq
-       ,typename boost::enable_if<is_uniform_sequence<Seq> >::type*  = 0 ){ 
-    typename Seq::const_iterator i=seq.begin();i++;
-    return 
-    typename uniform_sequence_to_boost_ptr_sequence_view<Seq>::type(i,seq.end());
-  }
+       ,typename boost::enable_if<is_uniform_sequence<Seq> >::type*  = 0 ){return list_as<typename Seq::value_type>(seq).tail(1);}
 
   template <typename Sequence>  
   typename Sequence::cdr_type
@@ -773,13 +802,7 @@ namespace scm2cpp
 
   template<typename T> T car(const T l[]){return l[0];}
   template<typename C, typename D> const C car(const std::pair<C,D> & seq){return seq.first;}  
-  template <typename Sequence> typename Sequence::iterator::value_type
-  car(Sequence & seq
-      ,typename boost::enable_if<is_uniform_sequence<Sequence> >::type*  = 0 
-      ){return *seq.begin();}
-  // A const-reference overload so that temporaries can be passed. ptr_list
-  // has value_type T*, so use iterator::value_type as the non-const one does.
-  template <typename Sequence> typename Sequence::iterator::value_type
+  template <typename Sequence> typename Sequence::value_type
   car(const Sequence & seq
       ,typename boost::enable_if<is_uniform_sequence<Sequence> >::type*  = 0
       ){return *seq.begin();}
@@ -798,24 +821,11 @@ namespace scm2cpp
   template<typename T> const T* list_ref_pointer(const T l[] ,int n ){return l+n;}
   template<typename T> T list_ref(const T l[] ,int n ){return l[n];}
   template<typename T> T list_ref(const std::vector<T> & l ,const int &n ){ return l[n];}
-  template<typename T> 
-  typename std::list<T>::const_iterator
-  list_ref_pointer(const std::list<T> & l ,const int & n ){
-    typename std::list<T>::const_iterator it  = l.begin();
-    std::advance(it, n);return it;}
-  template<typename T> T
-  list_ref(const std::list<T> & l ,const int &n ){
-    return *list_ref_pointer(l ,n );}
-  template<typename T> std::list<T>
-  list_tail(const std::list<T> & l ,const int &n ){
-    return std::list<T>(list_ref_pointer(l ,n ),l.end());}
-
-  template<typename T> 
-  typename std::vector<T>::const_iterator
-  list_ref_pointer(const std::vector<T> & l ,const int & n ){
-    typename std::vector<T>::const_iterator it  = l.begin();
-    std::advance(it, n);
-    return it;}
+  template<typename L> typename L::const_iterator
+  list_ref_pointer(const L & l ,std::int64_t n ,typename boost::enable_if<is_uniform_sequence<L> >::type* = 0){return std::next(l.begin(),n);}
+  template<typename T> T list_ref(const list<T> & l ,std::int64_t n ){return *list_ref_pointer(l ,n );}
+  template<typename T> T list_ref(const std::list<T> & l ,std::int64_t n ){return *list_ref_pointer(l ,n );}
+  template<typename T> list<T> list_tail(const list<T> & l ,std::int64_t n ){return l.tail(n);}
 
   template<typename V>
   struct fusion_at_n_functor
@@ -876,17 +886,6 @@ namespace scm2cpp
 	;}    
     else{ return list_ref<Ret>(cdr(seq), n-1);}}
 
-  template<typename Seq> 
-  typename uniform_sequence_to_boost_ptr_sequence_view<Seq>::type
-  append(const Seq & l1, const Seq & l2
-	 ,typename boost::enable_if<is_uniform_sequence<Seq> >::type*  = 0 ){ 
-    typedef typename Seq::iterator::value_type value_type;  
-    typename Seq::const_reverse_iterator ir=l1.rbegin(); 
-    typename uniform_sequence_to_boost_ptr_sequence_view<Seq>::type ll(l2.begin(),l2.end());
-    for(std::size_t i=0;i<l1.size();i++){ll.push_front(new value_type(*ir++));}
-    return ll;
-  }
-
   // append, reverse and length of tuples: a tuple of its own, with the types of both,
   // or the other way round, and a number known already
   template<typename Seq1,typename Seq2> auto
@@ -927,10 +926,11 @@ namespace scm2cpp
   template<typename T> struct text_type : std::is_convertible<const T &, std::string> {};
   template<typename T, typename = void> struct vector_type : std::false_type {};
   template<typename T> struct vector_type<T, decltype(void(std::declval<const T &>().data()), void(std::declval<const T &>().size()))> : std::integral_constant<bool, !text_type<T>::value> {};
-  // one number, or one vector, which is where its elements are
+  // one number, or one vector, which is where its elements are, or one list, which is where its first is
   template<typename A, typename B> bool one_thing(const A & x, const B & y){
     if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
     else if constexpr (vector_type<A>::value && vector_type<B>::value) return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+    else if constexpr (uniform_list_type<A>::value && uniform_list_type<B>::value) return static_cast<const void*>(x.begin().p) == static_cast<const void*>(y.begin().p);
     else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
 
   inline bool is_eq(symbol_type & x, symbol_type & y)  {return x==y;}
@@ -952,7 +952,7 @@ namespace scm2cpp
   template<typename T1,typename T2> bool is_eqv(const T1 & x, const T2 & y){return one_thing(x, y);}
 
   // a tuple, (list 1 "a"), too
-  template<typename T> struct list_type : std::integral_constant<bool, std_list_type<T>::value || boost::fusion::traits::is_sequence<T>::value> {};
+  template<typename T> struct list_type : std::integral_constant<bool, uniform_list_type<T>::value || boost::fusion::traits::is_sequence<T>::value> {};
   template<typename A, typename B> bool equal_lists(const A & x, const B & y);
   template<typename A, typename B> bool equal_elements(const A & x, const B & y);
   template<typename K, typename A, typename B> bool equal_entries(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y);
@@ -964,7 +964,7 @@ namespace scm2cpp
     else if constexpr (std::is_same<A, B>::value) return x == y;
     else return false;}
   template<typename T> bool is_equal(const box<T> & x, const box<T> & y){return x.p == y.p || is_equal(*x.p, *y.p);}
-  template<typename A, typename B> bool is_equal(const std::list<A> & x, const std::list<B> & y){return equal_elements(x, y);}
+  template<typename A, typename B> bool is_equal(const list<A> & x, const list<B> & y){return equal_elements(x, y);}
   template<typename K, typename A, typename B> bool is_equal(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y){return equal_entries(x, y);}
   template<typename T> bool is_equal(const quoted<T> &x, const quoted<T> &y) {return is_equal(x.value,y.value);}
 
@@ -982,7 +982,7 @@ namespace scm2cpp
     for (auto i = x.begin(); i != x.end(); ++i, ++j) if (!is_equal(*i, *j)) return false;
     return true;}
   template<typename L, typename F> void each_element(const L & l, const F & f){
-    if constexpr (std_list_type<L>::value) std::for_each(l.begin(), l.end(), f); else boost::fusion::for_each(l, f);}
+    if constexpr (uniform_list_type<L>::value) std::for_each(l.begin(), l.end(), f); else boost::fusion::for_each(l, f);}
   template<typename A, typename B> bool equal_lists(const A & x, const B & y){
     std::size_t i = 0, n = 0, same = 0;
     each_element(y, [&](const auto &){ ++n; });
@@ -1354,17 +1354,29 @@ namespace scm2cpp {
   template<typename C> typename std::remove_const<C>::type copied(ref<C> r) { return *r.p; }
 
   // A memo for a pure call: (memo-call M E KEY ...) is
-  //   memo_get(M, memo_key().add(KEY)...str(), [&]() { return E; })
+  //   memo_get(M, memo_key().add(KEY)..., [&]() { return E; })
   // M a hash table from the key's bytes to E's value (the translator's
   // (make-hash), an std::unordered_map<std::string, V>), so E runs once
-  // per distinct key.  A key is scalars by value and, through
+  // per distinct key.  A number is in the key by the bytes of its value, so
+  // 0.0 and -0.0 are different keys (a miss, never a wrong hit); a string,
+  // a list or an array by its length and what it holds; and, through
   // add_range, the first N elements of an array -- the index set a
-  // gather read, say.  The bytes are the values' object representation,
-  // so 0.0 and -0.0 are different keys (a miss, never a wrong hit).
+  // gather read, say.  Anything else, a function, a table, a vector in a
+  // box, has only an address to go by, where another may be by the next
+  // call: nothing is kept then, and E runs every time.
+  template<typename T, typename = void> struct has_elements : std::false_type {};
+  template<typename T> struct has_elements<T, decltype(void(std::declval<const T&>().size()),
+                                                       void(*std::declval<const T&>().begin()))> : std::true_type {};
   struct memo_key {
-    std::string b;
+    std::string b; bool told = true; // does B tell two keys apart?
     template<typename T> memo_key& add(const T& v) {
-      b.append(reinterpret_cast<const char*>(&v), sizeof(T));
+      if constexpr (std::is_arithmetic<T>::value) b.append(reinterpret_cast<const char*>(&v), sizeof(T));
+      else if constexpr (has_elements<T>::value) { add(v.size()); for (const auto& x : v) add(x); }
+#ifndef SCM2CPP_MINIMAL
+      else if constexpr (std::is_same<T, symbol>::value) add(v.h);
+      else if constexpr (boost::fusion::traits::is_sequence<T>::value) boost::fusion::for_each(v, [this](const auto& x) { add(x); });
+#endif
+      else told = false;
       return *this;
     }
     template<typename V> memo_key& add_range(const V& v, long n) {
@@ -1372,14 +1384,14 @@ namespace scm2cpp {
       for (long i = 0; i < n; ++i) add(v[i]);
       return *this;
     }
-    const std::string& str() const { return b; }
   };
   template<typename M, typename F>
-  inline typename M::mapped_type memo_get(M& m, const std::string& k, F f) {
-    auto it = m.find(k);
+  inline typename M::mapped_type memo_get(M& m, const memo_key& k, F f) {
+    if (!k.told) return f();
+    auto it = m.find(k.b);
     if (it != m.end()) return it->second;
     typename M::mapped_type v = f();
-    m.emplace(k, v);
+    m.emplace(k.b, v);
     return v;
   }
 

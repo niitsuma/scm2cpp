@@ -844,6 +844,8 @@ pymodule_written() {
 (define (close k) (+ k 2))
 (define (reverse x) (- 0.5 x))
 (define (is from np) (+ from (vector-ref np 0)))
+(define (max2 v w) (if (> (vector-ref v 0) (vector-ref w 0)) v w))
+(define (larger v w) (vector-set! v 0 (+ 1.0 (vector-ref v 0))) (vector-ref (max2 v w) 1))
 (define (main) (reverse (data (vector 1.5 2.5))))
 SCM
 import written
@@ -851,6 +853,7 @@ assert written.data(np.array([1.5, 2.5])) == written.data([1.5, 2]) == 2.5 and w
 assert written.close(3) == written.close_scm(3) == 5
 assert written.reverse(1.5) == written.reverse_scm(1.5) == -1.0
 assert written.is_scm(1.5, [2.0]) == written.is_scm(from_scm=1.5, np_scm=[2.0]) == 3.5
+assert written.larger(np.array([1.5, 7.0]), np.array([2.0, 8.0])) == 7.0
 a = np.ones(4)
 written.scale(a, 4)
 assert (a == 2).all()

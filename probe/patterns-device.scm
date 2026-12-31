@@ -324,6 +324,24 @@
 (define (qg-list-made-on-the-spot-k n) (do ((k 0 (+ k 1))) ((= k 3)) (qg-list-made-on-the-spot-dead! n) (let ((l (list (qg-list-made-on-the-spot-made n k) (qg-list-made-on-the-spot-made n 2)))) (for-each (lambda (v) (qg-list-made-on-the-spot-say (qg-list-made-on-the-spot-total v))) (append l (cdr l))))))
 (define (qg-list-made-on-the-spot-main) (qg-list-made-on-the-spot-f 40) (qg-list-made-on-the-spot-g 40) (qg-list-made-on-the-spot-h 40) (qg-list-made-on-the-spot-k 40) (newline) 0)
 
+;; qg-list-by-cons: ... in a list made by cons, append, reverse, map or make-list, whose end other lists have
+(define (qg-list-by-cons-scale! v c) (do ((i 0 (+ i 1))) ((= i (vector-length v))) (vector-set! v i (* c (vector-ref v i)))))
+(define (qg-list-by-cons-dead! n k) (let ((v (make-vector n (* 1.0 k)))) (qg-list-by-cons-scale! v 2.0) (vector-ref v 0)))
+(define (qg-list-by-cons-total v) (let ((w (make-vector (vector-length v) 0.0))) (do ((i 0 (+ i 1))) ((= i (vector-length v))) (vector-set! w i (+ 1.0 (vector-ref v i)))) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref w i)))) ((= i (vector-length w)) s))))
+(define (qg-list-by-cons-both l) (+ (qg-list-by-cons-total (car l)) (* 100.0 (qg-list-by-cons-total (cadr l)))))
+(define (qg-list-by-cons-cons n k) (qg-list-by-cons-dead! n k) (qg-list-by-cons-both (cons (make-vector n (+ 0.5 k)) (cons (make-vector n (+ 0.25 k)) '()))))
+(define (qg-list-by-cons-append n k) (let ((a (list (make-vector n (+ 0.5 k)))) (b (list (make-vector n 2.5)))) (qg-list-by-cons-dead! n k) (qg-list-by-cons-both (append a b))))
+(define (qg-list-by-cons-reverse n k) (let ((l (list (make-vector n (+ 0.5 k)) (make-vector n 3.5)))) (qg-list-by-cons-dead! n k) (qg-list-by-cons-both (reverse l))))
+(define (qg-list-by-cons-map n k) (qg-list-by-cons-dead! n k) (qg-list-by-cons-both (map (lambda (x) (make-vector n (+ x k))) (list 0.5 0.25))))
+(define (qg-list-by-cons-many n k) (qg-list-by-cons-dead! n k) (qg-list-by-cons-both (make-list 3 (make-vector n (+ 0.75 k)))))
+(define (qg-list-by-cons-table n k) (qg-list-by-cons-dead! n k) (let ((h (make-hash))) (hash-set! h 1 (list (make-vector n (+ 0.5 k)))) (hash-set! h 1 (cons (make-vector n (+ 0.125 k)) (hash-ref h 1))) (qg-list-by-cons-both (hash-ref h 1))))
+(define (qg-list-by-cons-written n k) (qg-list-by-cons-dead! n k) (let* ((v (make-vector n (+ 0.5 k))) (l (list v (make-vector n 1.0)))) (qg-list-by-cons-scale! (car l) 2.0) (+ (vector-ref v 1) (qg-list-by-cons-both (cons (cadr l) l)))))
+(define (qg-list-by-cons-grown n) (let loop ((k 0) (l '()) (s 0.0)) (if (= k 12) (+ s (qg-list-by-cons-total (list-ref l 7))) (let ((m (cons (make-vector n (+ (* 0.5 k) (* 0.0 (qg-list-by-cons-dead! n k)))) l))) (loop (+ k 1) m (+ s (qg-list-by-cons-total (car m))))))))
+(define (qg-list-by-cons-main)
+  (do ((k 0 (+ k 1))) ((= k 3))
+    (for-each (lambda (x) (display x) (display " ")) (list (qg-list-by-cons-cons 9 k) (qg-list-by-cons-append 9 k) (qg-list-by-cons-reverse 9 k) (qg-list-by-cons-map 9 k) (qg-list-by-cons-many 9 k) (qg-list-by-cons-table 9 k) (qg-list-by-cons-written 9 k))))
+  (display (qg-list-by-cons-grown 9)) (newline) 0)
+
 ;; qg-rows-made-on-the-spot: ... in a vector of rows, made there or by a function
 (define (qg-rows-made-on-the-spot-scale! v c) (do ((i 0 (+ i 1))) ((= i (vector-length v))) (vector-set! v i (* c (vector-ref v i)))))
 (define (qg-rows-made-on-the-spot-dead! n) (let ((a (make-vector n 7.0)) (b (make-vector n 8.0)) (c (make-vector n 9.0)) (d (make-vector n 6.0))) (qg-rows-made-on-the-spot-scale! a 2.0) (qg-rows-made-on-the-spot-scale! b 2.0) (qg-rows-made-on-the-spot-scale! c 2.0) (qg-rows-made-on-the-spot-scale! d 2.0)))
@@ -538,6 +556,8 @@
   (qg-loop-in-an-expression-beside-main)
   (display "qg-list-made-on-the-spot") (newline)
   (qg-list-made-on-the-spot-main)
+  (display "qg-list-by-cons") (newline)
+  (qg-list-by-cons-main)
   (display "qg-rows-made-on-the-spot") (newline)
   (qg-rows-made-on-the-spot-main)
   (display "qg-vector-beside-a-number") (newline)
