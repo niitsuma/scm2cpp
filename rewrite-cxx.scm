@@ -8,6 +8,7 @@
 ;;;; all of them in order:
 ;;;;
 ;;;;   defined-once            a name the top level defines twice: refused
+;;;;   functions-by-define     a name that is defined to be a lambda: a function
 ;;;;   lambdas-on-the-spot     a lambda called where it stands: a let
 ;;;;   empty-list-by-itself    a name of the top level for the empty list
 ;;;;   list-elements           a list spelled by cons, cadr
@@ -256,6 +257,18 @@
       [e e]))
   (walk e))
 
+;; A name that is defined to be a lambda, and that nothing assigns, is a function's,
+;; at the top level and in a body:
+;;   (define f (lambda (x) B ..))  ->  (define (f x) B ..)
+;;[ja] 値が lambda の define は、その名前に代入がなければ関数の定義。
+(define (functions-by-define prog)
+  (define assigned (assigned-names prog))
+  (define (walk e)
+    (match (map-subexprs walk e)
+      [(list 'define (? symbol? f) (list 'lambda ps body ..1)) #:when (not (hash-ref assigned f #f)) `(define (,f . ,ps) ,@body)]
+      [e e]))
+  (with-forms prog (map walk (program-forms prog))))
+
 ;; A lambda that is called where it stands is a let, and a let without names is
 ;; what is in it, unless there are definitions:
 ;;   ((lambda (x y) B ..) V W)  ->  (let ((x V) (y W)) B ..)
@@ -434,18 +447,13 @@
 ;;   (define (y-value) (set! x 5) (+ x 1)) (define y (y-value))
 ;; main is C++'s own, to be called by nobody: a program that calls its
 ;; main in another way than by one (main) after the definitions gets it
-;; under the name main-program.  And (define f (lambda ..)) is a function.
+;; under the name main-program.
 ;;[ja] C++ は大域変数の値を決めてから main を動かし、トップレベルの文は main に入る。文より後の
 ;;[ja] 定義は、値が定数だけで決まらなければ、そこまでの文を値の計算に含める。main は C++ が呼ぶ
 ;;[ja] ものなので、プログラムが別の形で呼ぶときは main-program という関数にする。
 (define (top-level-in-order prog)
   (define assigned (assigned-names prog))
-  (define forms
-    (map (lambda (f)
-	   (match f
-	     [`(define ,(? symbol? n) (lambda ,ps ,body ..1)) #:when (not (hash-ref assigned n #f)) `(define (,n . ,ps) ,@body)]
-	     [_ f]))
-	 (program-forms prog)))
+  (define forms (program-forms prog))
   (define tops (filter-map own-name forms))
   (define used (all-symbols prog))
   (define (fresh base)
@@ -2880,7 +2888,7 @@
 ;;[ja] 上の書き換えをまとめて行う。そのあいだ名前は束縛ごとに別のシンボル。
 (define (same-in-cxx prog)
   (define passes
-    (list defined-once lambdas-on-the-spot empty-list-by-itself list-elements idle-sets-out tables-by-name own-functions-apart fold-big-constants fractions-to-doubles
+    (list defined-once functions-by-define lambdas-on-the-spot empty-list-by-itself list-elements idle-sets-out tables-by-name own-functions-apart fold-big-constants fractions-to-doubles
           one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters entries-or-vectors copies-where-made idle-sets-out
           names-by-let rows-of-choices keep-replaced-vectors assigned-parameters cond-results value-or do-results order-arguments
           names-by-let keep-replaced-vectors	; ... for the names that the last one gave
@@ -2894,6 +2902,9 @@
   ;; nothing to do: the program comes back as it was
   (let ([p '(begin (define (f x) (+ x 1)) (define (main) (display (f 2)) 0))])
     (check-equal? (run p) p))
+  ;; a name that is defined to be a lambda is a function's, in a body too, but not one that is assigned
+  (check-equal? (run '(begin (define f (lambda (x) (define g (lambda (y) (+ x y))) (g 1))) (define h (lambda (x) x)) (define (main) (set! h (lambda (x) (f x))) (display (h 2)) 0)))
+		'(begin (define (f x) (define (g y) (+ x y)) (g 1)) (define h (lambda (x) x)) (define (main) (set! h (lambda (x) (f x))) (display (h 2)) 0)))
   ;; what puts another vector at a place, by the indexes: there or above it
   (for ([s '((vector-set! m 0 v) (vector-set! m i v) (vector-fill! m v) (vector-set! (vector-ref m 0) 1 v) (vector-fill! (vector-ref m j) v))]
         [there? '(#t #t #t #t #t)]

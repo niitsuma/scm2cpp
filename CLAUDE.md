@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=495 FAIL=0 (425 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=498 FAIL=0 (428 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=495 FAIL=0 (425 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=498 FAIL=0 (428 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -441,7 +441,8 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    definition that stands after a statement of the top level (C++ gives
    the globals their values before `main` runs), constant arithmetic beyond
    32 bits, a list spelled by `cons` (`list-elements`), a table made in the
-   middle of an expression (`tables-by-name`), a lambda called where it
+   middle of an expression (`tables-by-name`), a name that is defined to be
+   a lambda (`functions-by-define`), a lambda called where it
    stands (`lambdas-on-the-spot`: a `let`), a function that hands back
    its own argument or a top-level vector (a copy in C++: the call is
    rewritten to name the vector, by a name given before the call where
@@ -661,7 +662,8 @@ call (`gram-ridge-solve`); the
    once more with the variables that index is made of as integers, and
    then that is an error, not a silent truncation; a parameter of a lambda or
    an inner function that nothing says the type of, since nobody calls it, takes
-   integers (`settle-taken!`: it cannot be a template); other unresolved variables
+   integers (`settle-taken!`: it cannot be a template), unless the function
+   around it is a template that takes that type itself; other unresolved variables
    render as `Unknown_type1Type`, `Unknown_type2Type`, .. and become
    template parameters.
 5. **Emission** (`scm2cpp-match-port` in `scm2cpp-match.scm`, one large
@@ -692,8 +694,15 @@ call (`gram-ridge-solve`); the
    in it that spells a variable so gets a block.
    `SCM2CPP_CUDA_DEBUG=1` synchronises and reports every launch
    and transfer; `SCM2CPP_CUDA_MIN=1` puts every loop on the device,
-   which is how a program is tried against Racket. Functions go through `cdeffun`;
-   expression-position lambdas become functor structs via `clambda`.  A named
+   which is how a program is tried against Racket. Functions go through `cdeffun`.
+   A lambda is an object of a struct of its own (`clambda`), which stands before
+   the function.  So is a function that a `let` or a `define` in a body names and
+   that nothing assigns, `struct g_fn {..} g(k);`, declared where it stands: a
+   struct within the function holds it by that type (`function-objects`), a
+   lambda's as a `std::function`.  What takes any function is a `std::function`;
+   C++ makes one of such an object where the type of the place is written, and
+   where C++ goes by the expression, in an arm of `?:` or for a template, the
+   text does (`cfunction`).  A named
    let that asks for its next round only at the end of one (`next-rounds` in
    `rewrite-cxx.scm`) is a loop (`cloop`): its variables are declared before a
    `while`, and where it goes on they get their next values, in an order, or
@@ -730,10 +739,9 @@ inside `scm2cpp-match.scm`:
   were put into it, too (`boxes-named`). This drives everything
   const: container parameters a function never writes are emitted
   `const T&`; functor captures the body never writes are `const T&`
-  members; a captured function is held by value as a `boost::function`
-  whose per-parameter constness is reconstructed from the summary --
-  get this wrong and real functions stop converting to the
-  `boost::function` type.
+  members; a captured `std::function` is held by value, its
+  per-parameter constness reconstructed from the summary --
+  get this wrong and real functions stop converting to that type.
 - **The dependence test** (`loop-independent?`, in
   `loop-dependence.scm`): the one answer behind `-P omp`, `gpu`, `acc` and
   `--cuda` to whether a loop may run in parallel, and with which
@@ -880,7 +888,7 @@ array names.
 
 Two tools look for what nobody thought of.  `racket
 tools/random-programs.rkt 1-100` makes a hundred small programs of each
-of nine kinds, half of them with a few letters for the names of their
+of ten kinds, half of them with a few letters for the names of their
 local variables, translates, compiles and runs them, and compares them
 with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
 on the device; `--kind kernels --mode derive`, or `blas`: the kernels

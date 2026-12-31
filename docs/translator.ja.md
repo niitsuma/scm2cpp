@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=495 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 425)
+$ ./run-tests.sh                         # PASS=498 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 428)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -378,6 +378,31 @@ double の)、もとのリストは整数のままです。`reverse` も新し�
 スタックを使います。`(+ 1 (loop (cdr l)))` のように、次の回の値を使って何かする名前付き `let` も、C++ では
 そのような関数になるので同じです。普通の 8 MB なら 5 万要素ほどまで動きます。
 
+トップレベルの関数は、C++ の関数になります。本体の中で `let` や `define` が名前を付ける関数は、専用の構造体の値になり、
+その場所で宣言されます。名前のない lambda も同じです。
+
+```scheme
+(define (total v k)
+  (let ((g (lambda (i) (* k (vector-ref v i)))))
+    (+ (g 0) (g 1))))
+```
+
+```cpp
+struct g_fn {
+    scm2cpp::cspan<double> v;
+    double  k;
+    g_fn( scm2cpp::cspan<double> v,  double  k ):v(v),k(k)  {}
+    double operator()( std::int64_t  i  )
+    {
+        return (k*v[i]) ;
+    }
+} g(v, k) ;
+return (g(0)+g(1)) ;
+```
+
+どんな関数でも入る場所(仮引数、関数の配列の要素、あとで別の関数を代入する変数)は `std::function` です
+(`probe/patterns-functions-2.scm`)。
+
 空リスト `'()` の要素の型は、同じ場所に来るほかのリストから決まります。
 `(if (= n 0) '() (cons n (down (- n 1))))` なら整数のリスト、`'()` で始めた変数に
 あとで `(cons 1.5 l)` を入れるなら実数のリストです。何も入らないまま終わるものは
@@ -658,7 +683,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=495 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=498 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ

@@ -561,17 +561,31 @@
   (when (tvar? (walk t)) (set! open-beside-void (cons t open-beside-void))))
 
 ;; The types of what the functions take.  One that is a value is no template in
-;; C++: a parameter of it that nothing says the type of, since nobody calls it,
-;; and that is not of a type which a function of the top level leaves open (one
-;; of FUNS, their types: a template) takes integers.
-;;[ja] 関数の引数の型。値としての関数(lambda、内部定義)は C++ のテンプレートにできない。誰も呼ばないので型の決まらない引数は、
-;;[ja] トップレベルの関数(テンプレート)が開いたままにする型でない限り、整数とする。
+;; C++, and a parameter of it may have a type that nothing says, since nobody
+;; calls it.  A function of the top level leaves such a type open where it has it
+;; from what it takes itself: a template.  Where another of the FORMS has it, a call
+;; that hands on (lambda (i) 2.0), or a function that gives one, no argument
+;; tells C++ the type: such a parameter takes integers, and one that is a function
+;; whose own types are open takes and gives them.  (Elements of vectors and of
+;; tables are settled by themselves, below.)
+;;[ja] 関数の引数の型。値としての関数(lambda、内部定義)は C++ のテンプレートにできず、誰も呼ばなければ引数の型が決まらない。
+;;[ja] トップレベルの関数が自分の引数として受け取る型なら、開いたままにする(テンプレート)。そうでない所、
+;;[ja] たとえば (lambda (i) 2.0) を渡す呼び出しや、それを返す関数に出てくるなら、C++ には型を知る手がかりがないので、整数とする。
+;;[ja] 引数が関数で、その引数や戻り値の型が決まらないときも同じ。ベクタと表の要素の型は、後で別に決める。
 (define taken '())
-(define (settle-taken! funs)
-  (define open (make-hasheq))
-  (let look ([t funs])
-    (let ([t (walk t)]) (cond [(tvar? t) (hash-set! open t #t)] [(pair? t) (look (car t)) (look (cdr t))])))
-  (for ([t taken]) (when (and (tvar? (walk t)) (not (hash-ref open (walk t) #f))) (unify! t Int))))
+(define (settle-taken! forms)
+  (define (open-in t [elements? #t])
+    (let look ([t t])
+      (let ([t (walk t)])
+	(cond [(tvar? t) (list t)] [(and (not elements?) (or (vec-type? t) (hash-type? t))) '()] [(pair? t) (append (look (car t)) (look (cdr t)))] [else '()]))))
+  (define untold (make-hasheq))
+  (unless (null? (append-map open-in taken))
+    (for ([f forms])
+      (define told (match f [`(define (,name ,_ ...) ,_ ...) (open-in (cadr (walk (hash-ref all-bindings name))))] [_ '()]))
+      (let look ([e f])
+	(cond [(symbol? e) (for ([t (open-in (hash-ref all-bindings e #f))] #:unless (memq t told)) (hash-set! untold t #t))]
+	      [(and (pair? e) (not (eq? (car e) 'quote))) (look (car e)) (look (cdr e))]))))
+  (for* ([t taken] [v (open-in t #f)] #:when (hash-ref untold v #f)) (unify! v Int)))
 
 ;; The two sides of an eq?, eqv? or equal?, or of a <, have one type, but for
 ;; numbers: 2 is not eqv? to 2.0, and to be compared with a real makes no
@@ -1528,7 +1542,7 @@
     (for ([t open-beside-void])
       (when (and (tvar? (walk t)) (not (hash-ref of-variables (walk t) #f))) (unify! t Void))))
   (when program?
-    (settle-taken! (for*/list ([f forms] [name (in-value (match f [`(define (,(? symbol? n) ,_ ...) ,_ ...) n] [_ #f]))] #:when name) (env-ref env1 name))))
+    (settle-taken! forms))
   ;; Defaulting. An array's element type can be left open by a program that
   ;; only divides its elements -- (/ a b) is floating whatever a and b are,
   ;; so it says nothing about them. Such an element would become a template
