@@ -52,7 +52,13 @@
 ;;;;
 ;;;; What counts as invariant in L: a variable L neither assigns (set!,
 ;;;; vector-set!, the array writes) nor binds, nor passes bare to a
-;;;; function of the program that may write its arguments.  A gathered
+;;;; function of the program that may write its arguments, and that
+;;;; nothing changes out of sight: by another name, in a closure, in a
+;;;; function that knows it as a variable of the top level
+;;;; (out-of-sight.scm).  For a call to be memoised that goes for what the
+;;;; function reads without being given it, too, and a key is a number, or
+;;;; the numbers of an index array.  A fill goes only if nobody else
+;;;; reads what it made, the caller included.  A gathered
 ;;;; or filled array must be declared, with the fill's extents, by some
 ;;;; with-arrays of the function -- the shape that says the fill writes
 ;;;; all of it and that E(v) indexes within x's axis -- and its fill
@@ -67,7 +73,9 @@
 ;;;; keeps most of each axis.  No guard is derived for that, and the
 ;;;; memo grows with the distinct keys of the loop (no eviction).
 
-(require (only-in (file "rewrite-incremental.scm") written-vars)
+(require (only-in (file "out-of-sight.scm")
+                  mentions binders numbers-in computing-heads names-written written-vars written-in?
+                  changed-out-of-sight? used-out-of-sight? only-computes? reads-what-changes?)
          (only-in (file "sexp-walk.scm") walk-collect))
 
 (provide hoist-invariant-products memo-invariant-calls program-context)
@@ -76,8 +84,8 @@
 
 ;; DEFS: name -> (define (f ps ..) body ..).  Returns (values pure?
 ;; costly?): pure -- writes nothing but its own locals, prints nothing,
-;; calls only pure functions; costly -- has a loop, or calls a costly
-;; function.
+;; calls only pure functions and none that it is given; costly -- has a
+;; loop, or calls a costly function.
 (define (program-context defs)
   (define (body-of f)
     (match (hash-ref defs f #f) [`(define (,_ ,@_) ,@b) b] [_ #f]))
@@ -95,7 +103,8 @@
        (define b (body-of f))
        (define r
          (and b
-              (subset? (written-vars b) (binders b))
+              (only-computes? f)
+              (subset? (names-written b) (binders b))
               (null? (walk-collect (lambda (e) (memq e '(display newline write hash-set! memo-call))) b))
               (for/and ([g (user-calls b)]) (pure? g))))
        (hash-set! pure-memo f r)
@@ -119,19 +128,6 @@
   (values pure? costly?))
 
 ;; ---- what a loop leaves alone ----
-
-;; Variables bound anywhere inside E.
-(define (binders e)
-  (for/fold ([s (seteq)]) ([x (walk-collect pair? e)])
-    (match x
-      [`(,(or 'let 'let* 'letrec 'do) ,(? list? bs) ,_ ...)
-       (for/fold ([s s]) ([b bs])
-         (match b [`(,(? symbol? v) ,_ ...) (set-add s v)] [_ s]))]
-      [`(let ,(? symbol? nm) ,(? list? bs) ,_ ...)
-       (for/fold ([s (set-add s nm)]) ([b bs])
-         (match b [`(,(? symbol? v) ,_ ...) (set-add s v)] [_ s]))]
-      [`(lambda ,(? list? ps) ,_ ...) (set-union s (list->seteq (filter symbol? ps)))]
-      [_ s])))
 
 ;; Variables passed bare to a function of the program that may write
 ;; its arguments, inside E.
@@ -177,15 +173,6 @@
   (cond [(eq? e from) to]
         [(pair? e) (map (lambda (x) (rename-symbol x from to)) e)]
         [else e]))
-
-(define (occurrences v e) (length (walk-collect (lambda (x) (eq? x v)) e)))
-
-;; E without its with-arrays declarations (a shape is not a read)
-(define (strip-decls e)
-  (match e
-    [`(with-arrays ,(? list?) ,body ...) `(with-arrays () ,@(map strip-decls body))]
-    [(? pair?) (map strip-decls e)]
-    [_ e]))
 
 ;; ---- flat indices ----
 
@@ -265,7 +252,8 @@
                                                  (append-map (lambda (l) (symbols-of (cdr l))) (cadddr fp))))))
             (define after `(begin ,@(for/list ([b (in-range (+ f 1) (+ j 1))]) (list-ref ss b))))
             (define w (variant-set after writes?))
-            (if (and adims (not (for/or ([v reads]) (and (not (eq? v a)) (set-member? w v))))
+            (if (and adims (not (for/or ([v reads]) (and (not (eq? v a)) (or (set-member? w v) (written-in? after v)))))
+                     (not (changed-out-of-sight? a))
                      ;; a itself only by the statements before the use
                      (not (set-member? (variant-set `(begin ,@(for/list ([b (in-range (+ f 1) j)]) (list-ref ss b)))
                                                     writes?)
@@ -335,8 +323,10 @@
                                [(list _ kind e) (list xa kind e v)]))))))))]
     [_ #f]))
 
-;; Try loop L.  Returns the replacement or #f.
-(define (hoist-loop L writes? fdecls)
+;; Try loop L of the function body BODY.  CALLERS? says of a variable whether
+;; somebody reads its contents when the function is over.  Returns the
+;; replacement or #f.
+(define (hoist-loop L body writes? fdecls callers?)
   (define var (variant-set L writes?))
   (define (inv? s) (or (number? s) (and (symbol? s) (not (set-member? var s)))))
   (define tables '())        ; (key T FL size hoisted-decls product)
@@ -421,28 +411,57 @@
   (cond
     [(null? tables) #f]
     [else
-     ;; a fill whose array the loop no longer reads is dead
+     ;; a fill whose array the loop no longer reads is dead, if nobody
+     ;; else reads what it made
+     (define (read-elsewhere? a)
+       (or (callers? a) (used-out-of-sight? a) (> (mentions a body) (+ (mentions a L) (mentions-refilled a)))))
+     ;; how often BODY mentions A outside L, in a product and in the fill of A
+     ;; that stands before that
+     ;;[ja] ループの外で a が出てくる回数のうち、積と、その直前で a をすべて埋め直す充填の中にあるもの。
+     ;;[ja] そこではループの中で作られた値は読まれない。
+     (define (mentions-refilled a)
+       (define seen '())
+       (define (see! s) (unless (memq s seen) (set! seen (cons s seen))))
+       (let walk ([e body])
+         (cond [(or (eq? e L) (not (pair? e))) (void)]
+               [(statements-of e)
+                => (lambda (ss)
+                     (for ([s ss] [j (in-naturals)])
+                       (match s
+                         [`(with-arrays ,decls (array-set! ,(? symbol? g) ,rhs))
+                          #:when (and (not (eq? g a)) (as-contract rhs decls) (dims-in decls a))
+                          (define-values (fill fp adims) (find-fill a ss j (list (dims-in decls a)) writes?))
+                          (when fill (see! fill) (see! s))]
+                         [_ (void)]))
+                     (for-each walk e))]
+               [else (for-each walk e)]))
+       (for/sum ([s seen]) (mentions a s)))
      (define trimmed
-       (for/fold ([e new]) ([fo (remove-duplicates fills)])
+       (for/fold ([e new]) ([fo (remove-duplicates fills)] #:unless (read-elsewhere? (cdr fo)))
          (let ([e2 (drop-stmt e (car fo))])
-           (if (zero? (occurrences (cdr fo) e2)) e2 e))))
+           (if (zero? (mentions (cdr fo) e2)) e2 e))))
      `(let ,(append (for/list ([tb tables]) `(,(list-ref tb 1) (make-vector ,(list-ref tb 3) 0.0)))
                     (for/list ([tb tables]) `(,(list-ref tb 2) 0)))
         ,trimmed)]))
 
 ;; ---- statement lists ----
 
+;; the statements of the form E, or #f
+(define (statements-of e)
+  (match e
+    [`(begin ,ss ...) ss]
+    [`(let ,(? list?) ,ss ...) ss]
+    [`(let ,(? symbol?) ,_ ,ss ...) ss]
+    [`(do ,_ ,_ ,ss ...) ss]
+    [`(with-arrays ,_ ,ss ...) ss]
+    [_ #f]))
 ;; E with F applied to every statement list in it, innermost first.
 (define (map-stmt-lists f e)
   (define (go e) (map-stmt-lists f e))
-  (match e
-    [`(begin ,ss ...) `(begin ,@(f (map go ss)))]
-    [`(let ,(? list? bs) ,ss ...) `(let ,bs ,@(f (map go ss)))]
-    [`(let ,(? symbol? nm) ,bs ,ss ...) `(let ,nm ,bs ,@(f (map go ss)))]
-    [`(do ,bs ,test ,ss ...) `(do ,bs ,test ,@(f (map go ss)))]
-    [`(with-arrays ,ds ,ss ...) `(with-arrays ,ds ,@(f (map go ss)))]
-    [(? pair?) (map go e)]
-    [_ e]))
+  (define ss (statements-of e))
+  (cond [ss (append (drop-right e (length ss)) (f (map go ss)))]
+        [(pair? e) (map go e)]
+        [else e]))
 
 (define (drop-stmt e victim)
   (map-stmt-lists (lambda (ss) (filter (lambda (s) (not (equal? s victim))) ss)) e))
@@ -461,12 +480,13 @@
   (values (map go body) fired))
 
 ;; BODY with every loop that has an invariant product rewritten; DEFS
-;; the program's functions.  Returns the body and whether anything fired.
-(define (hoist-invariant-products body defs)
+;; the program's functions, CALLERS? as for hoist-loop.  Returns the body
+;; and whether anything fired.
+(define (hoist-invariant-products body defs [callers? (lambda (x) #f)])
   (define-values (pure? costly?) (program-context defs))
   (define (writes? f) (and (hash-has-key? defs f) (not (pure? f))))
   (define fdecls (all-decls body))
-  (over-loops body (lambda (L) (hoist-loop L writes? fdecls))))
+  (over-loops body (lambda (L) (hoist-loop L body writes? fdecls callers?))))
 
 ;; ---- 2. calls ----
 
@@ -481,13 +501,14 @@
 
 ;; BODY (of function FNAME) with the pure costly calls of every loop
 ;; memoised.  Returns the body, whether anything fired, and the helper
-;; definitions the moved fills need.
-(define (memo-invariant-calls body defs fname)
+;; definitions the moved fills need; (new-name STEM) names one of those.
+(define (memo-invariant-calls body defs fname new-name)
   (define-values (pure? costly?) (program-context defs))
   (define (writes? f) (and (hash-has-key? defs f) (not (pure? f))))
   (define fdecls (all-decls body))
   (define arrays
     (set-union (array-names body) (list->seteq (map car fdecls))))
+  (define numbers (numbers-in body))
   (define fns (hash-keys defs))
   (define helpers '())
   ;; is A a let-bound local of the function (not a parameter)?
@@ -501,9 +522,49 @@
     (match (hash-ref defs f #f)
       [`(define (,_ ,@ps) ,@b) (let ([as (array-names b)]) (for/list ([p ps]) (set-member? as p)))]
       [_ #f]))
+  (define (params-and-body f) (match (hash-ref defs f #f) [`(define (,_ ,ps ...) ,b ...) (cons ps b)] [_ #f]))
+  ;; A name has one type: the parameter I of F is a number if F computes with
+  ;; it, or hands it to a function that does.
+  ;;[ja] 型は 1 つなので、f が計算に使う仮引数、計算に使う関数へ渡す仮引数は数。
+  (define (number-parameter? f i [before '()])
+    (match (params-and-body f)
+      [(cons (app (lambda (ps) (and (< i (length ps)) (list-ref ps i))) (? symbol? p)) b)
+       #:when (not (or (member (cons f i) before) (set-member? (binders b) p)))
+       (or (set-member? (numbers-in b) p)
+           (for*/or ([x (walk-collect pair? b)] #:when (and (symbol? (car x)) (list? x) (hash-has-key? defs (car x)))
+                     [(y k) (in-indexed (cdr x))])
+             (and (eq? y p) (number-parameter? (car x) k (cons (cons f i) before)))))]
+      [_ #f]))
+  ;; Is what F gives a number?  A vector would be one for all the calls that
+  ;; have it from the table, and a caller may write into it.
+  ;;[ja] f の値は数か。ベクタなら、表から受け取るどの呼び出しにとっても同じ 1 つになり、書き込まれると値が変わる。
+  (define (gives-number? f [before '()])
+    (define b (cdr (or (params-and-body f) '(()))))
+    (define computed (if (pair? b) (numbers-in b) (seteq)))
+    (and (pair? b) (not (memq f before))
+         (let value ([e (last b)])
+           (match e
+             [(? number?) #t]
+             [(? symbol?) (set-member? computed e)]
+             [`(quote ,_) #f]
+             [`(if ,_ ,es ...) (ormap value es)]
+             [`(cond (,_ ,es ...) ...) (ormap (lambda (es) (and (pair? es) (value (last es)))) es)]
+             [`(do ,_ (,_ ,es ...) ,_ ...) (and (pair? es) (value (last es)))]
+             [`(,(or 'let 'let* 'letrec 'begin 'with-arrays) ,_ ... ,e) (value e)]
+             [`(vector-ref ,(? symbol? a) ,_) (and (assq a (all-decls b)) #t)]
+             [`(,(? symbol? h) ,_ ...) (or (and (memq h computing-heads) #t) (and (hash-has-key? defs h) (gives-number? h (cons f before))))]
+             [_ #f]))))
   (define (memo-loop L)
     (define var (variant-set L writes?))
     (define (inv? s) (or (number? s) (and (symbol? s) (not (set-member? var s)))))
+    (define (steady-call? f) (and (pure? f) (not (reads-what-changes? f L))))
+    ;; a value that may be asked for twice, once for the key: its names are
+    ;; the function's, none of its own
+    ;;[ja] 鍵のためにもう一度計算してよい値。書き込みがなく、式の内側だけの名前(for/sum の変数など)もない。
+    (define (plain? e)
+      (and (set-empty? (names-written e)) (set-empty? (binders e))
+           (for/and ([x (walk-collect pair? e)] #:when (symbol? (car x)))
+             (if (hash-has-key? defs (car x)) (steady-call? (car x)) (not (memq (car x) '(display write newline force)))))))
     (define memos '())
     (define moved '())        ; fills to drop
     ;; the key of a call at J of SS, and the fill it may move: (list keys
@@ -516,7 +577,7 @@
       (define n-arrays 0)
       (define (key! k) (unless (member k keys) (set! keys (append keys (list k)))))
       (define ok
-        (for/and ([a args] [pk (or pa (map (lambda (_) #f) args))])
+        (for/and ([a args] [pk (or pa (map (lambda (_) #f) args))] [i (in-naturals)])
           (cond
             [(and (symbol? a) (or pk (set-member? arrays a)))
              (set! n-arrays (+ n-arrays 1))
@@ -528,31 +589,29 @@
                 (and fill
                      (let* ([loops (cadddr fp)]
                             [vars (map car loops)]
-                            [rhs (caddr fp)]
-                            [ok (for/and ([x (walk-collect pair? rhs)])
-                                  ;; an array the fill reads: invariant, or
-                                  ;; read at a loop variable alone
-                                  (match x
-                                    [`(vector-ref ,(? symbol? s) ,ix)
-                                     (cond [(inv? s) #t]
-                                           [(and (memq ix vars) (set-member? arrays s))
-                                            (key! `(memo-range ,s ,(cdr (assq ix loops)))) #t]
-                                           [else #f])]
-                                    [_ #t]))])
-                       (and ok
+                            [made-of (cons (caddr fp) (map cdr loops))]
+                            [ranges (for/list ([x (walk-collect pair? made-of)]
+                                               #:when (match x [`(vector-ref ,(? symbol?) ,(? symbol? ix)) (memq ix vars)] [_ #f]))
+                                      (cons (cadr x) (cdr (assq (caddr x) loops))))])
+                       (and (plain? made-of)
+                            (for/and ([v (remove* vars (remove-duplicates (append-map symbols-of made-of)))])
+                              (cond
+                                [(inv? v) #t]
+                                ;; an array that varies: read at a loop
+                                ;; variable alone
+                                [(set-member? arrays v)
+                                 (define rs (filter (lambda (r) (eq? (car r) v)) ranges))
+                                 (for ([r rs]) (key! `(memo-range ,v ,(cdr r))))
+                                 (= (length rs) (mentions v made-of))]
+                                [else (key! v) (set-member? numbers v)]))
                             (begin
-                              (for ([v (remove* vars (remove-duplicates
-                                                      (append (symbols-of rhs)
-                                                              (append-map (lambda (l) (symbols-of (cdr l))) loops))))]
-                                    #:unless (or (inv? v) (set-member? arrays v)))
-                                (key! v))
                               (when (and (set-member? locals a)
                                          (not fill-used))
                                 (set! fill-used fill))
                               #t))))])]
-            [(symbol? a) (unless (inv? a) (key! a)) #t]
+            [(not (plain? a)) #f]
             [(andmap inv? (symbols-of a)) #t]
-            [else (key! a) #t])))
+            [else (key! a) (number-parameter? f i)])))
       (and ok (> n-arrays 0) (list keys fill-used)))
     (define (rewrite-list ss)
       (for/list ([s ss] [j (in-naturals)])
@@ -560,7 +619,7 @@
           (match e
             [`(memo-call ,_ ...) e]
             [`(,(? symbol? f) ,args ...)
-             #:when (and (hash-has-key? defs f) (not (eq? f fname)) (pure? f) (costly? f))
+             #:when (and (hash-has-key? defs f) (not (eq? f fname)) (steady-call? f) (costly? f) (gives-number? f))
              (define ck (call-key e ss j))
              (cond
                [ck
@@ -573,9 +632,8 @@
                     ;; the fill moves into the miss path when nothing
                     ;; else in the function reads its array
                     [(and fill
-                          (= (occurrences a (strip-decls body))
-                             (+ 1 (occurrences a fill) (occurrences a e))))
-                     (define h (string->symbol (format "~a-miss~a" f (length helpers))))
+                          (= (mentions a body) (+ (mentions a fill) (mentions a e))))
+                     (define h (new-name (format "~a-miss" f)))
                      (define ps (free-vars `(begin ,fill ,e) fns))
                      (set! helpers (cons `(define (,h ,@ps) ,fill ,e) helpers))
                      (set! moved (cons fill moved))

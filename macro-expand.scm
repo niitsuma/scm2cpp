@@ -18,9 +18,9 @@
 ;;[ja] 指すかは scope.scm が決める。マクロが作った記号(gensym、define-syntax の雛形の名前)は、
 ;;[ja] 綴りが何であっても、それだけの変数になる。
 
-(provide expand-macros)
+(provide expand-macros expand-own-macros macro-names)
 
-(require "scope.scm" (only-in "array-macros.scm" layer-macros) (only-in "rewrite-cxx.scm" effects-in))
+(require "scope.scm" (only-in "array-macros.scm" layer-macros read-by-with-arrays) (only-in "rewrite-cxx.scm" effects-in))
 
 (define (expand-macros forms #:layer [layer layer-macros])
   (define-values (definitions program) (partition macro-definition? forms))
@@ -30,12 +30,27 @@
     (if macro (open macro use) use))
   (cdr (unresolve-scopes (name-the-made (without-idle-names (resolve-scopes (cons 'begin program) expansion))))))
 
+;; FORMS with the program's own macros opened and those of the layer not: what
+;; the derivation and the lowering to BLAS calls read.  #f where that cannot
+;; be, with a note on stderr that says what is WITHOUT it: with-arrays reads
+;; (scale c v) before any macro is opened, and one of the program's called scale
+;; would be opened before with-arrays.
+;;[ja] プログラム自身のマクロだけを開く。導出と BLAS への置き換えが読む形。with-arrays が自分で読む名前(row、scale など)の
+;;[ja] マクロをプログラムが持つときは、先に開くと意味が変わるので、標準エラーに一言書いて #f を返す。
+(define (expand-own-macros forms without)
+  (define taken (filter (lambda (name) (memq name read-by-with-arrays)) (macro-names forms)))
+  (cond [(null? taken) (expand-macros forms #:layer (hasheq))]
+        [else (eprintf "scm2cpp: the program has a macro called ~a, a name that with-arrays reads itself: ~a\n" (car taken) without)
+              #f]))
+
 (define (open macro use)
   (with-handlers ([exn:fail? (lambda (e) (error 'scm2cpp "macro expansion failed: ~a\n  in ~.s" (exn-message e) use))])
     (macro use)))
 
 (define definers '(define-macro defmacro define-syntax define-syntax-rule))
 (define (macro-definition? f) (and (pair? f) (memq (car f) definers) #t))
+(define (macro-names forms)
+  (for/list ([f forms] #:when (macro-definition? f)) (match (cadr f) [(cons name _) name] [name name])))
 
 ;; the names that a top-level form defines
 (define (defined-names f)
@@ -118,6 +133,7 @@
 (define ((by-template transformer ns macros) use)
   (define (form? name)
     (or (hash-has-key? macros name)
+        (hash-has-key? layer-macros name)
         (with-handlers ([exn:fail:syntax? (lambda (e) #t)] [exn:fail:contract:variable? (lambda (e) #f)])
           (namespace-variable-value name #t #f ns)
           #f)))
@@ -297,6 +313,32 @@
   ;; definitions that a macro makes
   (check-equal? (expanded '(define-macro (pair a b) `(begin (define ,a 1) (define (,b x) (+ x ,a)))) '(pair p q))
                 '((begin (define p 1) (define (q x) (+ x p)))))
+  ;; ... also where its first value calls the function of that name
+  (check-equal? (expanded '(define-syntax-rule (bigger v) (let ((max (max v 1))) (+ max 2))) '(define (f x) (bigger x)))
+                '((define (f x) (let ((max1 (max x 1))) (+ max1 2)))))
+  ;; the program's own macros opened and the layer's not: the loops of the
+  ;; layer bind the variables of a template, too
+  (define (own . forms) (expand-own-macros forms "nothing is derived"))
+  (for ([c '(((range-for (k l) e)                                 (range-for (k1 3) (g k)))
+             ((range-for (k 1 l) (define i k) (h i e))            (range-for (k1 1 3) (define i1 k1) (h i1 (g k))))
+             ((range-sum (k l) (* k e))                           (range-sum (k1 3) (* k1 (g k))))
+             ((range-fold ((abs (abs l)) (k l)) (+ abs k e))      (range-fold ((abs1 (abs 3)) (k1 3)) (+ abs1 k1 (g k))))
+             ((for/sum ((k (in-range l)) (i (in-range 2))) (* i e)) (for/sum ((k1 (in-range 3)) (i1 (in-range 2))) (* i1 (g k))))
+             ((for*/sum ((k (in-range l)) (i (in-range k))) (* i e)) (for*/sum ((k1 (in-range 3)) (i1 (in-range k1))) (* i1 (g k))))
+             ((for/fold ((s l)) ((k (in-range s))) (+ s k e))     (for/fold ((s1 3)) ((k1 (in-range s))) (+ s1 k1 (g k))))
+             ((for/fold/derived l ((s l)) ((k (in-range l))) (+ s e)) (for/fold/derived 3 ((s1 3)) ((k1 (in-range 3))) (+ s1 (g k))))
+             ((for/sum+ #:zero 0 #:add + ((k (in-range l))) (* k e)) (for/sum+ #:zero 0 #:add + ((k1 (in-range 3))) (* k1 (g k)))))])
+    (check-equal? (own `(define-syntax-rule (each l e) ,(first c)) '(define (f k) (each 3 (g k)))) `((define (f k) ,(second c)))))
+  (check-equal? (own '(define-syntax-rule (each l e) (for/sum ((k (in-range l)) (i (in-range k))) (* i e))) '(define k 5) '(define (f k) (each 3 (g k))))
+                '((define k 5) (define (f k_2) (for/sum ((k1 (in-range 3)) (i1 (in-range k))) (* i1 (g k_2))))))
+  (check-equal? (own '(define-macro (twice s) `(begin ,s ,s)) '(define (f x) (with-arrays ((x (n))) (twice (array-inc! x (scale 2.0 x))))))
+                '((define (f x) (with-arrays ((x (n))) (begin (array-inc! x (scale 2.0 x)) (array-inc! x (scale 2.0 x)))))))
+  ;; with-arrays reads (scale 2.0 x) before a macro of that name
+  (define notes (open-output-string))
+  (check-false (parameterize ([current-error-port notes])
+                 (own '(define-macro (scale a b) `(* ,a ,b)) '(define (f x) (with-arrays ((x (n))) (array-inc! x (scale 2.0 x)))))))
+  (check-equal? (get-output-string notes)
+                "scm2cpp: the program has a macro called scale, a name that with-arrays reads itself: nothing is derived\n")
   ;; what a macro refuses stops the translation
   (check-exn #rx"macro expansion failed: for: a clause is" (lambda () (expanded '(define (f n) (for/sum ((i n)) i)))))
   (check-exn #rx"macro expansion failed: a macro is defined at the top level" (lambda () (expanded `(define (f x) ,square (sq x))))))

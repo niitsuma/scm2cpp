@@ -4,16 +4,17 @@
 ;;;;
 ;;;;   racket tools/random-programs.rkt 1-40                         40 programs of each kind
 ;;;;   racket tools/random-programs.rkt --mode cuda --kind arrays 7  one, every loop on the device
+;;;;   racket tools/random-programs.rkt --mode derive --kind kernels 1-40  the kernels, derived
 ;;;;   racket tools/random-programs.rkt --print --kind toplevel 7    the program alone
 ;;;;
 ;;;; The programs of probe/ were written by somebody who had the
 ;;;; translator in mind.  These put together what nobody thought of: a
 ;;;; device call between two reads of the array it writes, a double among
 ;;;; the integers of a vector literal, a definition after an assignment.
-;;;; CHANGES.ja.md, sections 221 to 235, 244 and 251, is what they found.  Run some
+;;;; CHANGES.ja.md, sections 221 to 235, 244, 251 and 267, is what they found.  Run some
 ;;;; after a change to the translator.
 ;;;;
-;;;; There are seven kinds of program.
+;;;; There are eight kinds of program.
 ;;;;   expressions  functions of two integers and two doubles, each one
 ;;;;                expression: arithmetic, let, set!, cond, case, loops,
 ;;;;                short vectors, calls of one another
@@ -32,23 +33,29 @@
 ;;;;   lists        functions that make lists and streams, take them apart
 ;;;;                and hand them on, from the empty list to a list of
 ;;;;                vectors that is replaced while a loop goes through it
-;;;; and three ways to run one: plain; omp, translated with -P omp, every
+;;;;   kernels      functions that declare the shapes of their arrays, sweep
+;;;;                over them and make tables of them (random-kernels.rkt)
+;;;; and five ways to run one: plain; omp, translated with -P omp, every
 ;;;; loop parallel whatever its size; cuda, translated with --cuda, every
-;;;; loop on the device.
+;;;; loop on the device; derive, with --derive; blas, with --derive --blas.
+;;;; The last two are there for the kernels: they leave the others alone.
 ;;;;
 ;;;; A seed gives the same program every time.  One line per seed says ok,
 ;;;; or what failed; the files stay in the directory given by --dir.  A
 ;;;; program about which the translator warned that a vector is a copy, or
 ;;;; may be replaced while a name still stands for it, may differ from
-;;;; Racket, or stop, and is not counted as a failure.
-;;[ja] 乱数で作った小さなプログラムを翻訳して動かし、Racket の答えと比べる道具。種類は 7 つ:
+;;;; Racket, or stop, and is not counted as a failure.  Nor is a derived one
+;;;; whose numbers grow beyond 2^53: a derivation makes sums in another order,
+;;;; and they are not exact there.
+;;[ja] 乱数で作った小さなプログラムを翻訳して動かし、Racket の答えと比べる道具。種類は 8 つ:
 ;;[ja] expressions は式だけの関数、arrays は配列を共有する関数、toplevel はトップレベルの文と定義、
 ;;[ja] tables は表・行の配列・リスト・promise・クロージャを通してベクタを共有する関数、
 ;;[ja] handed は 1 つのベクタを持ち主から持ち主へ渡し、どれか 1 つで書いて別の所で読む短い関数、
-;;[ja] lengths は長さと要素の型の違うベクタや行の配列を渡し合う関数、lists はリストとストリームを作って渡し合う関数。
+;;[ja] lengths は長さと要素の型の違うベクタや行の配列を渡し合う関数、lists はリストとストリームを作って渡し合う関数、
+;;[ja] kernels は配列の形を宣言し、掃引や表作りをする関数(--mode derive と blas は、主にこれのためのもの)。
 ;;[ja] 手書きの試験が思い付かない組み合わせを作るためのもので、翻訳器を変えたら各種類を何本か走らせる。
 
-(require "random-choice.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell))
+(require "random-choice.rkt" "random-kernels.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell scope-spelling))
 
 ;;;; ---- expressions ----
 
@@ -1201,11 +1208,12 @@
 ;; The program with the names of most of its local variables out of a few,
 ;; so that one stands in the scope of another of its name, and its first
 ;; value reads that one.  Every name means the variable it meant
-;; (unresolve-scopes sees to it): the program does what it did.
+;; (unresolve-scopes sees to it): the program does what it did.  Variables
+;; with a name among KEPT keep it.
 ;;[ja] 局所変数のほとんどを少数の綴りから付け直したプログラム。同じ名前の変数が入れ子になり、
 ;;[ja] 初期値が外側の同名変数を読む形ができる。どの名前がどの変数を指すかは変わらないので、
-;;[ja] 答えも変わらない。
-(define (with-few-names p)
+;;[ja] 答えも変わらない。kept にある名前の変数は、そのまま。
+(define (with-few-names p [names '("a" "b" "g" "i" "k" "n" "v" "w" "x" "y")] [kept '()])
   (define renamed (make-hasheq))
   (define (defined body)
     (append-map (lambda (f)
@@ -1225,8 +1233,8 @@
   (define forms (resolve-scopes `(begin ,@p)))
   (let walk ([e forms])
     (when (and (pair? e) (not (eq? (car e) 'quote)))
-      (for ([x (bound e)] [name (mixed '("a" "b" "g" "i" "k" "n" "v" "w" "x" "y"))])
-        (when (chance 0.8) (hash-set! renamed x (scope-respell x name))))
+      (for ([x (bound e)] [name (mixed names)])
+        (when (and (chance 0.8) (not (memq (scope-spelling x) kept))) (hash-set! renamed x (scope-respell x name))))
       (walk (car e))
       (walk (cdr e))))
   (cdr (unresolve-scopes
@@ -1246,11 +1254,12 @@
 
 ;;;; ---- one program from the kind and the seed ----
 
-(define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed "lengths" several-lengths "lists" lists))
+(define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed "lengths" several-lengths "lists" lists
+                    "kernels" kernels))
 (define (program kind seed count depth)
   (start-with! seed)
   (let* ([p ((hash-ref kinds kind) count depth)]
-         [p (if (chance 0.5) (with-few-names p) p)])
+         [p (if (chance 0.5) (apply with-few-names p (if (equal? kind "kernels") kernel-names '())) p)])
     (if (chance 0.5) (with-whole-numbers p) p)))
 (define (write-program p) (for ([f p]) (pretty-write f)))
 
@@ -1285,15 +1294,24 @@
 ;;[ja] 動かし方ごとの、翻訳の旗とコンパイルの命令。
 (define g++ '("g++" "-O1" "-w" "-std=c++17" "-ffp-contract=off"))
 (define nvcc '("nvcc" "-O1" "-w" "-std=c++17" "-x" "cu" "-Wno-deprecated-gpu-targets" "-lcublas"))
+;; OpenBLAS's headers may be in a directory of their own, beside another BLAS's
+(define openblas
+  (let ([found (with-output-to-string (lambda () (parameterize ([current-error-port (open-output-nowhere)]) (system "pkg-config --cflags --libs openblas"))))])
+    (if (string=? found "") '("-lopenblas") (string-split found))))
 (define modes
   (hash "plain" (cons '() g++)
         "omp"   (cons '("-P" "omp") `(,@g++ "-fopenmp"))
-        "cuda"  (cons '("--cuda") nvcc)))
+        "cuda"  (cons '("--cuda") nvcc)
+        "derive" (cons '("--derive") g++)
+        "blas"   (cons '("--derive" "--blas") `(,@g++ "-Wl,--no-as-needed" ,@openblas))))
 (define includes (list (format "-I~a" root) "-include" "boost/operators.hpp" "-include" "boost/optional.hpp"))
 
 ;; The program in BASE.scm translated, compiled, run and compared: "ok",
 ;; or what went wrong and the first line about it.
 ;;[ja] 1 本を翻訳・コンパイル・実行して比べる。合えば "ok"、違えば何が起きたかと、その最初の行。
+(define (derived? mode) (member mode '("derive" "blas")))
+(define (too-large? file)               ; is there a number in it beyond 2^53?
+  (for/or ([w (string-split (file->string file))]) (let ([x (string->number w)]) (and (real? x) (> (abs x) (expt 2.0 53))))))
 (define (verdict base mode)
   (match-define (list-rest flags compiler options) (hash-ref modes mode))
   (define (file extension) (string-append base extension))
@@ -1311,6 +1329,7 @@
      (says (if (warned? #rx"^warning.*may put another vector") "differs as warned" "stops") (file ".out.err"))]
     [(run (file ".diff") 60 racket "test-oracle.rkt" "diff" (file ".want") (file ".out"))
      (values "ok" "")]
+    [(and (derived? mode) (too-large? (file ".want"))) (says "too large to tell" (file ".diff"))]
     [else
      (says (if (warned? #rx"^warning.*(cop(y|ies)|may put another vector)") "differs as warned" "differs") (file ".diff"))]))
 
@@ -1351,7 +1370,7 @@
             (string-join (for/list ([g (sort (group-by values verdicts) > #:key length)])
                            (format "~a ~a" (length g) (car g)))
                          ", ")))
-  (for/and ([r runs]) (member (unbox (second r)) '("ok" "differs as warned"))))
+  (for/and ([r runs]) (member (unbox (second r)) '("ok" "differs as warned" "too large to tell"))))
 
 ;;;; ---- the command line ----
 
@@ -1366,8 +1385,8 @@
   (command-line
    #:program "random-programs.rkt"
    #:once-each
-   [("--kind") k "expressions, arrays, toplevel, tables, handed, lengths or lists; else all seven" (set! chosen (list (known k kinds)))]
-   [("--mode") m "plain (the default), omp or cuda" (set! mode (known m modes))]
+   [("--kind") k "expressions, arrays, toplevel, tables, handed, lengths, lists or kernels; else all eight" (set! chosen (list (known k kinds)))]
+   [("--mode") m "plain (the default), omp, cuda, derive or blas" (set! mode (known m modes))]
    [("--print") "write the programs and stop" (set! only-print? #t)]
    [("--count") n "functions, or pairs of top-level forms, in a program (8)" (set! count (natural n))]
    [("--depth") n "how deep they nest (3)" (set! depth (natural n))]

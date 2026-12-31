@@ -28,6 +28,34 @@
   (printf "NG: rank-1/impure fills misjudged: ~s\n" (map car more))
   (exit 1))
 
+;; A fill says what the array is where every reader runs after it, nothing
+;; else writes the array, and what its elements are made of stays the same.
+(define u-fill '(range-for (i n) (vector-set! u i (* q (vector-ref y i)))))
+(define u-read '(range-for (i n) (vector-set! w i (vector-ref u i))))
+(define (defined . stmts) (map car (collect-fill-defs stmts)))
+(for ([c `(((u w) ,u-fill ,u-read)
+           ((u w) ,u-fill (range-for (t 2) (begin (display t) (newline))) ,u-read)
+           ((u w) (let ((s 0.0)) ,u-fill (set! s (vector-ref u 0)) (display s)) ,u-read)
+           (()    ,u-read ,u-fill)                                         ; read before, and w is made of the old u
+           ((w)   ,u-fill (vector-set! u 0 1.0) ,u-read)                   ; one element is another
+           ((w)   ,u-fill (vector-set! y 0 1.0) ,u-read)                   ; y is
+           (()    ,u-fill (array-inc! y w) (set! s (array-sum u)))
+           ((w)   ,u-fill (set! q 2.0) ,u-read)
+           ((w)   ,u-fill (let ((q 2.0)) (set! s (* q (vector-ref u 0)))) (range-for (i n) (vector-set! w i 1.0))) ; q means another there
+           ((w)   (range-for (t 2) ,u-fill) ,u-read)                       ; in a loop that may not run
+           ((w)   (if (> q 0.0) ,u-fill 0) ,u-read)
+           ((w)   (range-for (i n) (vector-set! u i (+ 1.0 (vector-ref u i)))) ,u-read))])
+  (unless (equal? (remq* '(s) (sort (remove-duplicates (append (apply defined (cdr c)) '())) symbol<?)) (car c))
+    (printf "NG: ~s defines ~s\n" (cdr c) (apply defined (cdr c))) (exit 1)))
+;; the elements of a loop are a whole row or column only if it goes over all
+;; of the axis that is declared
+(for ([c '(((array-ref x j i) n (row x j)) ((array-ref x i j) p (col x j))
+           ((array-ref x j i) m #f) ((array-ref x i j) n #f) ((array-ref x i i) n #f)
+           ((vector-ref y (+ i 2)) m (slice y 2 (+ 2 m))) ((* 2.0 (vector-ref y (- i j))) n (scale 2.0 (slice y (- 0 j) (+ (- 0 j) n)))))])
+  (define v (elem->vexpr (car c) 'i (cadr c) '((x (p n)))))
+  (unless (equal? v (caddr c))
+    (printf "NG: ~s over ~s is ~s\n" (car c) (cadr c) v) (exit 1)))
+
 ;; the Gram element: four lag sums over slices of ps, nothing else
 (define norm (inline-normalize '(array-sum (* (row xd j) (row xd k))) defs))
 (unless norm (printf "NG: gram element refused\n") (exit 1))

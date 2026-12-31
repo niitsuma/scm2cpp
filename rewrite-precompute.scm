@@ -29,8 +29,8 @@
 ;;;; these two alternate with normalization until nothing fires.
 
 (require (only-in (file "rewrite-incremental.scm")
-                  written-vars coordinate-vars bound-vars
-                  free-symbols coordinate-extent pure? pure-heads)
+                  coordinates free-symbols pure? pure-heads may-not-run? tests-for-early)
+         (only-in (file "out-of-sight.scm") written-vars binders)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
 (provide precompute-const const-candidates
@@ -68,22 +68,14 @@
     [_ '()]))
 
 ;; A subexpression may be precomputed when it is a pure fold and every
-;; variable in it is either a loop coordinate with a discoverable
-;; extent (a table axis) or a variable the loop never writes.  A
-;; let-bound scalar rebound each iteration admits nothing: it is
-;; neither const nor an axis.
-(define (const-admissible? e loop written bound coords)
+;; variable in it is either a coordinate of the loop's (a table axis) or
+;; a variable the loop never writes.  A let-bound scalar rebound each
+;; iteration admits nothing: it is neither const nor an axis.
+(define (const-admissible? e written bound coords)
   (and (pair? e) (pure? e) (or (has-fold? e) (has-expensive? e))
-       (let ([vars (filter (lambda (s) (not (set-member? pure-heads s)))
-                           (set->list (free-symbols e)))])
-         (for/and ([v vars])
-           (if (set-member? coords v)
-               (let ([ext (coordinate-extent loop v)])
-                 (and ext
-                      (for/and ([s (set->list (free-symbols ext))])
-                        (not (set-member? written s)))))
-               (and (not (set-member? written v))
-                    (not (set-member? bound v))))))))
+       (for/and ([v (free-symbols e)] #:unless (set-member? pure-heads v))
+         (or (hash-has-key? coords v)
+             (not (or (set-member? written v) (set-member? bound v)))))))
 
 ;; Maximal admissible subtrees: take a node whole when it qualifies,
 ;; descend otherwise.  Growth-by-maximality mirrors the context search
@@ -95,42 +87,53 @@
 ;; Without it the rule re-hoists every table build it just emitted --
 ;; the build loop's fold has exactly its own coordinates -- and the
 ;; driver would never stop.
-(define (const-candidates loop)
+;;
+;; Each has the tests with it that its table needs (tests-for-early).
+(define (const-candidates loop [shapes '()] [changing (seteq)])
   (define written (written-vars loop))
-  (define bound (bound-vars loop))
-  (define coords (coordinate-vars loop))
+  ;; an array that LOOP declares, a with-arrays right inside the let that binds
+  ;; it, has no shape where the table would stand
+  (define bound
+    (for/fold ([s (binders loop)]) ([e (walk-collect pair? loop)])
+      (match e [`(with-arrays ((,as . ,_) ...) . ,_) (set-union s (list->seteq as))] [_ s])))
+  (define coords (coordinates loop))
   (define (redundant? e outer)
     (let ([fv (free-symbols e)])
       (ormap (lambda (o) (not (set-member? fv o))) outer)))
-  (define (go e outer)
-    (if (and (const-admissible? e loop written bound coords)
-             (redundant? e outer))
-        (list e)
+  (define (go e loops tested?)
+    (define tests
+      (and (const-admissible? e written bound coords)
+           (redundant? e (map car loops))
+           (tests-for-early e loops tested? (set->list (free-symbols e)) coords shapes changing)))
+    (if tests
+        (list (cons e tests))
         (match e
-          [`(range-for (,(? symbol? i) ,_ ...) ,body ...)
-           (append-map (lambda (b) (go b (cons i outer))) body)]
-          [(? list?) (append-map (lambda (b) (go b outer)) e)]
+          [`(range-for (,(? symbol? i) ,ns ...) ,body ...)
+           (append-map (lambda (b) (go b (cons (cons i ns) loops) tested?)) body)]
+          [(? list?) (append-map (lambda (b) (go b loops (or tested? (may-not-run? e)))) e)]
           [_ '()])))
-  (remove-duplicates (go loop '())))
+  (remove-duplicates (go loop '() #f) #:key car))
 
 ;; Hoist every candidate: scalars (no coordinate) become let bindings,
 ;; the rest become tables built by one loop nest per axis.  Returns #f
-;; when nothing qualifies, else the rewritten block.
-(define (precompute-const loop)
-  (define coords (coordinate-vars loop))
+;; when nothing qualifies, else the rewritten block; ONLY-IF is given the
+;; tests that it needs.
+(define (precompute-const loop [shapes '()] [changing (seteq)] [only-if void])
+  (define coords (coordinates loop))
   ;; one axis per coordinate name: emitted code reuses binder symbols
   ;; across sibling loops, and a duplicated axis would square or cube
   ;; the table while only its diagonal is ever touched
   (define order (remove-duplicates (loop-coord-order loop)))
-  (define cands (const-candidates loop))
+  (define found (const-candidates loop shapes changing))
+  (define cands (map car found))
   (define (axes-of c)
     (filter (lambda (i) (set-member? (free-symbols c) i)) order))
+  (only-if (append-map cdr found))
   (and (pair? cands)
        (let* ([infos (for/list ([c cands])
                        (let ([axes (axes-of c)])
                          (list c (gensym 'pc) axes
-                               (for/list ([i axes])
-                                 (coordinate-extent loop i)))))]
+                               (for/list ([i axes]) (hash-ref coords i)))))]
               [scalars (filter (lambda (i) (null? (caddr i))) infos)]
               [tables  (filter (lambda (i) (pair? (caddr i))) infos)]
               [loop2
@@ -161,8 +164,8 @@
 
 ;; ---------------- rule 2: merging subset tables ----------------
 
-;; defs: one entry per precomputed table, (name (index ...) expr), the
-;; expression written in the entry's own index variables.
+;; defs: one entry per precomputed table, (name (index ...) (extent ...)
+;; expr), the expression written in the entry's own index variables.
 
 (define (index-maps big-idx small-idx)
   (if (null? big-idx)
@@ -173,19 +176,21 @@
 
 ;; For each table whose definition is an instance of a larger table's
 ;; definition at restricted indices, the plan records which table
-;; absorbs it and by which index map.  (xnorm (j) x_j.x_j) against
-;; (g (k1 k2) x_k1.x_k2) yields ((xnorm g ((k1 . j) (k2 . j)))).
+;; absorbs it and by which index map.  (xnorm (j) (p) x_j.x_j) against
+;; (g (k1 k2) (p p) x_k1.x_k2) yields ((xnorm g ((k1 . j) (k2 . j)))).
+;; An axis of the larger one goes as far as the index that is read there.
 (define (table-subset-plan defs)
   (define absorbed
     (filter values
             (for/list ([small defs])
-              (match-define (list sn sidx sexpr) small)
+              (match-define (list sn sidx sexts sexpr) small)
               (for/or ([big defs])
-                (match-define (list bn bidx bexpr) big)
+                (match-define (list bn bidx bexts bexpr) big)
                 (and (not (eq? sn bn))
                      (>= (length bidx) (length sidx))
                      (for/or ([sig (index-maps bidx sidx)])
                        (and (for/and ([s sidx]) (memq s (map cdr sig)))
+                            (for/and ([p sig] [n bexts]) (equal? n (list-ref sexts (index-of sidx (cdr p)))))
                             (equal? sexpr
                                     (for/fold ([e bexpr]) ([p sig])
                                       (subst (car p) (cdr p) e)))

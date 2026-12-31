@@ -34,6 +34,18 @@
 
 namespace scm2cpp {
 
+// A product that has no terms, its summed extent K being 0, or gives none of
+// the LEN elements of y: y = beta y, and that is all of it.  A leading
+// dimension of 0 is an error to cblas, and dgemv leaves y as it is, whatever
+// beta says.
+template <class Y>
+inline bool blas_no_terms(Y& y, double beta, std::size_t len, int k) {
+  if (len > 0 && k > 0) return false;
+  if (beta != 1.0)
+    for (std::size_t i = 0; i < len; ++i) y[i] = beta != 0.0 ? beta * y[i] : 0.0;
+  return true;
+}
+
 // y (m x n) = alpha op(a) op(b) + beta y.  A product whose m or n is 1
 // at run time (one class of a logistic regression, say) is a dgemv: the
 // vector operand is contiguous either way, and OpenBLAS's dgemm with a
@@ -41,6 +53,7 @@ namespace scm2cpp {
 template <class Y, class A, class B>
 inline void blas_gemm(Y& y, const A& a, const B& b, double alpha, double beta,
                       int ta, int tb, int m, int n, int k) {
+  if (blas_no_terms(y, beta, (std::size_t)m * n, k)) return;
   if (n == 1)
     cblas_dgemv(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, ta ? k : m, ta ? m : k,
                 alpha, &a[0], ta ? m : k, &b[0], 1, beta, &y[0], 1);
@@ -57,6 +70,7 @@ inline void blas_gemm(Y& y, const A& a, const B& b, double alpha, double beta,
 template <class Y, class A, class V>
 inline void blas_gemv(Y& y, const A& a, const V& v, double alpha, double beta,
                       int ta, int m, int k) {
+  if (blas_no_terms(y, beta, m, k)) return;
   if (ta)
     cblas_dgemv(CblasRowMajor, CblasTrans, k, m, alpha, &a[0], m, &v[0], 1,
                 beta, &y[0], 1);
@@ -72,6 +86,7 @@ inline void blas_gemv(Y& y, const A& a, const V& v, double alpha, double beta,
 template <class Y, class A, class B>
 inline void blas_gemm_batched(Y& y, const A& a, const B& b, double alpha, double beta,
                               int ta, int tb, int m, int n, int k, int batch) {
+  if (blas_no_terms(y, beta, (std::size_t)m * n * batch, k)) return;
   for (int l = 0; l < batch; ++l)
     cblas_dgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans,
                 tb ? CblasTrans : CblasNoTrans, m, n, k,
@@ -80,15 +95,29 @@ inline void blas_gemm_batched(Y& y, const A& a, const B& b, double alpha, double
 }
 
 // y (m x m) = alpha op(a) op(a)^T + beta y: the Gram matrix, one
-// triangle by dsyrk and the other mirrored
+// triangle by dsyrk and the other mirrored; the general product where it is
+// added to a y that is not symmetric
+template <class Y>
+inline bool blas_symmetric(const Y& y, std::size_t m) {
+  for (std::size_t i = 1; i < m; ++i)
+    for (std::size_t j = 0; j < i; ++j)
+      if (y[i * m + j] != y[j * m + i]) return false;
+  return true;
+}
 template <class Y, class A>
 inline void blas_syrk(Y& y, const A& a, double alpha, double beta, int ta,
                       int m, int k) {
+  const std::size_t M = m;
+  if (blas_no_terms(y, beta, M * M, k)) return;
+  if (beta != 0.0 && !blas_symmetric(y, M)) {
+    blas_gemm(y, a, a, alpha, beta, ta, !ta, m, m, k);
+    return;
+  }
   cblas_dsyrk(CblasRowMajor, CblasUpper, ta ? CblasTrans : CblasNoTrans, m, k,
               alpha, &a[0], ta ? m : k, beta, &y[0], m);
-  for (int i = 1; i < m; ++i)
-    for (int j = 0; j < i; ++j)
-      y[i * m + j] = y[j * m + i];
+  for (std::size_t i = 1; i < M; ++i)
+    for (std::size_t j = 0; j < i; ++j)
+      y[i * M + j] = y[j * M + i];
 }
 
 // The symmetric eigenproblem as sym-eigen.scm states it: A (m x m,

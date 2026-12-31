@@ -42,6 +42,7 @@
 ;;;; everything there is to raise.
 
 (require (only-in (file "rewrite-incremental.scm") pure?)
+         (only-in (file "out-of-sight.scm") names-written binders)
          (only-in (file "sexp-walk.scm")
                   walk-collect subst tree-map plus minus unit-offset)
          (only-in (file "rewrite-normalize.scm") elem->vexpr))
@@ -120,8 +121,9 @@
      (let*-values ([(op term) (match rhs
                                 [`(+ ,a ,b) (values '+ (if (eq? a acc) b a))]
                                 [`(- ,_ ,b) (values '- b)])]
-                   [(v) (and (zero? (occurrences term acc))
-                             (elem->vexpr term i N))])
+                   ;; the end of the loop, too, is evaluated each time round
+                   [(v) (and (zero? (occurrences (list term N) acc))
+                             (elem->vexpr term i N dims))])
        (if v `(set! ,acc (,op ,acc (array-sum ,v))) e))]
     ;; R4: self-update
     [`(range-for (,(? symbol? i) ,N)
@@ -150,14 +152,15 @@
               (values 'array-div! t)]
              [_ (values #f #f)])])
        (cond
-         [(not (and op (zero? (occurrences term a)))) e]
+         [(not (and op (zero? (occurrences (list term N) a)))) e]
          ;; *= and /= by a loop-invariant scalar: the expansion takes
-         ;; the scalar itself, so no vector view is needed
+         ;; the scalar itself, so no vector view is needed, and has a
+         ;; loop over the whole of A
          [(and (memq op '(array-mul! array-div!))
                (zero? (occurrences term i)))
-          `(,op ,a ,term)]
+          (if (equal? (assq a base-exts) (cons a N)) `(,op ,a ,term) e)]
          [else
-          (let ([v (elem->vexpr term i N)])
+          (let ([v (elem->vexpr term i N dims)])
             (if v `(,op ,a ,v) e))]))]
     ;; R4, the row shape: a[ts..,i] <- a[ts..,i] -+ term along the
     ;; trailing axis, the other indices fixed, once R2 has read the
@@ -179,8 +182,8 @@
               #:when (and (eq? a2 a) (equal? ts2 ts) (eq? i3 i))
               (values 'row-inc! u)]
              [_ (values #f #f)])])
-       (if (and op (zero? (occurrences term a)))
-           (let ([v (elem->vexpr term i N)])
+       (if (and op (zero? (occurrences (list term N) a)))
+           (let ([v (elem->vexpr term i N dims)])
              (if v `(,op ,a ,@ts ,v) e))
            e))]
     ;; R4, the column shape: a[i,ts..] <- a[i,ts..] -+ term down the
@@ -202,13 +205,14 @@
               #:when (and (eq? a2 a) (eq? i3 i) (equal? ts2 ts))
               (values 'col-inc! u)]
              [_ (values #f #f)])])
-       (if (and op (zero? (occurrences term a)))
-           (let ([v (elem->vexpr term i N)])
+       (if (and op (zero? (occurrences (list term N) a)))
+           (let ([v (elem->vexpr term i N dims)])
              (if v `(,op ,a ,@ts ,v) e))
            e))]
     ;; R5: the accumulator folds into its binding.  The seed must be
     ;; the fold's own zero and the folded value must not read any
-    ;; sibling binder -- let binds in parallel.
+    ;; sibling binder -- let binds in parallel -- nor what the value of
+    ;; one writes.
     [`(let ,binds (set! ,(? symbol? acc) (+ ,acc2 ,S)) ,body ...)
      #:when (and (eq? acc acc2)
                  (assq acc binds)
@@ -216,7 +220,9 @@
                  (pure? S)
                  (zero? (occurrences S acc))
                  (for/and ([b binds])
-                   (zero? (occurrences S (car b)))))
+                   (zero? (occurrences S (car b))))
+                 (for/and ([x (names-written (map cadr binds))])
+                   (zero? (occurrences S x))))
      `(let ,(for/list ([b binds])
               (if (eq? (car b) acc) (list acc S) b))
         ,@body)]
@@ -226,7 +232,10 @@
      #:when (and (pure? E)
                  (= 1 (occurrences (cons setter r) v))
                  ;; binder name plus that one read and nothing else
-                 (= 2 (occurrences e v)))
+                 (= 2 (occurrences e v))
+                 ;; E is read later then, and nothing beside it changes it,
+                 ;; or has a variable of its own by a name in it
+                 (for/and ([x (set-union (names-written r) (binders r))]) (zero? (occurrences E x))))
      `(,setter ,a ,@(map (lambda (x) (subst v E x)) r))]
     ;; R8: a for/sum over a window
     [`(for/sum ((,(? symbol? x) (in-vector ,(? symbol? v) ,lo ,hi))) ,x2)

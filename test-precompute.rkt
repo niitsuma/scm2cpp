@@ -34,7 +34,8 @@
        (let ((old (vector-ref beta j)))
          (vector-set! beta j
                       (+ old (* old (array-sum (* (row x j) y)))))))))
-(define c1b (const-candidates loop1b))
+(define shapes '((x (p n)) (y (n)) (d (p)) (g (p p))))
+(define c1b (map car (const-candidates loop1b shapes)))
 (unless (equal? c1b '((array-sum (* (row x j) y))))
   (printf "NG: growth misjudged around a per-iteration scalar: ~s\n" c1b)
   (exit 1))
@@ -82,24 +83,29 @@
 ;; ---------------- rule 2: the merge ----------------
 
 (define defs
-  '((g (k1 k2) (array-sum (* (row x k1) (row x k2))))
-    (xnorm (j) (array-sum (* (row x j) (row x j))))))
+  '((g (k1 k2) (p p) (array-sum (* (row x k1) (row x k2))))
+    (xnorm (j) (p) (array-sum (* (row x j) (row x j))))))
 (define plan (table-subset-plan defs))
 (unless (equal? plan '((xnorm g ((k1 . j) (k2 . j)))))
   (printf "NG: diagonal subset not found: ~s\n" plan) (exit 1))
 
 ;; a different base array must not merge
 (define defs2
-  '((g (k1 k2) (array-sum (* (row x k1) (row x k2))))
-    (znorm (j) (array-sum (* (row z j) (row z j))))))
+  '((g (k1 k2) (p p) (array-sum (* (row x k1) (row x k2))))
+    (znorm (j) (p) (array-sum (* (row z j) (row z j))))))
 (unless (null? (table-subset-plan defs2))
   (printf "NG: merged across distinct base arrays\n") (exit 1))
+;; nor may a table that goes on further than the axis it would be read off
+(unless (null? (table-subset-plan
+                '((g (k1 k2) (q q) (array-sum (* (row x k1) (row x k2))))
+                  (xnorm (j) (p) (array-sum (* (row x j) (row x j)))))))
+  (printf "NG: merged into a smaller table\n") (exit 1))
 
 ;; the absorber itself stays: no chain merges away the big table
 (define defs3
-  '((g (k1 k2) (array-sum (* (row x k1) (row x k2))))
-    (g2 (a b) (array-sum (* (row x a) (row x b))))
-    (xnorm (j) (array-sum (* (row x j) (row x j))))))
+  '((g (k1 k2) (p p) (array-sum (* (row x k1) (row x k2))))
+    (g2 (a b) (p p) (array-sum (* (row x a) (row x b))))
+    (xnorm (j) (p) (array-sum (* (row x j) (row x j))))))
 (let ([p3 (table-subset-plan defs3)])
   (for ([m p3])
     (when (memq (car m) (map cadr p3))
@@ -126,7 +132,7 @@
                       (* (/ 1.0 (* 1.0 (+ k2 1)))
                          (array-ref sf k1 k2)))))))
 (unless (equal? (const-candidates gfill)
-                '((/ 1.0 (* 1.0 (+ k1 1))) (/ 1.0 (* 1.0 (+ k2 1)))))
+                '(((/ 1.0 (* 1.0 (+ k1 1)))) ((/ 1.0 (* 1.0 (+ k2 1))))))
   (printf "NG: inverse factors not found: ~s\n" (const-candidates gfill))
   (exit 1))
 (unless (precompute-const gfill)
@@ -136,6 +142,29 @@
 (when (precompute-const
        '(range-for (k p) (vector-set! c k (/ 1.0 (+ k 1)))))
   (printf "NG: a once-per-entry division was hoisted\n") (exit 1))
+
+;; What the table reads has to be there although no loop has begun: each
+;; index is a coordinate over the axis that is declared, or the loops around
+;; it are to have a first round.  Under a test that is not enough.
+(define (candidates e)
+  (const-candidates `(range-for (t iters) (range-for (j p) (vector-set! c j ,e))) shapes (seteq 't 'j 'c 'm)))
+(for ([c `(((* 2.0 (/ 1.0 (vector-ref d j)))                  ((* 2.0 (/ 1.0 (vector-ref d j)))))
+           ((if (> j 0) (/ 1.0 (vector-ref d j)) 0.0)         ((/ 1.0 (vector-ref d j))))
+           ((array-sum (* (row g j) (col g j)))               ((array-sum (* (row g j) (col g j)))))
+           ;; an element of y by a coordinate over P, or by a number; a window; an array that nobody declares
+           ((/ 1.0 (vector-ref y j))                          ((/ 1.0 (vector-ref y j)) (< 0 iters)))
+           ((/ 1.0 (vector-ref y 0))                          ((/ 1.0 (vector-ref y 0)) (< 0 iters) (< 0 p)))
+           ((array-sum (slice y j (+ j w)))                   ((array-sum (slice y j (+ j w))) (< 0 iters)))
+           ((sqrt (vector-ref unknown j))                     ((sqrt (vector-ref unknown j)) (< 0 iters)))
+           ((if (> j 0) (/ 1.0 (vector-ref d (- j 1))) 0.0))
+           ((if (< j n) (/ 1.0 (vector-ref y j)) 0.0))
+           ((if (< 2 n) (/ 1.0 (vector-ref y 2)) 0.0))
+           ((and (> j 0) (> (/ 1.0 (vector-ref y 0)) 2.0))))])
+  (unless (equal? (candidates (car c)) (cdr c))
+    (printf "NG: ~s gives the tables ~s\n" (car c) (candidates (car c))) (exit 1)))
+;; nor is a first round, where the end of the loop is not known at the start
+(unless (null? (const-candidates '(range-for (t m) (vector-set! c t (* (vector-ref c t) (/ 1.0 (vector-ref y 0))))) shapes (seteq 't 'c 'm)))
+  (printf "NG: a test that cannot be asked at the start\n") (exit 1))
 
 ;; ---------------- rule: dead fills ----------------
 

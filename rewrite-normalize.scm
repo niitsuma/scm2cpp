@@ -32,10 +32,11 @@
 ;;;; when it fails -- the same arrangement the squared-norm catalog
 ;;;; entry uses.
 
-(require (only-in (file "rewrite-incremental.scm") free-symbols pure?)
+(require (only-in (file "rewrite-incremental.scm") free-symbols pure? pure-heads)
+         (only-in (file "out-of-sight.scm") mentions binders written-in?)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
-(provide collect-fill-defs inline-normalize normalize-fold elem->vexpr)
+(provide collect-fill-defs after-fill inline-normalize normalize-fold elem->vexpr)
 
 ;; ---------------- fill-loop definitions ----------------
 
@@ -54,10 +55,45 @@
             (list a (reverse is) (reverse ns) e))]
       [_ #f])))
 
-(define (collect-fill-defs stmts)
-  (filter values
-          (for/list ([s (walk-collect pair? stmts)])
-            (parse-fill s))))
+;; The definitions in STMTS that hold wherever their array is read: nothing
+;; else writes it, everything that mentions it runs after the fill, and
+;; there what the element is made of is still the same.
+;;[ja] 充填が「定義」になる場合だけを集める。その配列をほかの文が書かず、読む文はすべて充填のあとに動き、
+;;[ja] そのあいだ要素の式が読むものが変わらないとき。
+(define (collect-fill-defs stmts) (map car (fills-that-define stmts)))
+;; what runs after the fill that defines the array A
+(define (after-fill stmts a)
+  (for/or ([d (fills-that-define stmts)]) (and (eq? (caar d) a) (cdr d))))
+(define (fills-that-define stmts)
+  (for*/list ([s (statements stmts)] [d (in-value (parse-fill (car s)))] #:when (and d (defines? d (cdr s) stmts)))
+    (cons d (cdr s))))
+(define (defines? d after stmts)
+  (match-define (list a is ns e) d)
+  (define bound (binders after))
+  (and (= (mentions a stmts) (+ 1 (mentions a after)))
+       (zero? (mentions a (cons ns e)))
+       (not (written-in? after a))
+       (for/and ([x (free-symbols (cons ns e))] #:unless (or (memq x is) (set-member? pure-heads x)))
+         (not (or (set-member? bound x) (written-in? after x))))))
+;; every statement in the lists of statements of STMTS, with those that run
+;; after it whenever it does: what follows in its list and, where that is no
+;; loop's and no choice's, in the list around that
+;;[ja] 文と、その文が動けば必ずそのあとに来る文の列の組。外側の並びに続くのは、ループの本体や条件の枝でないときだけ。
+(define (statements stmts)
+  (let walk ([ss stmts] [around '()])
+    (match ss
+      [(cons s more)
+       (define after (append more around))
+       (append (list (cons s after))
+               (match s
+                 [`(begin ,es ...) (walk es after)]
+                 [`(,(or 'let 'let* 'with-arrays) ,(? list?) ,es ...) (walk es after)]
+                 [`(,(or 'range-for 'when 'unless) ,_ ,es ...) (walk es '())]
+                 [`(do ,_ ,_ ,es ...) (walk es '())]
+                 [`(if ,_ ,arms ...) (append-map (lambda (e) (walk (list e) '())) arms)]
+                 [_ '()])
+               (walk more around))]
+      [_ '()])))
 
 ;; ---------------- shifted reads become slices ----------------
 
@@ -84,9 +120,14 @@
 
 ;; Element expression to whole-vector view over extent n: reads of the
 ;; element variable become slices, invariant factors become scale, +/-
-;; carry through.  #f whenever a shape outside that language shows up.
-(define (elem->vexpr e i n)
+;; carry through.  #f whenever a shape outside that language shows up.  DIMS
+;; are the declared shapes: a row or a column is as long as its axis, so
+;; where n is anything else there is no view.
+;;[ja] 要素の式を、長さ n のベクタ全体の式に直す。dims は宣言された形。行や列の長さは軸の長さなので、n がそれと
+;;[ja] 違うとき(軸の一部だけのループ)はベクタの式にならない。
+(define (elem->vexpr e i n [dims '()])
   (define (invariant? x) (null? (walk-collect (lambda (y) (eq? y i)) x)))
+  (define (whole? v axis) (match (assq v dims) [(list _ (? pair? ns)) (equal? (axis ns) n)] [_ #f]))
   (let go ([e e])
     (match e
       [`(vector-ref ,(? symbol? v) ,idx)
@@ -95,13 +136,13 @@
       ;; a two-axis read whose first index stays put and whose second
       ;; is exactly the element variable is one row of the array
       [`(array-ref ,(? symbol? v) ,js ... ,idx)
-       #:when (and (pair? js) (eq? idx i) (andmap invariant? js))
+       #:when (and (pair? js) (eq? idx i) (andmap invariant? js) (whole? v last))
        `(row ,v ,@js)]
       ;; the first index moving and the rest fixed is one column of a
       ;; matrix (a design stored n rows of p read a column at a time)
       ;; or a fiber of a tensor down its leading axis
       [`(array-ref ,(? symbol? v) ,idx ,js ...)
-       #:when (and (pair? js) (eq? idx i) (andmap invariant? js))
+       #:when (and (pair? js) (eq? idx i) (andmap invariant? js) (whole? v first))
        `(col ,v ,@js)]
       [`(+ ,a ,b) (let ([va (go a)] [vb (go b)]) (and va vb `(+ ,va ,vb)))]
       [`(- ,a ,b) (let ([va (go a)] [vb (go b)]) (and va vb `(- ,va ,vb)))]
@@ -123,10 +164,10 @@
 ;; A definition with no expressible view stays bare; the downstream
 ;; lowering then refuses and the speculation rolls back, so nothing
 ;; is poisoned by leaving it.
-(define (inline-bare expr defs)
+(define (inline-bare expr defs dims)
   (define (view a)
     (match (assq a defs)
-      [(list _ (list i) (list n) el) (elem->vexpr el i n)]
+      [(list _ (list i) (list n) el) (elem->vexpr el i n dims)]
       [_ #f]))
   (define (vex e)
     (match e
@@ -146,7 +187,7 @@
 ;; the element expression, row reads substitute its whole-vector view.
 ;; A row read that cannot be viewed poisons the result (#f): a half
 ;; inlined fold is not worth normalizing.
-(define (inline-defs expr defs)
+(define (inline-defs expr defs dims)
   (define failed #f)
   (define out
     (tree-map
@@ -161,7 +202,7 @@
          [`(row ,(? symbol? a) ,j)
           (match (assq a defs)
             [(list _ (list w i) (list _ n) e)
-             (or (elem->vexpr (subst w j e) i n)
+             (or (elem->vexpr (subst w j e) i n dims)
                  (begin (set! failed #t) x))]
             [_ x])]
          [_ x]))
@@ -254,7 +295,7 @@
              ;; the licence must not force itself: build the normalized
              ;; form from the parts, not through the gated entry point
              [inl (inline-defs
-                   '(array-sum (* (row xd j) (row xd k))) defs)]
+                   '(array-sum (* (row xd j) (row xd k))) defs '())]
              [norm (and inl (normalize-fold inl))])
         (and norm
              (for*/and ([j (in-range 3)] [k (in-range 3)])
@@ -265,8 +306,8 @@
 ;; The entry point: inline what the definitions cover, distribute, and
 ;; only under the licence.  #f refuses -- unknown read shapes, a row
 ;; that cannot become a view, or a failed self-test.
-(define (inline-normalize expr defs)
-  (let ([inlined (inline-defs (inline-bare expr defs) defs)])
+(define (inline-normalize expr defs [dims '()])
+  (let ([inlined (inline-defs (inline-bare expr defs dims) defs dims)])
     (and inlined
          (let ([out (normalize-fold inlined)])
            (and (or (equal? expr out) (force normalize-usable?))

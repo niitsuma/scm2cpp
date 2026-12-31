@@ -33,8 +33,9 @@
                   precompute-const table-subset-plan apply-table-merge
                   dead-fill-plan)
          (only-in (file "rewrite-normalize.scm")
-                  collect-fill-defs inline-normalize normalize-fold)
-         (only-in (file "rewrite-lagsum.scm") lag-lower)
+                  collect-fill-defs after-fill inline-normalize normalize-fold)
+         (only-in (file "out-of-sight.scm") mentions names-apart? written-vars binders)
+         (only-in (file "rewrite-lagsum.scm") lag-lower lag-terms window-sum)
          (only-in (file "rewrite-contract.scm") contract-axis)
          (only-in (file "rewrite-cost.scm")
                   program-cost program-space poly<? poly-eval)
@@ -42,7 +43,7 @@
 
 (provide derive-fixpoint/log
          try-differencing try-merge try-precompute try-prefix try-lower try-dead-fill
-         speculation-ok?)
+         speculation-ok? counts)
 
 (define (walk-sites e)
   (let loop ([e e] [acc '()])
@@ -70,39 +71,53 @@
 ;; and an update of the scratch vector, which is exactly the shape
 ;; differencing looks for, and re-differencing its own emission
 ;; regresses forever.  The head test is this rule's instance of sealing
-;; rule output against re-application: the let itself is never offered,
+;; rule output against re-application: the let itself is no loop,
 ;; and its statements each lack one half of the shape (the fills read
 ;; the scratch but do not update it, the restoration updates it but
 ;; does not read it, the sweep no longer mentions it).
-(define (try-differencing stmts v beta restore?)
-  ;; AFTER: the statements that follow the current list in the
-  ;; enclosing ones, for the 'auto decision.
+(define (try-differencing stmts v shapes restore? [changing (seteq)] [only-if void])
   (and v
-  (let walk ([stmts stmts] [after '()])
-    (let loop ([pre '()] [rest stmts])
-      (cond [(null? rest) #f]
-            [(not (pair? (car rest)))
-             (loop (cons (car rest) pre) (cdr rest))]
-            [(memq (caar rest) '(range-for do))
-             (define r
-               (if (eq? restore? 'auto)
-                   (for/or ([s (append (cdr rest) after)])
-                     (and (memq v (walk-collect symbol? s)) #t))
-                   restore?))
-             (cond
-               [(incrementalize (car rest) v beta #:restore? r)
-                => (lambda (d) (append (reverse pre) (list d) (cdr rest)))]
-               [else (loop (cons (car rest) pre) (cdr rest))])]
-            [(match (car rest)
-               [`(let ,(? list? bs) ,body ...)
-                (let ([new (walk body (append (cdr rest) after))])
-                  (and new `(let ,bs ,@new)))]
-               [`(begin ,body ...)
-                (let ([new (walk body (append (cdr rest) after))])
-                  (and new `(begin ,@new)))]
-               [_ #f])
-             => (lambda (d) (append (reverse pre) (list d) (cdr rest)))]
-            [else (loop (cons (car rest) pre) (cdr rest))])))))
+       (first-rewritten
+        stmts
+        (lambda (s after)
+          (and (memq (car s) '(range-for do))
+               (incrementalize s v shapes
+                               #:restore? (if (eq? restore? 'auto) (positive? (mentions v after)) restore?)
+                               #:changing changing #:only-if only-if))))))
+
+;; STMTS with the first statement that F has another for replaced by that one,
+;; or #f.  The statements of a let, a begin or a with-arrays are offered after
+;; the form itself.  F is given a statement and those that run after it.
+;;[ja] 文の並びのうち、f が別の文を返す最初の文をそれに置き換えたもの。なければ #f。let、begin、with-arrays の
+;;[ja] 中の文も、その式自身のあとに順に試す。f には、文と、そのあとに動く文を渡す。
+(define (first-rewritten stmts f [after '()])
+  (match stmts
+    ['() #f]
+    [(cons s more)
+     (define later (append more after))
+     (define (inside head ss) (let ([new (first-rewritten ss f later)]) (and new (append head new))))
+     (cond [(and (pair? s)
+                 (or (f s later)
+                     (match s
+                       [`(,(or 'let 'with-arrays) ,(? list? bs) ,ss ...) (inside (list (car s) bs) ss)]
+                       [`(begin ,ss ...) (inside '(begin) ss)]
+                       [_ #f])))
+            => (lambda (new) (cons new more))]
+           [(first-rewritten more f after) => (lambda (new) (cons s new))]
+           [else #f])]))
+
+;; ---- the fills that say what an array is ----
+
+;; The declarations that STMTS see: DIMS, the function's own, and those of the
+;; with-arrays in them, which are the tables of rules that have fired.
+(define (declared stmts dims)
+  (append dims (append-map (lambda (e) (match e [`(with-arrays ,(? list? ds) . ,_) ds] [_ '()])) (walk-collect pair? stmts))))
+;; The definitions in STMTS (collect-fill-defs) of whole arrays: what is read
+;; beyond the part that a fill covers was there before it.
+;;[ja] 配列全体を埋める充填だけが定義になる。一部だけ埋める充填では、残りの要素は前からの値のまま。
+(define (whole-fills stmts dims)
+  (define shapes (declared stmts dims))
+  (for/list ([d (collect-fill-defs stmts)] #:when (match (assq (car d) shapes) [(list _ ns) (equal? ns (caddr d))] [_ #f])) d))
 
 ;; ---- subset merge, with the merged fills dropped ----
 
@@ -115,13 +130,13 @@
 ;; which is why this costs nothing and cannot oscillate.  Extra driver
 ;; rounds could never recover these merges: the rules are functions of
 ;; the program text, so a zero-firing round is already the fixpoint.
-(define (defs3 stmts)
-  (define raw (collect-fill-defs stmts))
+(define (normal-defs stmts dims)
+  (define raw (whole-fills stmts dims))
   (for/list ([d raw])
     (match-define (list name idx exts expr) d)
     (define others (filter (lambda (o) (not (eq? (car o) name))) raw))
-    (list name idx
-          (or (inline-normalize expr others) (normalize-fold expr)))))
+    (list name idx exts
+          (or (inline-normalize expr others dims) (normalize-fold expr)))))
 
 (define (fill-of? s names)
   (let loop ([s s] [depth 0])
@@ -137,12 +152,20 @@
           [(list? e) (map go e)]
           [else e])))
 
-(define (try-merge stmts)
-  (let* ([d3 (defs3 stmts)]
-         [plan (table-subset-plan d3)])
-    (and (pair? plan)
-         (drop-fills (apply-table-merge stmts plan d3)
-                     (map car plan)))))
+;; A table that somebody reads when the statements are over stays, as does
+;; one that is read before the other table is there, where nobody sees that
+;; one (it is bound by a let that is over), or as a whole.
+;;[ja] 文の並びが終わったあとで読まれる表、もう一方の表ができる前や、それを束縛する let の外で読まれる表、丸ごと渡される表は残す。
+(define (try-merge stmts [live-out '()] [dims '()])
+  (define defs (normal-defs stmts dims))
+  (for/fold ([merged #f]) ([m (table-subset-plan defs)])
+    (define small (car m))
+    (define now (or merged stmts))
+    (define new
+      (and (not (memq small live-out))
+           (<= (mentions small (after-fill stmts small)) (mentions small (after-fill stmts (cadr m))))
+           (drop-fills (apply-table-merge now (list m) defs) (list small))))
+    (if (and new (zero? (mentions small new)) (names-apart? new)) new merged)))
 
 ;; ---- const folds hoisted out of their loops ----
 
@@ -150,12 +173,8 @@
 ;; re-evaluated across iterations its table would absorb fires -- so
 ;; the driver may offer it every statement every round without
 ;; re-hoisting the builds it already emitted.
-(define (try-precompute stmts)
-  (let loop ([pre '()] [rest stmts])
-    (cond [(null? rest) #f]
-          [(precompute-const (car rest))
-           => (lambda (h) (append (reverse pre) (list h) (cdr rest)))]
-          [else (loop (cons (car rest) pre) (cdr rest))])))
+(define (try-precompute stmts [shapes '()] [changing (seteq)] [only-if void])
+  (first-rewritten stmts (lambda (s after) (precompute-const s shapes changing only-if))))
 
 ;; ---- normalization + lag lowering on a fill element ----
 
@@ -219,11 +238,12 @@
           [else (time-decides)]))))
 
 (define (try-lower stmts base-exts live-out dims sizes)
-  (define ds (collect-fill-defs stmts))
+  (define ds (whole-fills stmts (shapes-of dims base-exts)))
+  (define counted (counts stmts base-exts dims))
   (define (attempt site elem coord-exts rebuild speculative?)
     (let* ([a-name (car rebuild)]
            [others (filter (lambda (d) (not (eq? (car d) a-name))) ds)]
-           [norm (inline-normalize elem others)])
+           [norm (inline-normalize elem others dims)])
       ;; A rank-two fill is lowered whether or not inlining changed
       ;; its element: one written as sums of slice products from the
       ;; start (lag-gram.scm, no design array at all) is as much a lag
@@ -235,16 +255,18 @@
       ;;[ja] なし)も、設計行列を読む充填と同じくラグ表だからである。
       ;;[ja] 投機的な箇所(ベクトルの充填)は従来の判定のまま。
       (and norm (or (not speculative?) (not (equal? norm elem)))
-           (let ([low (lag-lower norm base-exts coord-exts)])
+           ;; the table is made before the fill: of no array that this one changes
+           (not (ormap (lambda (t) (memq a-name (list (cadr t) (caddr t)))) (lag-terms norm)))
+           (let ([low (lag-lower norm base-exts coord-exts counted)])
              (and low
                   (let* ([fill ((cdr rebuild) (caddr low))]
                          [cand (subst site (lower-replacement low fill)
                                       stmts)])
-                    (if speculative?
-                        (and (speculation-ok? stmts cand live-out
-                                              dims base-exts sizes)
-                             cand)
-                        cand)))))))
+                    ;; what was inlined may be seen elsewhere only
+                    (and (names-apart? cand)
+                         (or (not speculative?)
+                             (speculation-ok? stmts cand live-out dims base-exts sizes))
+                         cand)))))))
   (for/or ([site (walk-sites stmts)])
     (match site
       [`(range-for (,(? symbol? w) ,P)
@@ -285,35 +307,30 @@
 ;; step of a chain the gate alone could not see the end of: it is kept
 ;; when it is cheaper by itself -- the fill folded windows longer than
 ;; one, p n w against p n + n -- which the cost gate decides.
-(define (written-arrays stmts)
-  (remove-duplicates
-   (for/list ([e (walk-collect pair? stmts)]
-              #:when (match e
-                       [`(,(or 'vector-set! 'array-set! 'array-inc! 'array-dec!
-                               'array-mul! 'array-div! 'row-inc! 'row-dec!
-                               'col-inc! 'col-dec! 'vector-fill!)
-                          ,(? symbol?) ,_ ...) #t]
-                       [_ #f]))
-     (cadr e))))
-
 (define (try-prefix stmts base-exts live-out dims sizes)
-  (define written (written-arrays stmts))
+  (define written (written-vars stmts))
+  (define counted (counts stmts base-exts dims))
   (define (window? e)
     (match e
       [`(array-sum (slice ,(? symbol? v) ,_ ,_))
-       (and (assq v base-exts) (not (memq v written)))]
+       (and (assq v base-exts) (not (set-member? written v)))]
       [_ #f]))
   (define (fill-elem site)
     (match site
       [`(range-for (,_ ,_) (range-for (,_ ,_) (array-set! ,(? symbol?) ,_ ,_ ,elem))) elem]
       [`(range-for (,_ ,_) (,(or 'array-set! 'vector-set!) ,(? symbol?) ,_ ,elem)) elem]
       [_ #f]))
-  ;; the table's scope is the fill's statement and every one after it,
+  ;; STMTS with a table for the fill SITE in TOP, the statement AT of SS, or #f;
+  ;; (whole NEW) is STMTS with NEW in the place of SS.  The table's scope is
+  ;; that statement and every one after it in SS,
   ;; which the lowering of the fill's readers will read it from
-  (for*/or ([(top at) (in-indexed stmts)]
-            [site (walk-sites top)])
+  (define (with-table site top at ss whole)
     (define elem (fill-elem site))
-    (define wins (if elem (remove-duplicates (walk-collect window? elem)) '()))
+    ;; no vector that TOP binds, or declares: the table stands in front of it
+    (define inside (set-union (binders top) (list->seteq (map car (declared (list top) '())))))
+    (define wins
+      (filter (lambda (w) (not (set-member? inside (cadr (cadr w)))))
+              (if elem (remove-duplicates (walk-collect window? elem)) '())))
     (and (pair? wins)
          ;; one vector per firing; the next round takes the next
          (let* ([v (cadr (cadr (car wins)))]
@@ -322,23 +339,33 @@
                 [t (gensym 't)]
                 [site2 (let go ([e site])
                          (match e
-                           [`(array-sum (slice ,(== v) ,lo ,hi))
-                            `(- (vector-ref ,pre ,hi) (vector-ref ,pre ,lo))]
+                           [`(array-sum (slice ,(== v) ,lo ,hi)) (window-sum (lambda (i) `(vector-ref ,pre ,i)) lo hi counted)]
                            [(? pair?) (map go e)]
                            [_ e]))]
-                [cand (append
-                       (take stmts at)
-                       (list
-                        `(let ((,pre (make-vector (+ ,n 1) 0.0)))
-                           (with-arrays ((,pre ((+ ,n 1))))
-                             (array-set! ,pre 0 0.0)
-                             (range-for (,t ,n)
-                               (array-set! ,pre (+ ,t 1)
-                                           (+ (array-ref ,pre ,t) (vector-ref ,v ,t))))
-                             ,(subst site site2 top)
-                             ,@(drop stmts (+ at 1))))))])
+                [cand (whole
+                       (append
+                        (take ss at)
+                        (list
+                         `(let ((,pre (make-vector (+ ,n 1) 0.0)))
+                            (with-arrays ((,pre ((+ ,n 1))))
+                              (array-set! ,pre 0 0.0)
+                              (range-for (,t ,n)
+                                (array-set! ,pre (+ ,t 1)
+                                            (+ (array-ref ,pre ,t) (vector-ref ,v ,t))))
+                              ,(subst site site2 top)
+                              ,@(drop ss (+ at 1)))))))])
            (and (not (speculation-worse? stmts cand live-out dims base-exts sizes))
-                cand)))))
+                cand))))
+  ;; a statement, then those in it, among which the vectors of its own are seen
+  (let within ([ss stmts] [whole values])
+    (for/or ([(top at) (in-indexed ss)])
+      (define (inside head inner)
+        (within inner (lambda (new) (whole (append (take ss at) (list (append head new)) (drop ss (+ at 1)))))))
+      (or (for/or ([site (walk-sites top)]) (with-table site top at ss whole))
+          (match top
+            [`(,(or 'let 'with-arrays) ,(? list? bs) ,inner ...) (inside (list (car top) bs) inner)]
+            [`(begin ,inner ...) (inside '(begin) inner)]
+            [_ #f])))))
 
 ;; The candidate costs more for certain: with sizes, at least as much;
 ;; without, the symbolic comparison says so.  Undecided is not worse --
@@ -352,6 +379,18 @@
   (cond [(and sizes (poly-eval cc sizes) (poly-eval cs sizes))
          (>= (poly-eval cc sizes) (poly-eval cs sizes))]
         [else (poly<? cs cc)]))
+
+;; The names in STMTS that are never negative: a loop's counter and an extent,
+;; if nothing gives the name another value.
+;;[ja] STMTS の中で負にならない名前。ループのカウンタと軸の長さのうち、ほかの値を持つことのないもの。
+(define (counts stmts base-exts dims)
+  (define named
+    (for/fold ([s (list->seteq (filter symbol? (flatten (list (map cdr base-exts) (map cdr dims)))))]) ([e (walk-collect pair? stmts)])
+      (match e [`(range-for (,(? symbol? i) ,n) ,_ ...) (set-union (set-add s i) (if (symbol? n) (seteq n) (seteq)))] [_ s])))
+  (set-subtract named (written-vars stmts) (binders stmts '(range-for))))
+
+;; The declarations of matrices and tensors, and those of vectors, as one list
+(define (shapes-of dims exts) (append dims (for/list ([e exts]) (list (car e) (list (cdr e))))))
 
 ;; The rank-one extents the body itself declares (the tables rules
 ;; built, in their with-arrays), added to the function's own: a later
@@ -369,7 +408,11 @@
 ;; round fires nothing, which is the fixpoint itself -- a first round
 ;; with no firing means the program already was one.  The log names
 ;; each firing in order, so a caller can see which rules carried a
-;; derivation and which had nothing to do.
+;; derivation and which had nothing to do.  After those it has the
+;; tests, (< 0 ITERS) say, that must hold at the start of the function
+;; for the result to be right.
+;;[ja] 記録には、働いた規則の名前のあとに、結果が正しいために関数の先頭で成り立っていなければならない
+;;[ja] 条件((< 0 iters) など)を並べる。
 (define (derive-fixpoint/log stmts v beta
                              #:restore? [restore? #t]
                              #:extents [base-exts '()]
@@ -378,22 +421,26 @@
                              #:sizes [sizes #f])
   (define outs (or live-out (list beta)))
   (define base-exts0 base-exts)
+  (define changing (set-union (binders stmts) (written-vars stmts)))
+  (define tests '())
+  (define (only-if ts) (set! tests (remove-duplicates (append tests ts))))
   (let loop ([stmts stmts] [fired '()] [fuel 20])
     (define (fire tag s) (loop s (cons tag fired) (sub1 fuel)))
     (define base-exts (remove-duplicates (append base-exts0 (nested-extents stmts))
                                          #:key car))
-    (cond [(zero? fuel) (values stmts (reverse fired))]
+    (define shapes (shapes-of dims base-exts))
+    (cond [(zero? fuel) (values stmts (append (reverse fired) tests))]
           [(raise-loops stmts dims base-exts)
            => (lambda (s) (fire 'raise s))]
-          [(try-differencing stmts v beta restore?)
+          [(try-differencing stmts v shapes restore? changing only-if)
            => (lambda (s) (fire 'differencing s))]
-          [(try-merge stmts) => (lambda (s) (fire 'merge s))]
-          [(try-precompute stmts) => (lambda (s) (fire 'precompute s))]
+          [(try-merge stmts outs shapes) => (lambda (s) (fire 'merge s))]
+          [(try-precompute stmts (declared stmts shapes) changing only-if) => (lambda (s) (fire 'precompute s))]
           [(try-prefix stmts base-exts outs dims sizes)
            => (lambda (s) (fire 'prefix s))]
           [(try-lower stmts base-exts outs dims sizes)
            => (lambda (s) (fire 'lower s))]
-          [(contract-axis stmts dims) => (lambda (s) (fire 'contract s))]
+          [(contract-axis stmts dims outs) => (lambda (s) (fire 'contract s))]
           [(try-dead-fill stmts outs) => (lambda (s) (fire 'dead-fill s))]
-          [else (values stmts (reverse fired))])))
+          [else (values stmts (append (reverse fired) tests))])))
 

@@ -93,7 +93,7 @@
 ;;   - a declared name;
 ;;   - a view, a vector: (row a j), (col a j), or a slice (slice u lo hi)
 ;;     or (slice u lo hi step) of a vector, the numpy u[lo:hi:step] with
-;;     the half-open interval;
+;;     the half-open interval, which is empty where hi is not above lo;
 ;;   - (+ - *) over such expressions of one shape and scalars, the scalars
 ;;     broadcasting;
 ;;   - (scale c e), the scalar multiple named as such.
@@ -121,7 +121,7 @@
 ;; affine expression, so the generated C++ is the loop nest the flat
 ;; kernels wrote by hand -- verified bit-for-bit on the lasso kernels.
 
-(provide layer-macros)
+(provide layer-macros read-by-with-arrays)
 
 (define layer-macros (make-hasheq))	; name -> procedure: a use -> the form it stands for
 
@@ -159,26 +159,44 @@
 
 ;; I = LO .. HI-1
 (define (loop i lo hi . body)
-  `(do ((,i ,lo (+ ,i 1))) ((= ,i ,hi)) ,@body))
+  `(do ((,i ,lo (+ ,i 1))) (,(at-end i hi)) ,@body))
 
 ;; for each I = 0 .. N-1, ACC, which is INIT first, is given the value of NEXT
-(define (fold stem i n acc init next)
+(define (fold stem i n acc init next [end (at-end i n)])
   (define again (gensym stem))
   `(let ,again ((,i 0) (,acc ,init))
-     (if (= ,i ,n) ,acc (,again (+ ,i 1) ,next))))
+     (if ,end ,acc (,again (+ ,i 1) ,next))))
 
 ;; the sum of E; (+ acc e) is the shape that the derivation reads
-(define (sum-over i n e)
+(define (sum-over i n e [end (at-end i n)])
   (define acc (gensym 'sum))
-  (fold 'fold i n acc 0.0 `(+ ,acc ,e)))
+  (fold 'fold i n acc 0.0 `(+ ,acc ,e) end))
+
+;; I, which goes up by ones, has come to N.  The length of a slice, or of an
+;; axis of a sub, may be below zero, and there is nothing in it then; an
+;; extent of an array may not.
+;;[ja] 添字 i が終わり n に来たか。slice や sub の軸の長さは負になりうる(そのときは空)ので、>= で調べる。
+;;[ja] 宣言された軸の長さは負にならない。
+(define (at-end i n) `(,(if (below-zero? n) '>= '=) ,i ,n))
+(define (below-zero? n)			; may it be?
+  (match n
+    [(? number?) (< n 0)]
+    [(? extent?) #f]
+    [`(vector-length ,_) #f]
+    [`(- ,(? number? hi) ,(? number? lo)) (< hi lo)]
+    [`(- ,n 0) (below-zero? n)]
+    [`(- (+ ,lo ,n) ,lo) (below-zero? n)]
+    [`(,(or '+ '* 'min) ,ns ...) (ormap below-zero? ns)]
+    [_ #t]))
+(define (extent? n) (for/or ([a (declared)]) (and (member n (second a)) #t)))
 
 (define-macro range-for
-  [`((,i ,n) ,body ...) (apply loop i 0 n body)]
-  [`((,i ,lo ,hi) ,body ...) (apply loop i lo hi body)])
+  [`((,i ,n) ,body ...) `(do ((,i 0 (+ ,i 1))) ((= ,i ,n)) ,@body)]
+  [`((,i ,lo ,hi) ,body ...) `(do ((,i ,lo (+ ,i 1))) ((= ,i ,hi)) ,@body)])
 (define-macro range-fold
-  [`(((,acc ,init) (,i ,n)) ,next) (fold 'fold i n acc init next)])
+  [`(((,acc ,init) (,i ,n)) ,next) (fold 'fold i n acc init next `(= ,i ,n))])
 (define-macro range-sum
-  [`((,i ,n) ,e) (sum-over i n e)])
+  [`((,i ,n) ,e) (sum-over i n e `(= ,i ,n))])
 
 ;;;; ---------------- Racket's for loops ----------------
 ;;;;
@@ -290,6 +308,14 @@
   [`(,(list (list (? symbol? names) (list extents ..1)) ...) ,body ...)
    (parameterize ([declared (map list names extents)])
      `(begin ,@(map walk body)))])
+
+;; The names that it reads itself, before any macro is opened: its forms, and
+;; those that mean something in an expression over arrays.
+;;[ja] with-arrays が、ほかのマクロより先に自分で読む名前。
+(define read-by-with-arrays
+  '(with-arrays array-ref array-set! array-inc! array-dec! array-mul! array-div! row-inc! row-dec! col-inc! col-dec!
+    array-gather! array-permute! array-sum array-dot array-reduce
+    row col slice sub box scale matmul transpose contract))
 
 ;; F with what the forms of the layer in it stand for, one clause for each of
 ;; them.  (? dims a) is a declared name.
@@ -487,7 +513,8 @@
 ;; it is not, or is of no use: all of E is made first, in an array of the extents DS
 (define (by-way-of-an-array set y e ds stem)
   (define rhs (gensym 'rhs))
-  (parameterize ([declared (cons (list rhs ds) (declared))])
+  (define extents (for/list ([n ds]) (if (below-zero? n) `(max 0 ,n) n)))
+  (parameterize ([declared (cons (list rhs extents) (declared))])
     `(let ((,rhs (make-vector ,(size rhs) 0.0)))
        ,(update 'array-set! rhs e stem)
        ,(update-all set y rhs stem))))
@@ -667,9 +694,27 @@
    [(array-sum (* (col x j) u))
     (let sum1 ((i1 0) (r1 0.0))
       (if (= i1 n) r1 (sum1 (+ i1 1) (+ r1 (* (vector-ref x (+ (* i1 p) j)) (vector-ref u i1))))))]
+   [(array-sum (slice u i (+ i n)))
+    (let sum1 ((i1 0) (r1 0.0)) (if (= i1 (- (+ i n) i)) r1 (sum1 (+ i1 1) (+ r1 (vector-ref u (+ i i1))))))]
+   ;; a slice may end before it begins, and has nothing in it then; so may one of
+   ;; K elements, K being no extent
+   [(array-sum (slice u i (+ i k)))
+    (let sum1 ((i1 0) (r1 0.0)) (if (>= i1 (- (+ i k) i)) r1 (sum1 (+ i1 1) (+ r1 (vector-ref u (+ i i1))))))]
+   [(array-sum (slice u 0 3)) (let sum1 ((i1 0) (r1 0.0)) (if (= i1 (- 3 0)) r1 (sum1 (+ i1 1) (+ r1 (vector-ref u (+ 0 i1))))))]
    [(array-sum (slice u 1 n 2))
     (let sum1 ((i1 0) (r1 0.0))
-      (if (= i1 (quotient (+ (- n 1) (- 2 1)) 2)) r1 (sum1 (+ i1 1) (+ r1 (vector-ref u (+ 1 (* i1 2)))))))]
+      (if (>= i1 (quotient (+ (- n 1) (- 2 1)) 2)) r1 (sum1 (+ i1 1) (+ r1 (vector-ref u (+ 1 (* i1 2)))))))]
+   [(row-inc! x i (slice x j p))
+    (let ((rhs1 (make-vector (max 0 (- p j)) 0.0)))
+      (do ((k1 0 (+ k1 1))) ((>= k1 (- p j))) (vector-set! rhs1 k1 (vector-ref x (+ j k1))))
+      (do ((k2 0 (+ k2 1))) ((= k2 (max 0 (- p j))))
+	(vector-set! x (+ (* i p) k2) (+ (vector-ref x (+ (* i p) k2)) (vector-ref rhs1 k2)))))]
+   [(array-sum (sub x 0 n i j))
+    (let sum1 ((i1 0) (acc1 0.0))
+      (if (= i1 (- n 0)) acc1
+	  (sum1 (+ i1 1)
+		(+ acc1 (let sum2 ((i2 0) (acc2 0.0))
+			  (if (>= i2 (- j i)) acc2 (sum2 (+ i2 1) (+ acc2 (vector-ref x (+ (* (+ 0 i1) p) (+ i i2)))))))))))]
    ;; more than arithmetic is evaluated once, and so is what reads the array that
    ;; is written; the place of a cell is named twice
    [(array-dec! u (scale (g c) v))
@@ -696,6 +741,9 @@
    [(array-set! y (scale 2.0 z)) (array-set! y (scale 2.0 z))]
    [(array-set! y (scale 2.0 u))
     (do ((i1 0 (+ i1 1))) ((= i1 n)) (vector-set! y i1 (* (vector-ref u i1) 2.0)))])
+
+  ;; a loop goes on to the end that is written
+  (check-equal? (opened '(range-for (k 1 (- j i)) (f k))) '(do ((k 1 (+ k 1))) ((= k (- j i))) (f k)))
 
   ;; What a form computes, beside a reading of it that knows no loops: an
   ;; array is a function of its indices, and the right side is all there

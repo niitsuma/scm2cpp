@@ -47,12 +47,15 @@
 ;;;;
 ;;;; SCM2CPP_BLAS=cblas (--blas) or cublas (--cublas).  Under cublas
 ;;;; the matrix operands live on the device: a matrix the scope only
-;;;; reads is uploaded once at scope entry, (let ((dx (dmat-upload x
+;;;; reads, and that nothing changes out of sight (out-of-sight.scm),
+;;;; is uploaded once at scope entry, (let ((dx (dmat-upload x
 ;;;; rows cols))) ...), one the scope writes (and every materialised
 ;;;; operand) is copied at the call, (dmat-upload x rows cols) in
 ;;;; operand position; vectors stay on the host.
 
-(require racket/runtime-path)
+(require racket/runtime-path
+         (only-in "macro-expand.scm" macro-names)
+         (only-in "out-of-sight.scm" binders in-function changed-out-of-sight?))
 
 (provide blas-mode blas-binding-path lower-blas-forms lower-library-calls)
 
@@ -72,29 +75,38 @@
 ;; build without the binding translates), and under --blas the call
 ;; becomes the op when the loaded binding declares it -- LAPACK's
 ;; dsyevd for sym-eigen.scm and dgesdd for sym-svd.scm, whose
-;; contracts they meet.  Each entry is
-;; the name, its arity, the op, and the op's arguments from the call's.
+;; contracts they meet.  Each entry is the head of the function's definition,
+;; as its file has it, and the call of the op.
 ;;[ja] 束縛に演算がある Scheme 関数の表: カーネルは Scheme の定義を呼び続け
 ;;[ja] (oracle と束縛のない翻訳はそれを使う)、--blas で読み込んだ束縛がその演算を
 ;;[ja] 宣言しているときだけ呼び出しを演算に置き換える(sym-eigen なら LAPACK の dsyevd)。
+;;[ja] 各行は、定義の頭(ファイルにあるとおりの仮引数)と、演算の呼び出し。
 (define library-calls
-  (list (list 'sym-eigen 5 'lapack-syevd! (lambda (a v ev e m) (list a v ev m)))
-        (list 'sym-eigen-top 6 'lapack-syevr-top! (lambda (a v ev e m k) (list a v ev m k)))
-        (list 'sym-eigen-gen 6 'lapack-sygvd! (lambda (a b v ev e m) (list a b v ev m)))
-        (list 'spd-solve 4 'lapack-posv! (lambda (a b m q) (list a b m q)))
-        (list 'spd-solve-rcond 4 'lapack-posv-rcond! (lambda (a b m q) (list a b m q)))
-        (list 'sym-svd 6 'lapack-gesdd! (lambda (a u s vt m n) (list a u s vt m n)))))
+  '([(sym-eigen a v ev e m)       (lapack-syevd! a v ev m)]
+    [(sym-eigen-top a v ev e m k) (lapack-syevr-top! a v ev m k)]
+    [(sym-eigen-gen a b v ev e m) (lapack-sygvd! a b v ev m)]
+    [(spd-solve a b m q)          (lapack-posv! a b m q)]
+    [(spd-solve-rcond a b m q)    (lapack-posv-rcond! a b m q)]
+    [(sym-svd a u s vt m n)       (lapack-gesdd! a u s vt m n)]))
+
+;; Does the name in HEAD mean something of the program's own in FORMS: a
+;; function with other parameters than HEAD's, a macro, a variable?
+;;[ja] head の名前が、プログラム自身の別のもの(仮引数の違う関数、マクロ、変数)を指すか。
+(define (of-its-own? head forms)
+  (define others (filter (lambda (f) (not (match f [`(define ,h . ,_) (equal? h head)] [_ #f]))) forms))
+  (or (set-member? (binders others) (car head)) (and (memq (car head) (macro-names forms)) #t)))
 
 (define (lower-library-calls forms op?)
+  (define usable (filter (lambda (c) (and (op? (car (second c))) (not (of-its-own? (first c) forms)))) library-calls))
   (define (walk e)
     (match e
       ;; a definition's head is not a call
       [`(define (,_ . ,_) ,body ...) (list* (car e) (cadr e) (map walk body))]
       [`(,(? symbol? f) ,args ...)
-       #:when (let ([r (assq f library-calls)])
-                (and r (= (length args) (cadr r)) (op? (caddr r))))
-       (let ([r (assq f library-calls)])
-         (cons (caddr r) (apply (cadddr r) (map walk args))))]
+       (define given (map walk args))
+       (match (findf (lambda (c) (and (eq? (caar c) f) (= (length (cdar c)) (length args)))) usable)
+         [(list (cons _ ps) (cons op as)) (cons op (for/list ([a as]) (list-ref given (index-of ps a))))]
+         [_ (cons f given)])]
       [(? list?) (map walk e)]
       [_ e]))
   (map walk forms))
@@ -164,7 +176,7 @@
   (define (scope inner body decls)
     (let* ([decls2 (append inner decls)]
            [device (box '())]
-           [ro (lambda (x) (read-only? x body))]
+           [ro (lambda (x) (and (read-only? x body) (not (changed-out-of-sight? x))))]
            [body2 (map (lambda (s) (stmt s decls2 device ro)) body)]
            [ups (reverse (unbox device))])
       `(with-arrays ,inner
@@ -330,7 +342,10 @@
       [(? pair?) (map (lambda (s) (stmt s decls device ro)) e)]
       [_ e]))
 
-  (map walk forms))
+  (for/list ([f forms])
+    (match f
+      [`(define (,(? symbol? g) . ,ps) ,body ...) (in-function g ps body forms (lambda () (walk f)))]
+      [_ (walk f)])))
 
 (module+ test
   (require rackunit)
@@ -364,4 +379,19 @@
         (array-div! g prod)))]
    ;; no contraction, and no form of one
    [(array-set! g k) (array-set! g k)]
-   [(array-set! g (contract (l) (i j) x x)) (array-set! g (contract (l) (i j) x x))]))
+   [(array-set! g (contract (l) (i j) x x)) (array-set! g (contract (l) (i j) x x))])
+  ;; the library's functions, by the binding's operations; those of the
+  ;; program's own under the same names stay
+  (define (called . forms) (last (lower-library-calls forms (lambda (op) (not (eq? op 'lapack-sygvd!))))))
+  (define use '(define (f a v ev e m) (sym-eigen a v ev e (+ m 1))))
+  (check-equal? (called use) '(define (f a v ev e m) (lapack-syevd! a v ev (+ m 1))))
+  (check-equal? (called '(define (sym-eigen a v ev e m) (g a)) use) '(define (f a v ev e m) (lapack-syevd! a v ev (+ m 1))))
+  (check-equal? (called '(sym-eigen-top a v ev (spd-solve a b m q) m k)) '(lapack-syevr-top! a v ev m k))
+  (check-equal? (called '(begin (spd-solve a (spd-solve a b m 1) m q))) '(begin (lapack-posv! a (lapack-posv! a b m 1) m q)))
+  (for ([own '((define (sym-eigen x v ev e m) (g x)) (define sym-eigen (lambda (a v ev e m) (g a))) (define (g sym-eigen) (sym-eigen 1 2 3 4 5))
+               (define (g x) (let ((sym-eigen x)) x)) (define-macro (sym-eigen a v ev e m) a) (define-syntax-rule (sym-eigen a v ev e m) a)
+               (define-syntax sym-eigen (syntax-rules () ((_ a v ev e m) a))))])
+    (check-equal? (called own use) use))
+  ;; one with other arguments, and one that the binding has no operation for
+  (for ([e '((sym-eigen a v ev m) (sym-eigen-gen a b v ev e m) (sym-svd a u s vt m) (f spd-solve))])
+    (check-equal? (called e) e)))

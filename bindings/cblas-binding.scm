@@ -6,7 +6,8 @@
 ;;
 ;;   (blas-gemm! y a b al be ta tb m n k)   y (m x n) = al op(a) op(b) + be y
 ;;   (blas-gemv! y a v al be ta m k)        y (m) = al op(a) v + be y
-;;   (blas-syrk! y a al be ta m k)          y (m x m) = al op(a) op(a)^T + be y  (dsyrk + mirror)
+;;   (blas-syrk! y a al be ta m k)          y (m x m) = al op(a) op(a)^T + be y  (dsyrk + mirror;
+;;                                            dgemm where that y is not symmetric)
 ;;   (blas-gemm-batched! y a b al be ta tb m n k batch)
 ;;                                          the gemm over batch contiguous slabs
 ;;                                          (a contraction with leading labels
@@ -227,6 +228,7 @@
           (d (vector 1.0 -1.0))
           (s (make-vector 4 0.0))
           (st (make-vector 9 0.0))
+          (sf (vector 1.0 2.0 3.0 4.0))
           (yb (make-vector 2 0.0)))
       (blas-gemm! g x x 1.0 0.0 0 1 2 2 3)      ; g = x x^T
       (blas-gemm! gt x x 1.0 0.0 1 0 3 3 2)     ; gt = x^T x (x read as 2 rows of 3: ta)
@@ -235,6 +237,8 @@
       (blas-gemv! r2 x d -1.0 1.0 1 3 2)        ; r2 -= x^T d
       (blas-syrk! s x 1.0 0.0 0 2 3)            ; s = x x^T
       (blas-syrk! st x 1.0 0.0 1 3 2)           ; st = x^T x
+      (blas-syrk! s x 1.0 0.5 0 2 3)            ; s = x x^T + 0.5 s
+      (blas-syrk! sf x 0.5 1.0 0 2 3)           ; sf += 0.5 x x^T, sf not symmetric
       (blas-gemm-batched! yb x m 1.0 0.0 0 0 1 1 3 2)   ; two 1x3 . 3x1 slabs
       (display (vector-ref g 0)) (newline)      ; x x^T: 13.25
       (display (vector-ref g 3)) (newline)      ; 80.0625
@@ -246,8 +250,10 @@
       (display (vector-ref c 1)) (newline)      ; 15.25
       (display (vector-ref r2 0)) (newline)     ; r2 -= x^T d: 4.5
       (display (vector-ref r2 2)) (newline)     ; 4.25
-      (display (vector-ref s 1)) (newline)      ; syrk x x^T: 30.75
+      (display (vector-ref s 1)) (newline)      ; syrk x x^T, and half of that again: 46.125
       (display (vector-ref st 5)) (newline)     ; syrk x^T x: 37.25
+      (display (vector-ref sf 1)) (newline)     ; 2 + 0.5 30.75: 17.375
+      (display (vector-ref sf 2)) (newline)     ; 3 + 0.5 30.75: 18.375
       (display (vector-ref yb 0)) (newline)     ; batched: -1.5
       (display (vector-ref yb 1)) (newline)     ; 6.125
       0))

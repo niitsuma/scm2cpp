@@ -64,6 +64,7 @@
 (require "closure-boxes.scm")	; long-lived-closures, long-lived-vectors
 (require "write-analysis.scm")
 (require "vector-flow.scm")
+(require (only-in "out-of-sight.scm" read-by-another-name?))
 (require "loop-dependence.scm")
 (require "integral-image.scm")
 (require "custom-binding.scm")
@@ -4453,32 +4454,54 @@
 ;;[ja] --derive の実装。SCM2CPP_DERIVE=1 のとき、マクロ展開前の
 ;;[ja] プログラムを受け取り、各関数の with-arrays 宣言から配列の形を取って
 ;;[ja] 座標降下の残差更新を差分化(rewrite-derive.scm)し、導出後の
-;;[ja] プログラムを返す。どの仮引数が出力かは展開後の
-;;[ja] プログラムに生存解析(compute-param-liveness!)をかけて決める:
-;;[ja] 出力である作業ベクトルは最後に復元され、そうでなければ省く。
+;;[ja] プログラムを返す。どの仮引数が出力か、どの変数が見えないところで
+;;[ja] 書かれるかは、導出をしない場合のプログラムを追って決める
+;;[ja] (follow-as-is!)。出力である作業ベクトルは最後に復元され、
+;;[ja] そうでなければ省く。
 ;;[ja] 何かが導出された関数ごとに "derive: f: raise differencing" を
 ;;[ja] 標準エラーに報告する。無効時は受け取ったものをそのまま返す。
 ;; With --derive the source is read before macro expansion -- that is
 ;; where the with-arrays declarations still stand -- and each function
 ;; that declares its shapes is offered to the derivation.  Which of its
 ;; parameters are outputs comes from the liveness pass over the
-;; expanded program, so a residual the caller reads is restored and one
+;; program as it is, so a residual the caller reads is restored and one
 ;; nobody reads is not.  The derived program then takes the ordinary
 ;; road: expansion lowers the array forms the derivation wrote.
 (define (derive-source-maybe forms)
+  ;; nothing to derive where nothing declares a shape; a macro may hide what it writes
+  (define opened
+    (and (derive-enabled?) (memq 'with-arrays (flatten forms)) (expand-own-macros forms "nothing is derived")))
   (cond
-    ;; nothing to derive where nothing declares a shape
-    [(not (and (derive-enabled?) (memq 'with-arrays (flatten forms)))) forms]
+    [(not opened) forms]
     [else
-     (compute-param-liveness! (rewrite-named-let (cons 'begin (expand-macros forms))))
+     (follow-as-is! opened)
      (define (outputs g ps)
-       (for/list ([i (function-output-params g)] #:when (< i (length ps)))
-         (list-ref ps i)))
-     (define derived (derive-forms forms outputs))
+       (if (hash-has-key? top-function-forms g)
+	   (for/list ([i (function-output-params g)] #:when (< i (length ps))) (list-ref ps i))
+	   ps))
+     (define derived (derive-forms opened outputs #t))
      (for ([entry (derive-log)])
        (eprintf "derive: ~a: ~a\n" (car entry)
                 (string-join (map symbol->string (cdr entry)) " ")))
      derived]))
+
+;; Follows the program FORMS as it goes on without a derivation: which
+;; parameters are outputs, which names may be one vector, what each function
+;; touches (write-analysis.scm, vector-flow.scm).  out-of-sight.scm asks those
+;; tables; where the program does not go on, they are empty, and it says yes to
+;; everything.  The warnings come when the program takes the same way again.
+;;[ja] 導出をしない場合にプログラムが通る段階をひととおり通し、どの仮引数が出力か、どの名前が同じベクタかも
+;;[ja] しれないか、各関数が何に触れるかの表を作る(out-of-sight.scm が使う)。途中で止まるプログラムなら表は空にして、
+;;[ja] すべて「変わりうる」と答えさせる。警告は、あとで同じ段階を通るときに出る。
+(define (follow-as-is! forms)
+  (define program
+    (with-handlers ([exn:fail? (lambda (e) '(begin))])
+      (parameterize ([current-error-port (open-output-nowhere)])
+	(for/fold ([p forms]) ([pass passes-to-plain-forms]) (pass p)))))
+  (types-by! (lambda (e) #f))
+  (compute-param-liveness! program)
+  (follow-vectors! program)
+  (compute-param-liveness! program read-by-another-name?))
 
 ;;[ja] --blas / --cublas: 導出直後・展開前に、matmul 形を束縛の宣言する
 ;;[ja] BLAS 演算の呼び出しへ置換する (rewrite-blas.scm)。
@@ -4486,28 +4509,31 @@
 ;; derivation or by hand) become calls of the ops the BLAS binding
 ;; declares, before the expansion would lower them to loops.  The
 ;; binding is loaded here so the pass knows which ops it declares.
+;; The program's own macros are opened before that: a product may stand in one.
 ;; Calls of the Scheme functions the binding has an op for become that
-;; op first (lower-library-calls: sym-eigen as LAPACK's dsyevd).
+;; op first (lower-library-calls: sym-eigen.scm's sym-eigen as LAPACK's dsyevd).
+;; A matrix is uploaded to the device once if nothing changes it, and that
+;; takes the tables of follow-as-is!, for the program as it is now.
 (define (lower-blas-maybe forms)
   (cond
     [(not (blas-mode)) forms]
     [else
      (load-binding! (blas-binding-path))
-     (define called (lower-library-calls forms binding-op?))
-     (define names (flatten called))
-     (if (or (memq 'matmul names) (memq 'contract names))
-         (lower-blas-forms called binding-op?)
-         called)]))
+     (define names (flatten forms))
+     (define opened
+       (and (or (memq 'matmul names) (memq 'contract names)) (expand-own-macros forms "its products are loops")))
+     (define called (lower-library-calls (or opened forms) binding-op?))
+     (cond [opened (when (eq? (blas-mode) 'cublas) (follow-as-is! called))
+		   (lower-blas-forms called binding-op?)]
+	   [else called])]))
 
 ;; What the program goes through before it is C++, in this order.  The
 ;; first three take and give its top-level forms, the others the program as
 ;; one form, (begin FORM ..).
 ;;[ja] C++ になる前にプログラムが通る段階。上から順に。最初の 3 つはトップレベルの式のリスト、
 ;;[ja] そのあとは (begin 式 ..) という 1 つの式を受け取って返す。
-(define source-passes
-  (list derive-source-maybe		; --derive
-	lower-blas-maybe		; --blas, --cublas
-	expand-macros
+(define passes-to-plain-forms
+  (list expand-macros
 	(lambda (forms) (cons 'begin forms))
 	same-in-cxx
 	operator-values
@@ -4517,12 +4543,17 @@
 	long-lived-closures
 	index-repointed-rows
 	long-lived-vectors
-	assign-convert
-	one-function-per-vector-shape	; a copy per element type of vector argument
-	note-global-variables!
-	lower-range-folds-maybe		; -I
-	save-scm-maybe			; --save-scm
-	empty-lists-by-name))
+	assign-convert))
+(define source-passes
+  (append
+   (list derive-source-maybe		; --derive
+	 lower-blas-maybe)		; --blas, --cublas
+   passes-to-plain-forms
+   (list one-function-per-vector-shape	; a copy per element type of vector argument
+	 note-global-variables!
+	 lower-range-folds-maybe	; -I
+	 save-scm-maybe			; --save-scm
+	 empty-lists-by-name)))
 
 ;;[ja] 翻訳の外部入口。呼ぶたびに宣言表と未知型リストを空にしてから始め、
 ;;[ja] 整形済みのヘッダ文字列と本体文字列と空文字列のリストを返す。
@@ -4624,7 +4655,7 @@
   ;; the tests of the modules this file is built on run with its own
   (require (submod "scope.scm" test) (submod "array-macros.scm" test) (submod "macro-expand.scm" test) (submod "rewrite-cxx.scm" test)
 	   (submod "rewrite-forms.scm" test) (submod "held-vectors.scm" test) (submod "closure-boxes.scm" test) (submod "shape-templates.scm" test)
-	   (submod "write-analysis.scm" test) (submod "vector-flow.scm" test) (submod "loop-dependence.scm" test)
+	   (submod "write-analysis.scm" test) (submod "out-of-sight.scm" test) (submod "vector-flow.scm" test) (submod "loop-dependence.scm" test)
 	   (submod "integral-image.scm" test) (submod "sexp-walk.scm" test) (submod "rewrite-blas.scm" test)))
 (module+ test
   (require racket/runtime-path)
@@ -5323,4 +5354,14 @@
   (check-regexp-match
    #px"x\\[\\(\\(\\(long long\\)i\\*p\\)\\+j\\)\\]"
    (apply string-append
-          (translate "(define (g x i p j) (+ 1.0 (vector-ref x (+ (* i p) j))))" "()"))))
+          (translate "(define (g x i p j) (+ 1.0 (vector-ref x (+ (* i p) j))))" "()")))
+  ;; a product that a macro of the program's own makes, under --blas and --cublas,
+  ;; where half is a type of CUDA's headers.  Last here: a binding, once loaded, stays.
+  (for ([mode '("cblas" "cublas")] [name '("half" "half_scm")])
+    (define text
+      (parameterize ([current-environment-variables (environment-variables-copy (current-environment-variables))])
+	(putenv "SCM2CPP_BLAS" mode)
+	(cxx (string-append "(define-macro (define-kernel name . body) `(define (,name x g n p) (with-arrays ((x (p n)) (g (p p))) ,@body 0)))"
+			    "(define-kernel half (array-set! g (matmul x (transpose x)))) (define (main) (half (make-vector 6 1.0) (make-vector 4 0.0) 3 2))"))))
+    (check-true (string-contains? text (string-append "\n" name "( const std::array<double,6> & x")) mode)
+    (check-true (string-contains? text "scm2cpp::blas_syrk(g, ") mode)))

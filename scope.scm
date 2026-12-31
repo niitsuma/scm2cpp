@@ -94,6 +94,9 @@
   (cond [(pair? ps) (append (formals-names (car ps)) (formals-names (cdr ps)))]
         [(symbol? ps) (list ps)]
         [else '()]))
+;; how much stands before the clauses of a for loop: (for/fold ((acc init)) (clause ..) ..)
+(define before-clauses
+  (hasheq 'for/sum 0 'for*/sum 0 'for/fold 1 'for*/fold 1 'for/fold/derived 2 'for*/fold/derived 2 'for/sum+ 4 'for*/sum+ 4))
 (define (binding-list? bs)
   (and (list? bs) (andmap (lambda (b) (and (list? b) (= (length b) 2) (symbol? (car b)))) bs)))
 
@@ -114,8 +117,9 @@
   ;; what X means here; a symbol that a macro made, and that nothing binds, is
   ;; the program's function, or the builtin, of its spelling
   (define (look x env)
+    (define (global? b) (and b (memq (binding-kind b) '(global function))))
     (cond [(assq x env) => cdr]
-          [(or (symbol-interned? x) (hash-has-key? tab x)) x]
+          [(or (symbol-interned? x) (global? (hash-ref tab x #f))) x]
           [else (string->symbol (symbol->string x))]))
   (define (rename-formals ps env)
     (cond [(pair? ps) (cons (rename-formals (car ps) env) (rename-formals (cdr ps) env))]
@@ -235,9 +239,35 @@
                           [else (cons (if (eq? (car c) 'else) 'else (r (car c))) (body (cdr c) env owner))]))
                   cs))]
       [(list* (and h (or 'when 'unless)) c (? list? forms)) (list* h (r c) (body forms env owner))]
+      ;; the loops of the array layer (array-macros.scm), where only the
+      ;; program's own macros are opened so far
+      [(list* (and h (or 'range-for 'range-sum)) (cons (? symbol? i) (? list? bounds)) (? list? forms))
+       #:when (of-the-layer? h env)
+       (define u (fresh i 'do owner))
+       (list* h (cons u (map r bounds)) (body forms (extend env (list i) (list u)) owner))]
+      [`(range-fold ((,(? symbol? acc) ,init) (,(? symbol? i) ,bounds ...)) ,next) #:when (of-the-layer? 'range-fold env)
+       (define us (list (fresh acc 'do owner) (fresh i 'do owner)))
+       `(range-fold ((,(first us) ,(r init)) (,(second us) ,@(map r bounds))) ,(res next (extend env (list acc i) us) owner))]
+      [(cons (? (lambda (h) (hash-has-key? before-clauses h)) h) (? list? parts))
+       #:when (and (of-the-layer? h env) (> (length parts) (hash-ref before-clauses h)) (binding-list? (list-ref parts (hash-ref before-clauses h))))
+       (define-values (before clauses+body) (split-at parts (hash-ref before-clauses h)))
+       (cons h (for-loop (regexp-match? #rx"^for[*]" (symbol->string h)) before (car clauses+body) (cdr clauses+body) env owner))]
       [(list* 'begin (? list? forms)) (cons 'begin (body forms env owner))]
       [(? list?) (map r e)]
       [(cons a d) (cons (r a) (r d))]))
+  (define (of-the-layer? h env) (not (or (assq h env) (hash-has-key? tab h)))) ; no name of the program's
+  ;; Racket's for loops: the accumulators, which stand last in BEFORE, then the
+  ;; variable of each clause; of nested loops a clause sees what is before it
+  (define (for-loop nested? before clauses forms env owner)
+    (define accs (if (and (pair? before) (binding-list? (last before))) (last before) '()))
+    (define as (for/list ([b accs]) (fresh (car b) 'do owner)))
+    (define env1 (extend env (map car accs) as))
+    (define-values (cs inside)
+      (for/fold ([cs '()] [inside env1]) ([c clauses])
+        (define x (fresh (car c) 'do owner))
+        (values (cons (list x (res (cadr c) (if nested? inside env) owner)) cs) (extend inside (list (car c)) (list x)))))
+    (append (map (lambda (x) (if (eq? x accs) (for/list ([a as] [b accs]) (list a (res (cadr b) env owner))) (res x env owner))) before)
+            (cons (reverse cs) (body forms inside owner))))
   ;; the top level: its defines are the globals
   (define (top-forms f)
     (match f [(list* 'begin (? list? fs)) (append-map top-forms fs)] [_ (list f)]))

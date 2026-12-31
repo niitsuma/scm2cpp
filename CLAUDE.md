@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=486 FAIL=0 (419 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=492 FAIL=0 (422 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=486 FAIL=0 (419 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=492 FAIL=0 (422 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -496,8 +496,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    it should be normalised away here instead.
 3. **Derivation** (`--derive`, `rewrite-derive.scm` over
    `rewrite-raise.scm` / `rewrite-incremental.scm` / `rewrite-driver.scm`)
-   runs on the source as read, before step 1, because that is where a
-   function's `with-arrays` shape declaration still stands: loops are
+   runs before step 1, on the source with only the program's own macros
+   opened (`expand-own-macros`: one of them may hide a write), because that
+   is where a function's `with-arrays` shape declaration still stands: loops are
    raised to the array algebra, the scratch vector (the target of an
    `array-dec!`/`row-dec!`, or the increments, by a scaled row) is found, its update is
    differenced into a memo over a hoisted Gram matrix, and the result
@@ -542,6 +543,28 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    `scm2cpp::memo_get` in `scm2cpp.hpp`; `probe/memo-call.scm` by
    hand). It works within one function: a product formed in a callee
    of the loop is not seen.
+   A rule goes by names, so before any of them `text-tells-all?` asks
+   whether the text of the `with-arrays` says all that happens to its
+   variables: one that is changed by another name of its vector, in a
+   closure or in a function called there (`out-of-sight.scm`, over
+   `vector-flow.scm`'s tables of the program as it is without a
+   derivation), a name that means two variables or an array declared twice
+   with two shapes, and the function stays as it is.  A `with-arrays` further
+   in goes to where its array is bound (`declared-where-bound`), so whoever
+   sees an array sees its shape; one that a call may not come to, in an arm
+   of a test or in a loop, promises nothing, and again the function stays
+   as it is.  A rule may rely on what `with-arrays` promises, that an array
+   has that many elements and that an index written for an axis stays within
+   it, and on nothing else: a loop may go over a part of an axis or
+   have no round at all, a slice may be empty, and a number that is no
+   extent may be 0 or less.  So what is computed before the loops needs
+   `tests-for-early`, the sum of a window `window-sum` and the size of a table
+   `size-tests`; their tests stand in front of the derived body beside the
+   guard.  A fill says what an array holds only if it goes over the
+   whole of it, and what it is made of must stay the same as long as
+   somebody goes by that (`written-in?`).  A new rule asks all this, and
+   `tools/random-programs.rkt --kind kernels --mode derive` looks for the one
+   that does not.
    The loop nests the differencing hoists are folded to contractions
    (`fold-matmul` in `rewrite-derive.scm`, one rule: a nest of
    `range-for`s around a dot product of two views, or around a fiber
@@ -553,10 +576,10 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    rule. `array-macros.scm` expands a contraction to its nest (the
    Gram to the upper triangle plus mirror); `matmul` is its two-index
    sugar for hand-written kernels. `--blas` / `--cublas`
-   (`rewrite-blas.scm`, run on the source before macro expansion when
-   `SCM2CPP_BLAS` is set) lower a contraction whose summed labels sit
-   at the front or the back of each operand to one of four ops that
-   `bindings/cblas-binding.scm` / `bindings/cublas-binding.scm`
+   (`rewrite-blas.scm`, run when `SCM2CPP_BLAS` is set on the source with
+   its own macros opened and the array layer's not yet) lower a contraction
+   whose summed labels sit at the front or the back of each operand to one
+   of four ops that `bindings/cblas-binding.scm` / `bindings/cublas-binding.scm`
    declare through the ordinary custom-binding mechanism --
    `blas-gemm!` (two transposition flags, alpha, beta), `blas-gemv!`,
    `blas-syrk!`, and `blas-gemm-batched!` for labels that both
@@ -570,7 +593,8 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    the call. Summed labels in the middle of an operand are left as
    the loop nest. A call of a Scheme function the loaded binding has
    an op for becomes that op (`lower-library-calls`, a table in
-   `rewrite-blas.scm`): `(sym-eigen a v ev e m)` is
+   `rewrite-blas.scm`; the function has to be the library's, by the names
+   of its parameters): `(sym-eigen a v ev e m)` is
    `(lapack-syevd! a v ev m)`, LAPACKE's dsyevd, and `sym-svd.scm`'s
    `(sym-svd a u s vt m n)` is `lapack-gesdd!`, `sym-eigen-top` (the k
 largest pairs) `lapack-syevr-top!` (dsyevr) and `sym-eigen-gen`
@@ -600,7 +624,7 @@ call (`gram-ridge-solve`); the
    and is translated with `--blas`/`--cublas` but not `--derive`
    (the derivation now emits the same branch, so it would only nest a
    redundant guard); `probe/auto-lasso.scm`
-   is its case, in the same rounds as `probe/matmul.scm`.
+   is its case, plain, with `--blas` and with `--cublas`.
 4. **Type inference** (`infer-type-from-org-expr` in
    `type-infer-match.scm`) -- alpha-converts (`alpha-conv.scm`), then
    Hindley-Milner (`type-infer-hm.scm`) by default, or the original
@@ -844,10 +868,12 @@ array names.
 
 Two tools look for what nobody thought of.  `racket
 tools/random-programs.rkt 1-100` makes a hundred small programs of each
-of seven kinds, half of them with a few letters for the names of their
+of eight kinds, half of them with a few letters for the names of their
 local variables, translates, compiles and runs them, and compares them
 with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
-on the device; `--print --kind arrays 7`: one program, to look at);
+on the device; `--kind kernels --mode derive`, or `blas`: the kernels
+of `tools/random-kernels.rkt`, derived; `--print --kind arrays 7`: one
+program, to look at);
 `racket tools/random-loops.rkt 1-9000` gives the dependence test random
 loops -- over vectors, over the rows of a flat matrix, over vectors of
 rows, and in whole programs whose vectors go by several names -- and runs
@@ -883,7 +909,7 @@ change to the translator, and make a case of what they find.
   `omp.h` (`omp`, `ompx`: GCC 16 declares them, and `scm2cpp.hpp`
   includes `omp.h` under OpenMP), also in the `-M` wrapper and loader:
   `omp.scm`'s `omp` is `omp_scm`, `lib.omp_scm` in the package.  Under
-  `--cuda` so is a type of CUDA's headers (`half`, `dim3`, `int2`).  A
+  `--cuda` and `--cublas` so is a type of CUDA's headers (`half`, `dim3`, `int2`).  A
   function or a variable of the top level is `gamma_scm`, `std_scm` under
   any name that the headers have at global scope (`c-global-names`); inside
   a function such a name is itself.  The loader has both, `gamma` and

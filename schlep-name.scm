@@ -299,9 +299,10 @@
   '("omp" "ompx"))
 
 ;; Types that CUDA's headers declare at global scope (cuda_fp16.h,
-;; vector_types.h): a program's function half did not compile under --cuda.
+;; vector_types.h): a program's function half did not compile under --cuda,
+;; nor under --cublas.
 (define (cuda-header-type? s)
-  (and (equal? (getenv "SCM2CPP_PARALLEL") "cuda")
+  (and (or (equal? (getenv "SCM2CPP_PARALLEL") "cuda") (equal? (getenv "SCM2CPP_BLAS") "cublas"))
        (regexp-match? #px"^(half2?|dim3|(u?(char|short|int|long|longlong)|float|double)[1-4])$" s)))
 
 ;; Global functions of the C library that the generated code sees through

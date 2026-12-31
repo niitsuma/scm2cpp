@@ -57,13 +57,13 @@
               (vector-set! beta j bnew)
               (array-dec! resid (scale (- bnew old) (row x j))))))))))
 (define dims '((x (p nobs))))
-(define bx '((ps . n) (resid . nobs) (y . nobs)))
+(define bx '((ps . n) (resid . nobs) (y . nobs) (xnorm . p)))
 (define sizes '((p . 800) (nobs . 7200) (n . 8000) (wmax . 800)
                 (iters . 200)))
 
 (define-values (d log)
   (derive-fixpoint/log stmts 'resid 'beta #:restore? #f
-                       #:extents '((ps . n) (y . nobs))))
+                       #:extents bx #:dims dims))
 (define c0 (poly-eval (program-cost stmts dims bx) sizes))
 (define c1 (poly-eval (program-cost d dims bx) sizes))
 (unless (and c0 c1 (< (* 5 c1) c0))
@@ -80,7 +80,7 @@
 ;; cost.
 (let-values ([(d2 log2)
               (derive-fixpoint/log stmts 'resid 'beta #:restore? #f
-                                   #:extents '((ps . n) (y . nobs))
+                                   #:extents bx
                                    #:dims dims #:sizes sizes)])
   (unless (equal? log2
                   '(differencing merge lower precompute lower dead-fill))

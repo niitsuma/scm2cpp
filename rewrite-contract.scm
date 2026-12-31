@@ -9,13 +9,18 @@
 ;;;;               array, every access of it at the loop's own binder
 ;;;;               in the first axis -- rows may read themselves, so a
 ;;;;               prefix within the row is fine, but a read of any
-;;;;               other row refuses;
+;;;;               other row refuses.  It makes the whole row before
+;;;;               it reads any of it: the buffer still has the row
+;;;;               before in it;
 ;;;;   consumers   the statements immediately after it whose outer
 ;;;;               loops have the same extent and read the array only
 ;;;;               at their own binder, never write it, and do not
 ;;;;               interfere -- nothing a consumer writes appears in
-;;;;               the producer or in another consumer;
-;;;;   closure     the array occurs nowhere else.
+;;;;               the producer or in another consumer, and none of
+;;;;               them prints, or calls what does more than give a
+;;;;               value;
+;;;;   closure     the array occurs nowhere else, and nobody reads it
+;;;;               when these statements are over.
 ;;;;
 ;;;; Then row a is dead the moment iteration a of the consumers ends,
 ;;;; so the loops fuse and the first axis contracts away: one row
@@ -27,8 +32,9 @@
 ;;;; program (would need reordering legality), and non-affine index
 ;;;; disciplines refuse rather than approximate.
 
-(require (only-in (file "rewrite-incremental.scm") written-vars free-symbols)
-         (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
+(require (only-in (file "rewrite-incremental.scm") free-symbols)
+         (only-in (file "out-of-sight.scm") mentions written-vars only-gives-values?)
+         (only-in (file "sexp-walk.scm") walk-collect subst exchange tree-map))
 
 (provide contract-axis producer-of consumer-of)
 
@@ -74,6 +80,36 @@
           b)]
     [_ #f]))
 
+;; Do the statements SS of one round, that of A, make the row of T before they
+;; read any of it: by loops over all the other axes, RDIMS, or its first
+;; element, and then each from the one before?
+;;[ja] 1 回分の文 ss は、T の行 a を、読む前にすべて作るか。残りの軸すべてのループで埋めるか、先頭の要素と、
+;;[ja] その 1 つ前から作る残りの要素か。行バッファには前の行が残っているので、一部だけ書く行や足し込む行は T と違う値になる。
+(define (row-made-first? ss T a rdims)
+  (define (free-of-T? e) (zero? (mentions T e)))
+  (define (whole-row? s)
+    (let loop ([s s] [is '()] [ns '()])
+      (match s
+        [`(range-for (,(? symbol? i) ,n) ,inner) (loop inner (cons i is) (cons n ns))]
+        [`(array-set! ,(== T) ,(== a) ,js ... ,e)
+         (and (equal? js (reverse is)) (equal? rdims (reverse ns)) (free-of-T? (cons ns e)))]
+        [_ #f])))
+  (define (rest-from-first? s)
+    (match s
+      [`(range-for (,(? symbol? t) ,n) (array-set! ,(== T) ,(== a) (+ ,t2 1) ,e))
+       (and (eq? t t2) (or (equal? rdims `((+ ,n 1))) (match n [`(- ,m 1) (equal? rdims (list m))] [_ #f]))
+            (free-of-T? (subst `(array-ref ,T ,a ,t) 0 e)))]
+      [_ #f]))
+  (let loop ([ss ss])
+    (match ss
+      ['() #f]
+      [(cons (? free-of-T?) more) (loop more)]
+      [(cons `(begin ,es ...) more) (loop (append es more))]
+      [(cons `(,(or 'let 'with-arrays) ,(? free-of-T?) ,es ...) more) (loop (append es more))]
+      [(cons (? whole-row?) _) #t]
+      [(list* `(array-set! ,(== T) ,(== a) 0 ,(? free-of-T?)) (? free-of-T?) ... (? rest-from-first?) _) #t]
+      [_ #f])))
+
 ;; Drop the first axis: accesses of T at the binder become accesses of
 ;; the row buffer.
 (define (drop-axis e T a Tr)
@@ -91,8 +127,8 @@
 
 ;; One attempt over a statement sequence.  dims maps arrays to their
 ;; declared axis extents; the contracted buffer keeps every axis but
-;; the first.
-(define (contract-axis stmts dims)
+;; the first.  What is in LIVE is read when the statements are over.
+(define (contract-axis stmts dims [live '()])
   (define (attempt pre prod rest)
     (match-define (list T a n) (producer-of prod))
     (define-values (consumers after)
@@ -103,6 +139,9 @@
     (and (pair? consumers)
          (assq T dims)
          (> (length (cadr (assq T dims))) 1)
+         (not (memq T live))
+         (row-made-first? (cddr prod) T a (cdr (cadr (assq T dims))))
+         (andmap only-gives-values? (cons prod consumers))
          ;; closure: T lives only in the producer and these consumers
          (not (memq T (walk-collect symbol? (append pre after))))
          ;; no interference through fusion
@@ -128,7 +167,7 @@
                                 [`(range-for (,b ,_) ,cb ...)
                                  `(begin
                                     ,@(map (lambda (x)
-                                             (drop-axis (subst b a x) T a Tr))
+                                             (drop-axis (exchange a b x) T a Tr))
                                            cb))]))))
                       0))])
            (append pre (list fused) after))))

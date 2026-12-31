@@ -6,7 +6,7 @@
 ;;[ja] 書き換えのパスが共有する、S 式の小さな走査と添字の算術。
 ;;[ja] どれも構文を知らない(quote も束縛も区別しない)ので、区別が要るパスは自前の走査を持つ。
 
-(provide walk-collect subst tree-map plus minus unit-offset)
+(provide walk-collect subst exchange tree-map plus minus unit-offset)
 
 ;; every part of E (E itself, every car and cdr) that F accepts, last
 ;; one first
@@ -23,6 +23,14 @@
 (define (subst what for e)
   (cond [(equal? e what) for]
         [(pair? e) (cons (subst what for (car e)) (subst what for (cdr e)))]
+        [else e]))
+
+;; E with the names A and B changed for each other
+;;[ja] e の中の名前 a と b を入れ替える。束縛もろとも替えるので、片方が内側の別の変数の名前でも取り違えない。
+(define (exchange a b e)
+  (cond [(eq? e a) b]
+        [(eq? e b) a]
+        [(pair? e) (cons (exchange a b (car e)) (exchange a b (cdr e)))]
         [else e]))
 
 ;; F applied to every form of E, the inner ones first
@@ -65,6 +73,7 @@
   (require rackunit)
   (check-equal? (walk-collect symbol? '(f a (g a))) '(a g a f))
   (check-equal? (subst '(f x) 'y '(+ (f x) (g (f x)))) '(+ y (g y)))
+  (check-equal? (exchange 'i 'j '(range-for (i n) (vector-ref a j))) '(range-for (j n) (vector-ref a i)))
   (check-equal? (tree-map (lambda (e) (if (number? e) (+ e 1) e)) '(+ 1 (* 2 x))) '(+ 2 (* 3 x)))
   (check-equal? (plus 2 3) 5)
   (check-equal? (plus 'a 0) 'a)

@@ -11,7 +11,7 @@
          (only-in (file "scm-include.rkt") read-source-forms))
 
 (define dims '((x (p nobs))))
-(define exts '((ps . n) (y . nobs) (resid . nobs)))
+(define exts '((ps . n) (y . nobs) (resid . nobs) (xnorm . p)))
 
 ;; R1 + R4: a self-update loop in do form
 (define upd
@@ -271,11 +271,15 @@
 ;; vector w is the scratch, updated by a scaled row of X and read in
 ;; dot products with rows of X, so the derivation hoists the kernel
 ;; matrix X X' (the Gram of the rows), memoises x_i . w, merges the
-;; norms x_i . x_i into its diagonal, and guards the result by
+;; norms x_i . x_i into its diagonal where the caller does not read them,
+;; and guards the result by
 ;; (< n p) -- the kernel form pays when there are fewer observations
 ;; than features, the other way round from the lasso.
+(derive-forms (read-source-forms "examples/kernel-only/svm-kernel.scm") (lambda (g ps) ps))
+(when (memq 'merge (cdr (assq 'svm (derive-log))))
+  (printf "NG: the SVM's norms, an output, are not made any more\n") (exit 1))
 (define derived-svm
-  (derive-forms (read-source-forms "examples/kernel-only/svm-kernel.scm") (lambda (g ps) ps)))
+  (derive-forms (read-source-forms "examples/kernel-only/svm-kernel.scm") (lambda (g ps) (remq 'xnorm ps))))
 (let ([log (assq 'svm (derive-log))])
   (unless (and log (memq 'differencing (cdr log)) (memq 'merge (cdr log)) (memq 'guard (cdr log)))
     (printf "NG: --derive on svm-kernel.scm logged ~s\n" log) (exit 1)))
@@ -333,21 +337,27 @@
 ;; Work on loop-invariant data (rewrite-invariant.scm).  SUBSETS gathers
 ;; columns of X and Z every round and forms their products; --derive
 ;; forms X'X, X'Z and X'y once, outside the loop, so no fill of xk or zk
-;; is left.  CUBE gathers two axes of a rank-3 array (table X3'y), ROWS
+;; is left -- where the caller does not read them.  CUBE gathers two axes of
+;; a rank-3 array (table X3'y), ROWS
 ;; gathers rows (table X X').  MEMO-ROUNDS memoises two pure calls, one
 ;; keyed by the index set its gather read -- the fill moved into a
 ;; helper the memo calls -- and leaves the writing BUMP alone.  DRIFT
 ;; writes X in its loop and is left as written.
-(define derived-inv
-  (derive-forms (read-source-forms "probe/derive-invariant.scm") (lambda (g ps) ps)))
-(unless (equal? (derive-log)
-                '((subsets invariant) (cube invariant) (rows invariant) (memo-rounds memo)))
-  (printf "NG: --derive on derive-invariant.scm logged ~s\n" (derive-log)) (exit 1))
-(define (inv-fn name)
-  (for/or ([f derived-inv])
+(define (gather-fills forms)
+  (walk-collect (lambda (e) (match e [`(vector-set! ,(or 'xk 'zk) ,_ ...) #t] [_ #f])) forms))
+(define (fn-of name forms)
+  (for/or ([f forms])
     (match f [`(define (,(== name) ,_ ...) ,_ ...) f] [_ #f])))
-(unless (and (null? (walk-collect (lambda (e) (match e [`(vector-set! ,(or 'xk 'zk) ,_ ...) #t] [_ #f]))
-                                  (inv-fn 'subsets)))
+(unless (= 2 (length (gather-fills
+                      (fn-of 'subsets (derive-forms (read-source-forms "probe/derive-invariant.scm") (lambda (g ps) ps))))))
+  (printf "NG: --derive took away the fill of an output\n") (exit 1))
+(define derived-inv
+  (derive-forms (read-source-forms "probe/derive-invariant.scm") (lambda (g ps) (remq* '(xk zk xk3 xr) ps))))
+(unless (equal? (derive-log)
+                '((subsets invariant) (cube invariant) (rows invariant) (memo-rounds memo) (memo-columns memo)))
+  (printf "NG: --derive on derive-invariant.scm logged ~s\n" (derive-log)) (exit 1))
+(define (inv-fn name) (fn-of name derived-inv))
+(unless (and (null? (gather-fills (inv-fn 'subsets)))
              (has-contract? (inv-fn 'subsets) '(x x))
              (has-contract? (inv-fn 'subsets) '(x z))
              (has-contract? (inv-fn 'subsets) '(x y))
@@ -356,6 +366,7 @@
   (printf "NG: --derive left a gather fill or did not form X'X, X'Z, X'y, X3'y, X X'\n") (exit 1))
 (unless (and (has? '(memo-range idx k) (inv-fn 'memo-rounds))
              (inv-fn 'colnorms-miss0)
+             (inv-fn 'colnorms-miss1)
              (null? (walk-collect (lambda (e) (match e [`(vector-set! xk ,_ ...) #t] [_ #f]))
                                   (inv-fn 'memo-rounds)))
              (null? (walk-collect (lambda (e) (match e [`(memo-call ,_ (bump ,_ ...) ,_ ...) #t] [_ #f]))
