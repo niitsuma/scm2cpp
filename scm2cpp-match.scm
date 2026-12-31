@@ -11,9 +11,10 @@
 
 ;;;; Signatures of the translated top-level functions, collected during
 ;;;; code generation for the optional C-API/Python output: one entry
-;;;;   (fname ret-ctype ((param-name param-ctype by-ref?) ...))
+;;;;   (fname ret-ctype ((param-name param-ctype by-ref? length?) ...))
 ;;;; per non-template function. Template functions cannot cross extern "C"
-;;;; and are left out.
+;;;; and are left out.  LENGTH?: may the function ask how long the vector
+;;;; is that it gets there (lengths-asked, write-analysis.scm)?
 (define capi-function-list '())
 (define (capi-functions) (reverse capi-function-list))
 ;; The top-level arrays, by their C++ names, in reverse: under --cuda an
@@ -3853,7 +3854,10 @@
 			     (not (equal? ret-cstr "decltype(auto)"))
 			     (not (equal? (cname F) "main"))
 			     (not (member (copied-from (cname F)) (lifted-functions))))
-		    (capi-add! (list (cname F) (cpptype lambda-ret-type) last-cargs-info))))
+		    (let ([asked (hash-ref asked-lengths F #f)])
+		      (capi-add! (list (cname F) (cpptype lambda-ret-type)
+				       (for/list ([a last-cargs-info] [i (in-naturals)])
+					 (append a (list (or (not asked) (memv i asked))))))))))
 		 ;; A non-template function is defined in the header, so it
 		 ;; needs inline: without it the definition has external
 		 ;; linkage and including the header from a second translation
@@ -3955,6 +3959,7 @@
      (match (vtype x) [`(scm2cpp-box ,t) (has-box? t)] [t (has-box? t)])))
   (compute-param-liveness! expr-alpha)
   (follow-vectors! expr-alpha)
+  (define asked-lengths (lengths-asked expr-alpha))
   (integ-reset!)
 
   (capi-reset!)

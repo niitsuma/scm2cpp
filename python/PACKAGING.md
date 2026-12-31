@@ -22,7 +22,9 @@ functions:
   once so that it does not become `int`.
 - Sizes are parameters (`n`, `p`), never vector literals: a
   `(make-vector 10 0.0)` of fixed size becomes `std::array` and the
-  wrapper cannot take an arbitrary numpy array for it.
+  wrapper cannot take an arbitrary numpy array for it.  `(vector-length
+  v)` may be used as well: the loader hands over the number of elements,
+  and the C entry has an argument more, `v_len`.
 - A function the translator leaves with a template parameter
   (`Unknown_type1Type`) is skipped by `-M` with a named comment;
   give it a call site or a `(* 1.0 ..)` so that its types close.

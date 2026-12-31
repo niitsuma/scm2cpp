@@ -253,8 +253,9 @@
   ;; std::array<double,14400> -> (double 14400 #f); std::vector<double>
   ;; -> (double #f #f), an array whose length the caller supplies rather
   ;; than the type; scm2cpp::span<double> -> (double #f #t), a view the
-  ;; wrapper hands the caller's pointer to directly.  All three are
-  ;; contiguous, so all three arrive as an element pointer.
+  ;; wrapper hands the caller's pointer to directly, with the length where
+  ;; the function asks for it.  All three are contiguous, so all three
+  ;; arrive as an element pointer.
   (define (parse-array t)
     (cond
       [(regexp-match #px"^std::array<\\s*([a-z:_0-9]+)\\s*,\\s*([0-9]+)\\s*>$" t)
@@ -278,9 +279,11 @@
                    except finally for from global if import in is lambda nonlocal not or pass raise
                    return try while with yield np ctypes _lib _written"))
   (define (py-name n) (if (member n python-names) (string-append n "_scm") n))
+  ;; the array N of ET, LEN elements long, as a view
+  (define (view-of n et len) (format "scm2cpp::span<~a>(~a, ~a)" et n len))
   (define entries (capi-functions))
   (define lib-name (format "lib~a.so" base-name))
-  ;; --cuda: a view parameter also takes its length (the device copy
+  ;; --cuda: every view parameter takes its length (the device copy
   ;; needs it), and every entry ends with cu::end_call
   (define cuda? (equal? (getenv "SCM2CPP_PARALLEL") "cuda"))
   (define-values (wrappers pyfuncs skipped)
@@ -293,12 +296,18 @@
              [callee (cond [merged (string-append "::" (cdr merged))]
                            [(or (assoc fname args) (member fname library-function-names)) (string-append "::" fname)]
                            [else fname])]
+             ;; X_len, X_v or X_s for the parameter X, s for any, unless a parameter has that name
+             [beside (lambda (n what)
+                       (let fresh ([m (string-append n what)]) (if (assoc m args) (fresh (string-append m "_")) m)))]
+             ;; LEN: the name of the argument that has the array's length, or #f
              [kinds (for/list ([a args])
                       (let ([ct (regexp-replace #px"^const\\s+" (string-trim (cadr a)) "")])
                         (cond [(scalar-ctype? ct) (list 'scalar (car a) ct)]
                               [(parse-array ct)
-                               => (lambda (et)
-                                    (list 'array (car a) (car et) (cadr et) (caddr et)))]
+                               => (match-lambda
+                                    [(list et sz view)
+                                     (list 'array (car a) et sz view
+                                           (and (not sz) (or cuda? (not view) (cadddr a)) (beside (car a) "_len")))])]
                               [else (list 'other (car a) ct)])))])
         (cond
          [(or (not (scalar-ctype? (string-trim ret)))
@@ -309,9 +318,8 @@
                          (for/list ([k kinds])
                            (match k
                              [`(scalar ,n ,ct) (format "~a ~a" ct n)]
-                             [`(array ,n ,et ,sz ,view)
-                              (if (or sz (and view (not cuda?))) (format "~a* ~a" et n)
-                                  (format "~a* ~a, std::int64_t ~a_len" et n n))]))
+                             [`(array ,n ,et ,_ ,_ ,len)
+                              (if len (format "~a* ~a, std::int64_t ~a" et n len) (format "~a* ~a" et n))]))
                          ", ")]
                  ;; A std::vector parameter is rebuilt from the caller's
                  ;; buffer and copied back afterwards, so a function that
@@ -325,15 +333,15 @@
                  [pre (apply string-append
                              (for/list ([k dynamic])
                                (match k
-                                 [`(array ,n ,et ,_ ,view)
-                                  (format "  ~a ~a_v(~a, ~a + ~a_len);\n"
+                                 [`(array ,n ,et ,_ ,_ ,len)
+                                  (format "  ~a ~a(~a, ~a + ~a);\n"
                                           (if (equal? et "bool") "scm2cpp::bool_vector" (format "std::vector<~a>" et))
-                                          n n n n)])))]
+                                          (beside n "_v") n n len)])))]
                  [post (apply string-append
                               (for/list ([k dynamic])
                                 (match k
-                                  [`(array ,n ,et ,_ ,view)
-                                   (format "  std::copy(~a_v.begin(), ~a_v.end(), ~a);\n" n n n)])))]
+                                  [`(array ,n ,_ ...)
+                                   (format "  std::copy(~a.begin(), ~a.end(), ~a);\n" (beside n "_v") (beside n "_v") n)])))]
                  ;; The template takes its vectors by reference and deduces
                  ;; their types: a view is made here, of the type the copy
                  ;; was written for.
@@ -345,18 +353,18 @@
                        pre
                        (apply string-append
                               (for/list ([v views])
-                                (format "  ~a ~a_s(~a);\n" (cadr v) (car v)
-                                        (if cuda? (format "scm2cpp::span<~a>(~a, ~a_len)" (cadr (regexp-match #rx"<(.*)>" (cadr v))) (car v) (car v)) (car v))))))]
+                                (match (assoc (car v) (map cdr kinds))
+                                  [`(,n ,_ ,_ ,_ ,len)
+                                   (format "  ~a ~a(~a);\n" (cadr v) (beside n "_s") (if len (format "~a, ~a" n len) n))]))))]
                  [call (string-join
                         (for/list ([k kinds])
                           (match k
                             [`(scalar ,n ,_) n]
-                            [`(array ,n ,et ,sz ,view)
-                             (cond [(assoc n views) (format "~a_s" n)]
-                                   [(and view cuda?) (format "scm2cpp::span<~a>(~a, ~a_len)" et n n)]
-                                   [view n]
+                            [`(array ,n ,et ,sz ,view ,len)
+                             (cond [(assoc n views) (beside n "_s")]
+                                   [view (if len (view-of n et len) n)]
                                    [sz (format "*reinterpret_cast<std::array<~a,~a>*>(~a)" et sz n)]
-                                   [else (format "~a_v" n)])]))
+                                   [else (beside n "_v")])]))
                         ", ")]
                  [w (if (and (null? dynamic) (null? views) (not cuda?))
                         (format "extern \"C\" ~a scm2cpp_~a(~a) {\n  ~a~a(~a);\n}\n"
@@ -371,10 +379,11 @@
                                      (apply string-append
                                             (for/list ([k kinds])
                                               (match k
-                                                [`(array ,n ,et ,sz ,view)
-                                                 (cond [view (format "  { scm2cpp::span<~a> s(~a, ~a_len); scm2cpp::cu::need_host(s); }\n" et n n)]
-                                                       [sz (format "  { scm2cpp::span<~a> s(~a, ~a); scm2cpp::cu::need_host(s); }\n" et n sz)]
-                                                       [else (format "  scm2cpp::cu::need_host(~a_v);\n" n)])]
+                                                [`(array ,n ,et ,sz ,view ,len)
+                                                 (if (or view sz)
+                                                     (let ([s (beside "" "s")])
+                                                       (format "  { scm2cpp::span<~a> ~a(~a, ~a); scm2cpp::cu::need_host(~a); }\n" et s n (or sz len) s))
+                                                     (format "  scm2cpp::cu::need_host(~a);\n" (beside n "_v")))]
                                                 [_ ""])))
                                      (apply string-append
                                             (for/list ([g (capi-arrays)]) (format "  scm2cpp::cu::need_host(::~a);\n" g)))
@@ -388,12 +397,12 @@
                                   (match k
                                     ;; written to: a converted copy would
                                     ;; take the writes and be dropped
-                                    [`(array ,n ,et ,sz ,view)
+                                    [`(array ,n ,et ,sz ,_ ,_)
                                      #:when (written-type? (cadr a))
                                      (string-append
                                       (format "    ~a = _written(~a, ~a, \"~a\")\n" n n (np-dtype et) n)
                                       (if sz (format "    assert ~a.size == ~a, \"~a: expected ~a elements\"\n" n sz n sz) ""))]
-                                    [`(array ,n ,et ,sz ,view)
+                                    [`(array ,n ,et ,sz ,_ ,_)
                                      (if sz
                                          (format "    ~a = np.ascontiguousarray(~a, dtype=~a)\n    assert ~a.size == ~a, \"~a: expected ~a elements\"\n"
                                                  n n (np-dtype et) n sz n sz)
@@ -404,18 +413,15 @@
                             (for/list ([k pykinds])
                               (match k
                                 [`(scalar ,n ,_) n]
-                                [`(array ,n ,et ,sz ,view)
-                                 (if (or sz (and view (not cuda?)))
-                                     (format "~a.ctypes.data_as(ctypes.POINTER(~a))" n (ctypes-scalar et))
-                                     (format "~a.ctypes.data_as(ctypes.POINTER(~a)), ~a.size" n (ctypes-scalar et) n))]))
+                                [`(array ,n ,et ,_ ,_ ,len)
+                                 (format "~a.ctypes.data_as(ctypes.POINTER(~a))~a" n (ctypes-scalar et) (if len (format ", ~a.size" n) ""))]))
                             ", ")]
                  [argtypes (string-join
                             (for/list ([k kinds])
                               (match k
                                 [`(scalar ,_ ,ct) (ctypes-scalar ct)]
-                                [`(array ,_ ,et ,sz ,view)
-                                 (if (or sz (and view (not cuda?))) (format "ctypes.POINTER(~a)" (ctypes-scalar et))
-                                     (format "ctypes.POINTER(~a), ctypes.c_int64" (ctypes-scalar et)))]))
+                                [`(array ,_ ,et ,_ ,_ ,len)
+                                 (format "ctypes.POINTER(~a)~a" (ctypes-scalar et) (if len ", ctypes.c_int64" ""))]))
                             ", ")]
                  [pf (format "_lib.scm2cpp_~a.restype = ~a\n_lib.scm2cpp_~a.argtypes = [~a]\ndef ~a(~a):\n~a    return _lib.scm2cpp_~a(~a)\n~a\n"
                              fname (if (equal? (string-trim ret) "void") "None" (ctypes-scalar (string-trim ret)))
@@ -435,10 +441,17 @@
     "// the caller's buffer is read and written in place with no copy; a\n"
     "// fixed-extent one is reinterpreted as the std::array the function\n"
     "// expects. The caller guarantees the length either way.\n"
+    (if (and (not cuda?) (ormap (lambda (w) (regexp-match? #rx"_len" w)) wrappers))
+        (string-append "// X_len is the number of elements of X: it is asked for where the\n"
+                       "// function may need it.\n")
+        "")
     "// Build (boost includes only if the generated header asks for them,\n"
     "// which a numeric kernel's does not):\n"
     "//   g++ -O2 -std=c++17 -shared -fPIC -I. -o " lib-name " " base-name "_capi.cpp\n"
-    "#include \"" base-name ".hpp\"\n#include <vector>\n#include <algorithm>\n\n"
+    "#include \"" base-name ".hpp\"\n#include <vector>\n#include <algorithm>\n"
+    ;; for cu::end_call, where nothing in the header is for the device
+    (if (and cuda? (not (regexp-match? #rx"scm2cpp-cuda.hpp" (car result-codes)))) "#include \"scm2cpp-cuda.hpp\"\n" "")
+    "\n"
     (apply string-append (reverse wrappers))
     (if (null? skipped) ""
         (format "// not exposed (signature does not cross the C ABI): ~a\n"

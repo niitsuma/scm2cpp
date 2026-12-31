@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=479 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 413)
+$ ./run-tests.sh                         # PASS=480 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 413)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -636,7 +636,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=479 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=480 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
@@ -722,11 +722,18 @@ $ g++ -O2 -std=c++17 -shared -fPIC -I. -o libkernel.so kernel_capi.cpp
 $ python3 -c 'import kernel; kernel.lasso(x, beta, resid, xnorm, 0.02, 20000, 360, 40)'
 ```
 
-どの呼び出し側も広がりを確定しない引数は `std::vector<double>` として出て、
-ポインタと長さの組で渡ります。呼び出し側が `make-vector` で作る引数は
-`std::array<double,N>` のままで、ポインタだけで渡ります。したがって外から
-呼ばれるために書かれた、自分の `main` を持たないカーネルは、注釈なしで
-公開できます — `examples/kernel-only/` を参照してください。署名が C ABI を
+どの呼び出し側も広がりを確定しない引数は、ビュー(`scm2cpp::span<double>`、
+読むだけなら `cspan`)として出て、ポインタで渡ります。関数がその長さを問う
+かもしれないときは、すぐ後ろに長さ `std::int64_t X_len` が付きます。
+`vector-length` を使うとき、全体をたどるとき(`vector-map`、
+`vector-for-each`)、写す・比べる・埋めるとき、別の名前を付けるとき、
+そのどれかをする関数に渡すときです。ローダは numpy 配列の要素数を渡します。
+C から呼ぶなら、自分で渡してください。大きさを引数で受け取り、添字で読み書き
+するだけのカーネルは、ポインタだけのままです。プログラムの中の呼び出し側が
+決まった長さで作る引数(`(vector 1.0 2.0 3.0)`)は `std::array<double,N>` に
+なり、ポインタだけで渡ります。ローダが受け取るのは、その長さの配列だけです。
+したがって外から呼ばれるために書かれた、自分の `main` を持たないカーネルは、
+注釈なしで公開できます — `examples/kernel-only/` を参照してください。署名が C ABI を
 渡れない関数 (共用体、クロージャ、リスト) は、黙ってではなくコメントで
 名指しした上で飛ばされます。作業例では、この方法で呼んだカーネルが
 scikit-learn の Lasso と 5e-11 まで一致しました。

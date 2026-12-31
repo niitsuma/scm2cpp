@@ -1288,11 +1288,13 @@ namespace scm2cpp {
   // device code from a raw device pointer, and the callee indexes it
   // the same either way.  Writes go to the caller's memory -- what the
   // reference parameter meant, without the container crossing into
-  // device code.  The generated subset never resizes or measures a
-  // parameter, so a pointer is the whole interface.
+  // device code.  The generated subset never resizes a parameter, so a
+  // pointer and a length are the whole interface.
   // n is the length when the span was made from a container (or given
-  // one), 0 when only a pointer was; the --cuda back end needs it to copy
-  // the elements, nothing else reads it.
+  // one), 0 when only a pointer was: a function that asks for it -- by
+  // size(), a copy, a loop over all of the elements -- must not get a bare
+  // pointer.  (A C entry of -M passes the length to those that may.)  The
+  // --cuda back end needs it for every array, to copy the elements.
   template<typename C> struct ref;	// below
   template<typename T> struct span {
     T* p;
