@@ -117,7 +117,7 @@ f64vector	;inexact real
     null? pair? number? symbol? string? integer?
     vector make-vector vector-ref vector-set! vector-length vector-copy
     vector-fill! vector-map vector-for-each
-    list make-list list-ref list-tail append cons car cdr map for-each
+    list make-list list-ref list-tail length reverse append cons car cdr map for-each
     make-hash hash-ref hash-set! hash-has-key? hash-count memo-call memo-range
     string-length string-ref substring string-copy make-string string-append
     string-upcase string-downcase string=? string<? string>?
@@ -148,7 +148,7 @@ f64vector	;inexact real
    op-any-any-lambda
    '(
      compose curry curryr case-lambda letrec* let-values let*-values
-     define-values call-with-values values struct null reverse length take
+     define-values call-with-values values struct null take
      last drop take-right drop-right set-car! set-cdr! mamber memq assoc
      assv assq case call/cc call-with-current-continuation string
      quotient/remainder open-input-file read-char eof-object?

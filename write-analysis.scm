@@ -63,7 +63,7 @@
   '(let let* letrec letrec* lambda define if cond when unless begin do else
     quote and or not delay make-promise
     make-hash hash-ref hash-has-key? hash-count memo-range
-    vector-ref list-ref vector-length length car cdr cons list make-list
+    vector-ref list-ref vector-length length car cdr cons list append reverse list-tail make-list
     make-vector vector display newline string-append number->string
     string-length string-ref substring string-copy make-string string-upcase
     string-downcase string<? string>? string=? char->integer integer->char

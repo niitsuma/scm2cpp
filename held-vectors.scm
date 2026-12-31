@@ -214,6 +214,7 @@
       [(list 'list-ref l i) (thing-at i) (content-of (use l 'list))]
       [(list 'cdr l) (let ([t (use l 'list)]) (if (hash-ref streams e #f) (value-of t) t))]
       [(list 'list-tail l k) (thing-at k) (use l 'list)]
+      [(list 'reverse l) (use l 'list)]
       [(list* 'append ls) (one! (map (lambda (l) (use l 'list)) ls))]
       ;; promises
       [(list 'make-promise f)
@@ -1531,6 +1532,9 @@
 		'((lambda () (list 1.0)) (lambda () l)))
   (check-held '((v) ((lambda (v) v)) ())
 	      (define (main) (let ((l (list (vector 1.0) (vector 2.0)))) (let ((k (map (lambda (v) v) l))) (vector-set! (car k) 0 5.0) (vector-ref (car l) 0)))))
+  (check-held '((v) (last) ())
+	      (define (last l) (car (reverse l)))
+	      (define (main) (let ((v (vector 1.0))) (vector-set! (last (list (vector 2.0) v)) 0 5.0) (vector-ref v 0))))
   ;; ... and what a function takes out of one of them and puts into another, written by a caller of it
   (check-held '((a) () ())
 	      (define (moved s) (list (car s)))

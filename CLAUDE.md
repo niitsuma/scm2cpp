@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=480 FAIL=0 (413 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=483 FAIL=0 (416 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=480 FAIL=0 (413 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=483 FAIL=0 (416 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -613,8 +613,9 @@ call (`gram-ridge-solve`); the
    stays as narrow as it was; the emitter writes what is put in a place at
    the type of the place (`cresult`, `cexp-typed`); a comparison does not
    make an integer a real (`compared!`); a list is a tuple, each element with
-   a type of its own, until it is gone through, made by `cons`, `append` or
-   `map`, or stands where one of another length does (`one-type!`); a
+   a type of its own, until it is gone through, made by `cons`, `append`,
+   `map` or `make-list`, or stands where one of another length does
+   (`one-type!`), and `reverse` gives one of either kind (`turned`); a
    vector is one and the same in every place that holds it, so its elements
    have one type there and where it came from (`put!`), while each place
    has a length of its own, none where it is given vectors of several
@@ -883,7 +884,8 @@ change to the translator, and make a case of what they find.
   function or a variable of the top level is `gamma_scm`, `std_scm` under
   any name that the headers have at global scope (`c-global-names`); inside
   a function such a name is itself.  The loader has both, `gamma` and
-  `gamma_scm`, and `from_scm` for a word of Python's own (`python-names`).
+  `gamma_scm`, `reverse` and `reverse_scm` (a function under a builtin's
+  name), and `from_scm` for a word of Python's own (`python-names`).
   A function that std, Boost or `scm2cpp.hpp` has too (`insert`, `find`,
   `fill`: `library-function-names`) keeps its name and is called by
   `::insert(..)` where it is given more than numbers; C++ would look in the

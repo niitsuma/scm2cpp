@@ -79,6 +79,7 @@
   (define ns (make-base-namespace))
   (parameterize ([current-namespace ns])
     (namespace-require 'racket/vector)
+    (namespace-require '(only racket/list make-list))
     (namespace-require '(rename racket/base rkt-if if))
     ;; a macro of the program's runs at phase 1
     (namespace-require '(for-syntax racket/base))
@@ -93,6 +94,10 @@
           #:unless (or (memq name racket-has) (memq name program-has)))
       (eval `(define-macro ,name ,(lambda arguments (expansion (cons name arguments))))))
     (eval shims)
+    ;; a function of the program's under a builtin's name is that one in its own
+    ;; body, too, and in what stands above it
+    (define own (filter (lambda (f) (memq f racket-has)) (map defined-function program)))
+    (eval `(define-values ,own (values ,@(map not own))))
     ;; a macro may be used above its definition
     (for-each eval macros)
     (for-each eval program)
@@ -107,6 +112,12 @@
 (define (defined-name form)
   (and (pair? form) (eq? (car form) 'define)
        (if (pair? (cadr form)) (caadr form) (cadr form))))
+
+;; ... and #f as well if that is no function
+(define (defined-function form)
+  (and (defined-name form)
+       (or (pair? (cadr form)) (and (pair? (caddr form)) (eq? (caaddr form) 'lambda)))
+       (defined-name form)))
 
 ;;;; ---- comparing the two outputs --------------------------------------
 

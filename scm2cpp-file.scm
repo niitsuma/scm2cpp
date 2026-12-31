@@ -19,7 +19,8 @@
 
 ;(require "scm2c.scm")
 (require "scm2cpp-match.scm")
-(require (only-in "schlep-name.scm" library-function-names c-global-name?))
+(require (only-in "schlep-name.scm" library-function-names c-global-name? schlep-symbol-str))
+(require (only-in "alpha-conv.scm" translated-primitives))
 ;; a source program's (include "file") forms are spliced in as text
 ;; before anything reads it, so the expander, the hint prompt and the
 ;; translation all see one program
@@ -279,6 +280,11 @@
                    except finally for from global if import in is lambda nonlocal not or pass raise
                    return try while with yield np ctypes _lib _written"))
   (define (py-name n) (if (member n python-names) (string-append n "_scm") n))
+  ;; A function that is NAME_scm because C++ or the translator has a NAME (close,
+  ;; reverse; own-functions-apart in rewrite-cxx.scm) has both names in Python.
+  (define builtin-names (map schlep-symbol-str translated-primitives))
+  (define (both-names? name)
+    (and (or (c-global-name? name) (member name builtin-names)) (not (member name python-names))))
   ;; the array N of ET, LEN elements long, as a view
   (define (view-of n et len) (format "scm2cpp::span<~a>(~a, ~a)" et n len))
   (define entries (capi-functions))
@@ -427,9 +433,8 @@
                              fname (if (equal? (string-trim ret) "void") "None" (ctypes-scalar (string-trim ret)))
                              fname argtypes
                              (py-name fname) pyargs checks fname callargs
-                             ;; the source's name, too, where C++ alone has another use for it: close_scm is close
                              (match (regexp-match #px"^(.*)_scm$" fname)
-                               [(list _ (? c-global-name? name)) (format "~a = ~a\n" name fname)]
+                               [(list _ (? both-names? name)) (format "~a = ~a\n" name fname)]
                                [_ ""]))])
             (values (cons w ws) (cons pf ps) sk))]))))
   (write-file

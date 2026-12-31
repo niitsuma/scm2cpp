@@ -50,7 +50,7 @@
 (define (name-set l) (let ([h (make-hasheq)]) (for ([x l]) (hash-set! h x #t)) h))
 ;; the builtins whose value holds what their arguments hold
 (define carriers '(vector list cons append make-vector make-list vector-copy scm2cpp-kept vector-ref
-		   list-ref list-tail car cdr hash-ref make-promise))
+		   list-ref list-tail reverse car cdr hash-ref make-promise))
 ;; the variable the statement E gives something, and what: (x . v), or #f
 (define (put e)
   (match e
@@ -970,6 +970,9 @@
 				    (lambda (i) (let ((a (scm2cpp-unbox a-box))) (vector-ref a i)))))))
   (let ([p '(define (f n) (let ((a (make-vector n 0.0))) (let ((g (lambda (i) (vector-ref a i)))) (g 0))))])
     (check-equal? (converted p) p))
+  (check-equal? (converted '(define (mk) (let ((a (vector 1.0))) (car (reverse (list (lambda () 0.0) (lambda () (vector-ref a 0))))))))
+                '(define (mk) (let ((a-box (scm2cpp-box (vector 1.0))))
+				(car (reverse (list (lambda () 0.0) (lambda () (let ((a (scm2cpp-unbox a-box))) (vector-ref a 0)))))))))
   ;; put into a variable of the top level, or into a vector handed over
   (check-equal? (converted '(begin (define hook (lambda (k) 0))
 				   (define (start) (let ((h (make-hash))) (set! hook (lambda (k) (hash-ref h k))) 0))))

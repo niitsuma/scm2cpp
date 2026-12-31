@@ -464,7 +464,7 @@
 			   cons append list-ref vector-ref string-append eq? eqv? equal?))
 (define unary-operators '(sqrt abs exp log sin cos tan atan floor ceiling round truncate
 			  even? odd? zero? positive? negative? not exact->inexact inexact->exact
-			  car cdr null? pair? vector-length vector-copy string-length number->string
+			  car cdr null? pair? length reverse vector-length vector-copy string-length number->string
 			  display force))
 (define (operator-values prog)
   ;; ENV: the names bound around E, an operator's among them a variable

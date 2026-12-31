@@ -832,8 +832,9 @@ verdict() {   # verdict NAME WHY: by the status of the command before
 # reads is converted (data's has a constant length), one it writes is
 # refused -- the writes would go to the converted copy and be lost.  std has
 # a data of an array too, and the parameter of size hides the function: the
-# entries call ::data, ::size.  close is C's: close_scm in C++, both in Python,
-# which has words of its own: is, from, and np of the loader's.
+# entries call ::data, ::size.  close is C's, reverse a builtin's: close_scm and
+# reverse_scm in C++, both names in Python, which has words of its own: is, from,
+# and np of the loader's.
 pymodule_written() {
     module_of written written <<'SCM' && calls written written <<'PY'
 (define (scale! v n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* 2.0 (vector-ref v i)))))
@@ -841,12 +842,14 @@ pymodule_written() {
 (define (data v) (+ 1 (vector-ref v 0)))
 (define (size size) (+ size 1))
 (define (close k) (+ k 2))
+(define (reverse x) (- 0.5 x))
 (define (is from np) (+ from (vector-ref np 0)))
-(define (main) (data (vector 1.5 2.5)))
+(define (main) (reverse (data (vector 1.5 2.5))))
 SCM
 import written
 assert written.data(np.array([1.5, 2.5])) == written.data([1.5, 2]) == 2.5 and written.size(3) == 4
 assert written.close(3) == written.close_scm(3) == 5
+assert written.reverse(1.5) == written.reverse_scm(1.5) == -1.0
 assert written.is_scm(1.5, [2.0]) == written.is_scm(from_scm=1.5, np_scm=[2.0]) == 3.5
 a = np.ones(4)
 written.scale(a, 4)

@@ -297,6 +297,13 @@
     (if (unsaid (lambda () (andmap (lambda (x) (and (unify! one x) (unify! x one))) (cdr t)))) one (tuple-only! (cdr t)))))
 (define (list-of ts)			; a new list of elements of the types TS, or #f
   (let ([one (fresh-tvar!)]) (and (andmap (lambda (t) (put! one t)) ts) (list 'list one))))
+;; ... or a tuple, where they have none, as those KNOWN say that are of several
+;; kinds, a string and a number
+(define (list-or-tuple ts [known ts]) (or (and (not (several-kinds? known)) (list-of ts)) (cons 'list ts)))
+(define (several-kinds? ts)
+  (define (kind t) (let ([t (in-its-box t)]) (cond [(tvar? t) #f] [(number-t? t) 'number] [(pair? t) (car t)] [else t])))
+  (> (length (remove-duplicates (filter-map kind ts))) 1))
+(define (in-its-box t) (let ([t (walk t)]) (if (box-type? t) (in-its-box (cadr t)) t)))
 ;; Lists that meet in one place have one C++ type.
 (define (unify-lists! a b)
   (cond [(= (length a) (length b)) (and (andmap unify! (cdr a) (cdr b)) (andmap unify! (cdr b) (cdr a)))]
@@ -685,11 +692,19 @@
   (for ([c open-conses]) (unify! (car c) (list 'cons (resolve (cadr c)) (caddr c)))))
 ;; ... and one onto what a function defined in a body gives, which is seen to be
 ;; a list when all of the body is read, is that list with one more element.
-(define (cons-type at dt) (let ([ts (cons (elements at) (cdr dt))]) (or (list-of ts) (cons 'list ts))))
+(define (cons-type at dt) (list-or-tuple (cons (elements at) (cdr dt)) (cdr dt)))
 (define (settle-list-conses!)
   (define-values (known open) (partition (lambda (c) (let ([dt (walk (caddr c))]) (and (list-type? dt) (pair? (cdr dt))))) open-conses))
   (for ([c (reverse known)]) (unify! (car c) (cons-type (cadr c) (walk (caddr c)))))
   (set! open-conses open))
+;; What (reverse L) gives, of a list of the types TS: a list of its own, or a
+;; tuple, which it may be as long as there is an element that is not known yet.
+(define open-turns '())			; (RESULT . TS), of this round
+(define (turned ts)
+  (if (all-known? ts) (list-or-tuple ts) (let ([v (fresh-tvar!)]) (set! open-turns (cons (cons v ts) open-turns)) v)))
+(define (all-known? ts) (or (null? (cdr ts)) (not (ormap (lambda (t) (tvar? (in-its-box t))) ts))))
+(define (settle-turns! [now? all-known?])
+  (for ([o (reverse open-turns)] #:when (now? (cdr o))) (unify! (car o) (list-or-tuple (cdr o)))))
 ;; What is gone through by (map F L) or (for-each F L) and is not known after the
 ;; last round, a parameter of a function that nothing calls, is a list of what F takes.
 (define open-walks '())			; (list L F RESULT), of this round
@@ -755,12 +770,11 @@
        (define (table? t) (let ([t (walk t)]) (or (hash-type? t) (and (box-type? t) (hash-type? (walk (cadr t)))))))
        (when (and (pair? ts) (andmap table? ts)) (for ([t (cdr ts)]) (unify! (car ts) t)))
        (cons 'list (map elements ts)))]
-    [`(make-list ,n ,init) (index! env n) (list 'make-list n (own (infer env init)))]
+    [`(make-list ,n ,init) (index! env n) (list 'list (elements (infer env init)))]
     [`(car ,l)
      (let ([lt (walk (infer env l))])
        (cond [(stream-type? lt) (cadr lt)]
              [(and (list-type? lt) (pair? (cdr lt))) (cadr lt)]
-             [(and (pair? lt) (eq? (car lt) 'make-list)) (caddr lt)]
              [else (fresh-tvar!)]))]
     [`(cdr ,l)
      (let ([lt (walk (infer env l))])
@@ -788,9 +802,17 @@
      (let ([lt (walk (infer env l))])
        (when (list-type? lt) (one-type! lt))
        (if (and (list-type? lt) (pair? (cdr lt))) (list 'list (cadr lt)) (fresh-tvar!)))]
+    [`(length ,l) (infer env l) Int]
+    ;; (where nothing is known of L, as (map (lambda (x) x) l))
+    [`(reverse ,l)
+     (let ([lt (walk (infer env l))])
+       (cond [(and (list-type? lt) (pair? (cdr lt))) (turned (reverse (cdr lt)))]
+             [else (let ([v (fresh-tvar!)] [x (fresh-tvar!)]) (gone-through! lt (list 'lambda (list x) x) v) v)]))]
     [`(append ,ls ...)
-     (let ([ts (filter list-type? (map walk (infer-all env ls)))])
-       (or (and (pair? ts) (let ([ts (append-map cdr ts)]) (or (list-of ts) (tuple-only! ts)))) (fresh-tvar!)))]
+     (let* ([lts (filter list-type? (map walk (infer-all env ls)))] [ts (append-map cdr lts)])
+       (cond [(null? lts) (fresh-tvar!)]
+             [(andmap (lambda (t) (several-kinds? (cdr t))) lts) (cons 'list ts)]
+             [else (or (list-of ts) (tuple-only! ts) (fresh-tvar!))]))]
     [_ #f]))
 
 ;; The type of the elements of the array that the expression E makes, or is the
@@ -1392,10 +1414,12 @@
       (set! held '())
       (set! mapped '())
       (set! open-conses '())
+      (set! open-turns '())
       (set! open-walks '())
       (set! met '())
       (define t (for/fold ([t Void]) ([f forms]) (set! form-read f) (infer env1 f)))
       (settle-list-conses!)
+      (settle-turns!)
       (open-entry-params!)
       (define new? (settle-arguments!))
       (when (> i 1) (settle-compared!))
@@ -1403,6 +1427,7 @@
   (close-arguments! (of-empty-lists (lambda (t) (and (vec-type? t) (unknown-length? t))) entry-params))
   (unless call-types (widen-arguments!))
   (settle-conses!)
+  (settle-turns! list?)
   (settle-walks!)
   (settle-empty-lists! entry-params)
   (for ([t open-beside-void])

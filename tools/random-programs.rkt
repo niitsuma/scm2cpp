@@ -1001,6 +1001,7 @@
   (choose
    [2 `(,(pick '< '>) ,(an-element 'i 0 s) ,(random 9))]
    [1 `(,(pick 'null? 'pair?) ,(a-list (pick 'i 'r 'v) 0 s))]
+   [1 `(> (length ,(a-list (pick 'i 'r 'v) 0 s)) ,(random 3))]
    [1 `(even? ,(an-element 'i 0 s))]))
 ;; a call of one of the functions made so far whose value is of the KIND
 (define (calls-for kind weight) (if (findf (lambda (g) (eq? (cadr g) kind)) signatures) weight 0))
@@ -1025,6 +1026,8 @@
    [(if (eq? t 'v) 0 (* 2 deep)) `(+ ,(sub) ,(sub))]
    [(if (eq? t 'v) 0 (* 2 deep)) `(,(with-type 'sum t) ,(items))]
    [(if (eq? t 'i) deep 0) `(,(let ([t (pick 'i 'r 'v)]) (with-type 'count t)) ,(items (pick 'i)))]
+   [(if (eq? t 'i) (* 2 deep) 0) `(length ,(items (pick 'i 'r 'v)))]
+   [deep (pick `(car (reverse (cons ,(sub) ,(items)))) `(list-ref (append ,(items) (list ,(sub) ,(sub))) ,(random 2)))]
    [(if (eq? t 'r) deep 0) `(vector-ref ,(sub 'v) ,(random 3))]))
 
 (define (a-list t d s)
@@ -1043,6 +1046,9 @@
    [(* 2 deep) `(if ,(list-test s) ,(sub) ,(sub))]
    [deep `(,(with-type 'rest t) ,(sub))]
    [deep `(,(with-type 'reversed t) ,(sub))]
+   [(* 2 deep) `(reverse ,(sub))]
+   [deep `(list-tail (cons ,(item) (cons ,(item) ,(sub))) ,(random 3))]
+   [deep `(make-list ,(few s) ,(item))]
    [(* 2 deep) `(,(with-type 'take t) ,(a-stream t (- d 1) s) ,(few s))]
    [(calls-for (kind-of 'l t) (* 3 deep)) (call-for (kind-of 'l t) d s)]
    [(* 2 deep) (let ([t2 (pick 'i 'r 'v)])
