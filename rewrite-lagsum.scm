@@ -15,16 +15,19 @@
 ;;;; the lag range comes from interval arithmetic over the
 ;;;; coordinates' extents.  Comparisons of symbolic bounds use the
 ;;;; only fact available -- an extent that reaches a loop is at least
-;;;; one -- and anything incomparable under that assumption refuses,
+;;;; one; any other number, a lag that the caller gives, may be 0 or
+;;;; less -- and anything incomparable under that assumption refuses,
 ;;;; as does any offset that is not affine with unit coefficient.
 ;;;;
 ;;;; The intermediate q array of the hand-written kernel disappears:
 ;;;; the guarded product accumulates straight into the prefix row, so
 ;;;; the materialization step and the table step fuse into one loop.
 
-(require (only-in (file "sexp-walk.scm") walk-collect subst))
+(require (only-in (file "sexp-walk.scm") subst)
+         (only-in (file "rewrite-incremental.scm") may-not-run? free-symbols)
+         (only-in (file "out-of-sight.scm") binders))
 
-(provide lag-terms lag-lower)
+(provide lag-terms lag-lower window-sum never-negative?)
 
 ;; ---------------- affine linear forms ----------------
 
@@ -74,19 +77,20 @@
         [(negative? (car l)) `(- ,acc ,(- (car l)))]
         [else `(+ ,acc ,(car l))]))
 
-;; a - b <= 0 for every valuation with all symbols >= 1: each
-;; coefficient nonpositive and the value at all-ones nonpositive.
-(define (lin<=? a b)
+;; a - b <= 0 whatever the symbols are, those of EXTENTS being >= 1:
+;; no other is in it, each coefficient is nonpositive and so is the
+;; value at all-ones.
+(define (lin<=? a b extents)
   (let ([d (lin-sub a b)])
-    (and (andmap (lambda (p) (<= (cdr p) 0)) (cdr d))
+    (and (andmap (lambda (p) (and (memq (car p) extents) (<= (cdr p) 0))) (cdr d))
          (<= (+ (car d) (for/sum ([p (cdr d)]) (cdr p))) 0))))
 
-(define (lin-min* ls)
+(define (lin-min* ls extents)
   (for/fold ([m (car ls)]) ([l (cdr ls)])
-    (and m (cond [(lin<=? m l) m] [(lin<=? l m) l] [else #f]))))
-(define (lin-max* ls)
+    (and m (cond [(lin<=? m l extents) m] [(lin<=? l m extents) l] [else #f]))))
+(define (lin-max* ls extents)
   (for/fold ([m (car ls)]) ([l (cdr ls)])
-    (and m (cond [(lin<=? l m) m] [(lin<=? m l) l] [else #f]))))
+    (and m (cond [(lin<=? l m extents) m] [(lin<=? m l extents) l] [else #f]))))
 
 ;; Interval of a linear form when each coordinate ranges over
 ;; [0, extent-1] and everything else stays put.
@@ -113,31 +117,59 @@
   (lin-norm (car l) (filter (lambda (p) (not (eq? (car p) v))) (cdr l))))
 (define (lin-of-sym v) (lin-norm 0 (list (cons v 1))))
 
+;; ---------------- a window's sum, by the running sums ----------------
+
+;; The sum over LO .. HI-1, (AT I) being the running sum before element I.
+;; A window may be empty, its end before its start, and then the sum is 0:
+;; the running sums are asked where that cannot be, or under a test.
+(define (window-sum at lo hi counted)
+  (define sum `(- ,(at hi) ,(at lo)))
+  (if (never-negative? `(- ,hi ,lo) counted) sum `(if (< ,lo ,hi) ,sum 0.0)))
+
+;; Is the number E never below 0, the names COUNTED not being?
+(define (never-negative? e counted)
+  (define (certain? e) (never-negative? e counted))
+  (match e
+    [`(vector-length ,_) #t]
+    [`(,(or '* 'quotient 'min) ,es ...) #:when (andmap certain? es) #t]
+    [`(max ,es ...) (ormap certain? es)]
+    [_ (match (linear e)
+         [(cons c terms) (and (>= c 0) (andmap (lambda (t) (and (positive? (cdr t)) (set-member? counted (car t)))) terms))]
+         [_ #f])]))
+
 ;; ---------------- the terms and the lowering ----------------
 
 ;; Same-length products of slices, the two bases free to differ:
 ;; (term V W A B len-form).  The anchor V is read at t, the other
 ;; base W at t+d, so a mixed pair like (ps, y) is the build-P family
-;; of the covariance kernel just as (ps, ps) is its build-S.
+;; of the covariance kernel just as (ps, ps) is its build-S.  What
+;; stands under a test is no term: its window is one of V only where
+;; the test says so, and a table has all of them; nor is one of a
+;; variable that E binds, which means nothing where the table is made.
 (define (lag-terms e)
-  (filter values
-          (for/list ([x (walk-collect pair? e)])
-            (match x
-              [`(array-sum (* (slice ,(? symbol? v) ,a1 ,a2)
-                              (slice ,(? symbol? w) ,b1 ,b2)))
-               (let ([la1 (linear a1)] [la2 (linear a2)]
-                     [lb1 (linear b1)] [lb2 (linear b2)])
-                 (and la1 la2 lb1 lb2
-                      (equal? (lin-sub la2 la1) (lin-sub lb2 lb1))
-                      (list x v w a1 b1 (lin-sub la2 la1))))]
-              [_ #f]))))
+  (define bound (binders e))
+  (let go ([e e])
+    (match e
+      [`(array-sum (* (slice ,(? symbol? v) ,a1 ,a2)
+                      (slice ,(? symbol? w) ,b1 ,b2)))
+       (let ([la1 (linear a1)] [la2 (linear a2)]
+             [lb1 (linear b1)] [lb2 (linear b2)])
+         (if (and la1 la2 lb1 lb2
+                  (equal? (lin-sub la2 la1) (lin-sub lb2 lb1))
+                  (set-empty? (set-intersect (free-symbols e) bound)))
+             (list (list e v w a1 b1 (lin-sub la2 la1)))
+             '()))]
+      [(? may-not-run?) '()]
+      [(? list?) (append-map go e)]
+      [_ '()])))
 
 ;; Lower every lag term of EXPR against one table.  base-exts maps the
 ;; base array to its extent, coord-exts each loop coordinate to its
 ;; extent.  Returns (list decl build rewritten) or #f: decl is the
 ;; with-arrays entry for the table, build the statement that fills it,
 ;; rewritten the expression with every fold a two-point difference.
-(define (lag-lower expr base-exts coord-exts)
+;; COUNTED are the names of numbers that are never negative.
+(define (lag-lower expr base-exts coord-exts [counted (list->seteq (flatten (list base-exts coord-exts)))])
   (define terms (lag-terms expr))
   (and (pair? terms)
        (let ([pairs (remove-duplicates
@@ -157,8 +189,9 @@
                               (and lo (cons lo hi))))])
                 (and (andmap values ivs)
                      (andmap (lambda (t) (linear (list-ref t 3))) terms)
-                     (let* ([lo (lin-min* (map car ivs))]
-                            [hi (lin-max* (map cdr ivs))])
+                     (let* ([extents (list* N NW (map cdr coord-exts))]
+                            [lo (lin-min* (map car ivs) extents)]
+                            [hi (lin-max* (map cdr ivs) extents)])
                        (and lo hi
                             (let* ([lags (lin->expr
                                           (lin-add (lin-sub hi lo)
@@ -207,8 +240,7 @@
                                              (define write
                                                `(array-set! ,ef
                                                             ,@(if (null? vars) '(0) vars)
-                                                            (- (array-ref ,cs ,colB)
-                                                               (array-ref ,cs ,a1))))
+                                                            ,(window-sum (lambda (i) `(array-ref ,cs ,i)) a1 colB counted)))
                                              (define core
                                                (if solve
                                                    ;; the row determines this

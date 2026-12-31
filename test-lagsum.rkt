@@ -65,6 +65,34 @@
   (printf "NG: two pairs lowered onto one table\n") (exit 1))
 (unless (null? (lag-terms '(array-sum (* (slice ps 0 4) (slice ps 1 4)))))
   (printf "NG: unequal windows made a term\n") (exit 1))
+;; a sum that only some coordinates ask for, or one by a variable that the
+;; element binds, is no entry of a table
+(define (product a b) `(array-sum (* (slice ps ,a (+ ,a m)) (slice ps ,b (+ ,b m)))))
+(define (terms-in e) (length (lag-terms e)))
+(unless (equal? (map terms-in (list (product 'j 'k)
+                                    `(+ ,(product 'j 'k) (* 2.0 ,(product 'k 0)))
+                                    `(if (> j 0) ,(product '(- j 1) 'k) 0.0)
+                                    `(let ((lo (+ j 1))) (+ ,(product 'lo 'k) ,(product 'j 'k)))
+                                    `(range-sum (i 2) ,(product 'j 'i))))
+                '(1 2 0 1 0))
+  (printf "NG: the terms of a test or of a variable of the element's\n") (exit 1))
+;; the lags have a first and a last one only where the extents say so: H may
+;; be 0 or less, and then 1 is not the first of 1 and H
+(define (lowered? a b)
+  (and (lag-lower `(+ ,(product 'j a) ,(product 'j b)) '((ps . n)) '((j . p) (k . q))) #t))
+(unless (equal? (map lowered? '((+ j 1) (+ j h) (+ j 1) (+ j p) (+ k h)) '((+ j 3) (+ j 1) (+ j p) (+ j q) (+ j h)))
+                '(#t #f #t #f #t))
+  (printf "NG: lags compared by what is no extent\n") (exit 1))
+;; a window of M elements has none where M is not above 0
+(for ([counted (list (seteq) (seteq 'm))] [test? '(#t #f)])
+  (unless (eq? test? (regexp-match? #rx"if \\(< j \\(\\+ j m\\)\\)" (format "~s" (lag-lower (product 'j 'k) '((ps . n)) '((j . p) (k . q)) counted))))
+    (printf "NG: the sum of a window that may be empty\n") (exit 1)))
+(define counted (seteq 'n 'p 'j))
+(for ([c '((#t 0 3 n (+ n 1) (- (+ j n) j) (- (+ j 1) j) (* n p) (quotient (+ n 1) 2) (max 0 (- n 1)) (- (* 2 n) n) (vector-length m))
+           (#f -1 m (- n 1) (- n p) (- 0 n) (* n m) (max m (- n 1)) (min n (- n 1)) (- (+ j m) j) (f n)))]
+      #:when #t [e (cdr c)])
+  (unless (eq? (never-negative? e counted) (car c))
+    (printf "NG: is ~s never negative?\n" e) (exit 1)))
 
 ;; ---------------- oracle: naive against lowered ----------------
 

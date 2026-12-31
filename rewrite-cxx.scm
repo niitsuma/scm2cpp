@@ -52,7 +52,7 @@
          list-elements empty-lists-by-name tables-by-name idle-sets-out own-functions-apart fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters names-by-let keep-replaced-vectors assigned-parameters cond-results value-or do-results
          by-rounds? order-arguments effects-in distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
-         vref-root vref-depth may-be-same? puts-another? fresh-vector? sexp-has? flatten-symbols param-names names-bound-in
+         vref-root vref-depth may-be-same? puts-another? fresh-vector? sexp-has? flatten-symbols param-names names-bound-in arithmetic-heads
          walk-forms walk-in-order map-subexprs program-forms with-forms with-names value-tails vector-variables vector-operators
          program-functions list-operators made-list? made-stream? table-operators made-table? made-here?)
 

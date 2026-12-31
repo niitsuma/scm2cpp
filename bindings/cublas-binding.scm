@@ -89,6 +89,7 @@
           (d (vector 1.0 -1.0))
           (s (make-vector 4 0.0))
           (st (make-vector 9 0.0))
+          (sf (vector 1.0 2.0 3.0 4.0))
           (yb (make-vector 2 0.0)))
       (let ((dx (dmat-upload x 2 3)))
         (blas-gemm! g dx dx 1.0 0.0 0 1 2 2 3)
@@ -98,6 +99,8 @@
         (blas-gemv! r2 dx d -1.0 1.0 1 3 2)
         (blas-syrk! s dx 1.0 0.0 0 2 3)
         (blas-syrk! st dx 1.0 0.0 1 3 2)
+        (blas-syrk! s dx 1.0 0.5 0 2 3)
+        (blas-syrk! sf dx 0.5 1.0 0 2 3)
         (blas-gemm-batched! yb dx (dmat-upload m 3 2) 1.0 0.0 0 0 1 1 3 2))
       (display (vector-ref g 0)) (newline)      ; x x^T: 13.25
       (display (vector-ref g 3)) (newline)      ; 80.0625
@@ -109,8 +112,10 @@
       (display (vector-ref c 1)) (newline)      ; 15.25
       (display (vector-ref r2 0)) (newline)     ; r2 -= x^T d: 4.5
       (display (vector-ref r2 2)) (newline)     ; 4.25
-      (display (vector-ref s 1)) (newline)      ; syrk x x^T: 30.75
+      (display (vector-ref s 1)) (newline)      ; syrk x x^T, and half of that again: 46.125
       (display (vector-ref st 5)) (newline)     ; syrk x^T x: 37.25
+      (display (vector-ref sf 1)) (newline)     ; 2 + 0.5 30.75: 17.375
+      (display (vector-ref sf 2)) (newline)     ; 3 + 0.5 30.75: 18.375
       (display (vector-ref yb 0)) (newline)     ; batched: -1.5
       (display (vector-ref yb 1)) (newline)     ; 6.125
       0))

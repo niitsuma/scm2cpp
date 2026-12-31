@@ -289,7 +289,7 @@
 ;; ---- lists ----
 ;; (list T1 .. Tn) has the types of its elements, and C++ two things for it: a
 ;; tuple, boost::fusion::list, as long as they are taken one by one, as an index
-;; and a value are out of (list i 2.5), and std::list<T>, whose elements have
+;; and a value are out of (list i 2.5), and scm2cpp::list<T>, whose elements have
 ;; one type, the widest.  A list that is gone through or has another length
 ;; elsewhere is the second, and so is what cons, append and map make: (list T).
 (define (one-type! t)			; the one type of its elements, or #f if they cannot have one
@@ -1037,7 +1037,7 @@
        r)]
     ;; (map f l) and (for-each f l) over one list.  A list's type is
     ;; (list T ...) with one T per element, all the same type (the C++
-    ;; is std::list<T>), so map gives one result type per element.
+    ;; is scm2cpp::list<T>), so map gives one result type per element.
     [`(map ,f ,l)
      (let ([lt (walk (infer env l))])
        (cond

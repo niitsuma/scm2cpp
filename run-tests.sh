@@ -209,13 +209,13 @@ doc_unit() {
 }
 # Programs and loops made at random (tools/random-*.rkt): a few of each
 # kind, the same ones every time, so that the two tools keep up with the
-# translator.  Looking for faults takes many more.
-at_random() {   # at_random TOOL ARG..: tools/TOOL.rkt finds nothing wrong
-    local tool=$1; shift
-    if racket "tools/$tool.rkt" "$@" >"$work/$tool.log" 2>&1; then
-        passed "$tool"
+# translator; and kernels, derived.  Looking for faults takes many more.
+at_random() {   # at_random NAME TOOL ARG..: tools/TOOL.rkt finds nothing wrong
+    local name=$1 tool=$2; shift 2
+    if racket "tools/$tool.rkt" "$@" >"$work/$name.log" 2>&1; then
+        passed "$name"
     else
-        failed "$tool" "$(grep -m1 -v ': ok$' "$work/$tool.log")"
+        failed "$name" "$(grep -m1 -v ': ok$' "$work/$name.log")"
     fi
 }
 if [ "$PART" != 2 ]; then
@@ -228,8 +228,10 @@ if [ "$PART" != 2 ]; then
     [ -n "$QUICK" ] || job rel-infer-unit unit rel-infer
     job files-doc files_doc
     job match-unit match_unit
-    job random-loops at_random random-loops 1-500
-    [ -n "$QUICK" ] || job random-programs at_random random-programs -j 2 --dir "$work/random" 1-2
+    job random-loops at_random random-loops random-loops 1-500
+    [ -n "$QUICK" ] || job random-programs at_random random-programs random-programs -j 2 --dir "$work/random" 1-2
+    [ -n "$QUICK" ] || job random-kernels at_random random-kernels random-programs -j 2 --dir "$work/random-kernels" \
+                           --kind kernels --mode derive 1-6
     [ -n "$QUICK" ] || job doc-unit doc_unit
 fi
 
@@ -757,7 +759,7 @@ kernel changepoint "plain tables"     # change points under the least-squares co
                                       # count their trips)
 kernel patterns-tables tables         # the tables of -I while the array changes in another way than by its name
 kernel omp-template "plain omp"       # a directive inside a function template
-kernel matmul "blas cublas"           # every matmul shape the lowering knows
+kernel matmul "blas cublas cuda"      # every matmul shape the lowering knows, extents of 0 as well
 kernel auto-lasso "plain blas cublas" # lasso-auto.scm: the Gram route or the residual route by n > p, the products
                                       # matmul forms by hand; never with --derive, which would make both routes
                                       # the Gram route
@@ -767,6 +769,10 @@ kernel auto-lasso "plain blas cublas" # lasso-auto.scm: the Gram route or the re
 # sums of slice products from the start, with no design array.
 kernel derive-tfs-moments "plain derive" 'tfs-moments: raise prefix lower .*cost-guard$'
 kernel derive-lag-gram "plain derive" 'lag-gram: prefix prefix lower cost-guard$'
+# What a derivation has to respect: arrays written out of sight, loops over a
+# part of an axis, extents of 0.  Kernels to be derived in whole, in part or
+# not at all, all with the same results.
+kernel derive-traps "plain derive blas cublas" 'plain: differencing matmul guard$'
 
 # ---- the -M wrappers, from Python ----
 # The Python path runs where numpy is: the moving-average covariance
@@ -844,6 +850,8 @@ pymodule_written() {
 (define (close k) (+ k 2))
 (define (reverse x) (- 0.5 x))
 (define (is from np) (+ from (vector-ref np 0)))
+(define (max2 v w) (if (> (vector-ref v 0) (vector-ref w 0)) v w))
+(define (larger v w) (vector-set! v 0 (+ 1.0 (vector-ref v 0))) (vector-ref (max2 v w) 1))
 (define (main) (reverse (data (vector 1.5 2.5))))
 SCM
 import written
@@ -851,6 +859,7 @@ assert written.data(np.array([1.5, 2.5])) == written.data([1.5, 2]) == 2.5 and w
 assert written.close(3) == written.close_scm(3) == 5
 assert written.reverse(1.5) == written.reverse_scm(1.5) == -1.0
 assert written.is_scm(1.5, [2.0]) == written.is_scm(from_scm=1.5, np_scm=[2.0]) == 3.5
+assert written.larger(np.array([1.5, 7.0]), np.array([2.0, 8.0])) == 7.0
 a = np.ones(4)
 written.scale(a, 4)
 assert (a == 2).all()

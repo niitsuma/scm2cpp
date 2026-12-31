@@ -9,6 +9,10 @@
 (require (file "rewrite-incremental.scm")
          (only-in (file "sexp-walk.scm") walk-collect))
 
+;; the shapes that the programs below declare
+(define dims '((x (p n)) (a (p n))))
+(define mdims '((x (p n)) (resid (T n))))
+
 ;; the sweep of naive-kernel-arrays / the fold doorway, verbatim algebra
 (define sweep
   '(range-for (sweep iters)
@@ -21,7 +25,7 @@
              (vector-set! beta j bnew)
              (array-dec! resid (scale (- bnew old) (row x j)))))))))
 
-(define derived (incrementalize sweep 'resid 'beta))
+(define derived (incrementalize sweep 'resid dims))
 (unless derived (printf "NG: derivation refused\n") (exit 1))
 
 ;; growth beyond the dot: an invariant coefficient wraps the sum, and
@@ -37,7 +41,7 @@
                           (vector-ref xnorm j))))
              (vector-set! beta j bnew)
              (array-dec! resid (scale (- bnew old) (row x j)))))))))
-(define derived-scaled (incrementalize sweep-scaled 'resid 'beta))
+(define derived-scaled (incrementalize sweep-scaled 'resid dims))
 (unless derived-scaled
   (printf "NG: growth did not reach past the coefficient\n") (exit 1))
 
@@ -48,7 +52,7 @@
        (let ((rho (array-sum (* resid resid))))
          (vector-set! beta j rho)
          (array-dec! resid (scale rho (row x j)))))))
-(when (incrementalize sweep-nl 'resid 'beta)
+(when (incrementalize sweep-nl 'resid dims)
   (printf "NG: a nonlinear context was accepted\n") (exit 1))
 
 ;; the linearity judgment on matrix- and tensor-shaped contexts: access
@@ -71,6 +75,69 @@
   (unless (equal? (degree (car c) 'V) (cdr c))
     (printf "NG: degree misjudged ~s\n" (car c)) (exit 1)))
 
+;; the coordinates: what a range-for binds, over one extent that stays as it
+;; is, and that means nothing else anywhere in the block
+(define (coordinates-of e) (sort (hash->list (coordinates e)) symbol<? #:key car))
+(for ([c '((((i . n) (j . p)) (range-for (i n) (range-for (j p) (vector-set! c j (vector-ref d i)))))
+           (((j . p))         (range-for (j p) (range-for (k (+ j 1)) (f k))))   ; a triangle's inner loop
+           (()                (begin (range-for (i n) (f i)) (range-for (i p) (f i))))
+           (()                (begin (range-for (i n) (f i)) (let ((i 2)) (f i))))
+           (()                (begin (range-for (i n) (f i)) (f i)))
+           (()                (range-for (i n) (set! n (- n 1))))
+           (()                (range-for (i 2 n) (f i))))])
+  (unless (equal? (coordinates-of (cadr c)) (car c))
+    (printf "NG: the coordinates of ~s: ~s\n" (cadr c) (coordinates-of (cadr c))) (exit 1)))
+
+;; What the sweep has to be for the derivation: each of these is the sweep
+;; above with one thing in it that would make the derived values others.
+;; UPDATE is what is done to resid, AMOUNT times row j of x, and MORE runs
+;; before it.
+(define (sweep-with #:context [context '(array-sum (* (row x j) resid))] #:more [more '()] #:over [over 'p]
+                    #:update [update '(array-dec! resid (scale (- bnew old) (row x j)))])
+  `(range-for (sweep iters)
+     (range-for (j ,over)
+       (let ((old (vector-ref beta j)))
+         (let ((bnew (* 0.5 ,context)))
+           ,@more
+           (vector-set! beta j bnew)
+           ,update)))))
+(define shapes '((x (p n)) (a (p n)) (g (p p)) (resid (n)) (beta (p)) (w (n))))
+(define (derives? . how) (and (incrementalize (keyword-apply sweep-with (map car how) (map cadr how) '()) 'resid shapes) #t))
+(unless (derives?) (printf "NG: the plain sweep is refused\n") (exit 1))
+(for ([how '((#:more ((vector-set! resid 0 1.0)))                       ; resid is changed in another way
+             (#:more ((array-dec! resid (scale 0.5 (row a j)))))         ; .. along another matrix
+             (#:more ((array-inc! resid (scale 0.5 (row x j)))))         ; .. in the other direction
+             (#:more ((array-dec! resid (scale (array-sum (* (row x j) resid)) (row x j))))) ; by what it is itself
+             (#:more ((array-set! x j 0 1.0)))                           ; the matrix changes
+             (#:more ((set! p (- p 1))))                                 ; the number of directions does
+             (#:over q)                                                  ; the sweep has another one than x
+             (#:update (array-dec! resid (scale (- bnew old) (row unknown j)))) ; a matrix of no known shape
+             (#:context (vector-ref resid j))                            ; one element: the memo would be resid
+             (#:context (+ (vector-ref beta j) (array-sum (* (row x j) resid)) (vector-ref resid 0)))
+             (#:context (array-sum (* (row x j) (* resid resid))))       ; not linear
+             (#:context (* old (array-sum (* w resid)))))])              ; no coordinate in what is linear
+  (when (derives? how)
+    (printf "NG: a sweep with ~s is derived\n" how) (exit 1)))
+;; ... while these go through: the context is what is linear, however it is used
+(for ([how '((#:context (+ old (array-sum (* (row x j) resid))))
+             (#:context (if (> j 0) (array-sum (* (row x j) resid)) 0.0))
+             (#:context (- (array-sum (* (row a j) resid)) (array-sum (* (row x j) resid))))
+             (#:more ((display old))))])
+  (unless (derives? how) (printf "NG: a sweep with ~s is refused\n" how) (exit 1)))
+;; Under a test nothing says that the elements of the context are there for
+;; every direction, unless the shapes do; elsewhere they are if a first round
+;; of the sweeps reads them.
+(define (tests-of context)
+  (define tests 'none)
+  (and (incrementalize (sweep-with #:context context) 'resid shapes #:only-if (lambda (ts) (set! tests ts))) tests))
+(for ([c '(((array-sum (* (row x j) resid)) ())
+           ((* (vector-ref d j) (array-sum (* (row x j) resid))) ((< 0 iters)))
+           ((* (vector-ref w 0) (array-sum (* (row x j) resid))) ((< 0 iters)))
+           ;; the factor stays where it is, and the rest is the context
+           ((if (> j 0) (* (vector-ref d (- j 1)) (array-sum (* (row x j) resid))) 0.0) ()))])
+  (unless (equal? (tests-of (car c)) (cadr c))
+    (printf "NG: the tests for ~s: ~s\n" (car c) (tests-of (car c))) (exit 1)))
+
 ;; matrix scratch: T tasks share one design matrix; resid is (T n),
 ;; read row-wise in the context and updated row-wise by row-dec!. The
 ;; memo comes out two-dimensional and the Gram kernel is shared across
@@ -88,9 +155,9 @@
                             (vector-ref xnorm j))))
                (vector-set! beta (+ (* t p) j) bnew)
                (row-dec! resid t (scale (- bnew old) (row x j))))))))))
-(unless (incrementalize msweep 'resid 'beta #:restore? #f)
+(unless (incrementalize msweep 'resid mdims #:restore? #f)
   (printf "NG: matrix-scratch derivation refused\n") (exit 1))
-(let ([d (incrementalize msweep 'resid 'beta)])
+(let ([d (incrementalize msweep 'resid mdims)])
   (unless (and d
                (pair? (walk-collect
                        (lambda (e)
@@ -127,7 +194,7 @@
     (main)))
 (define m-naive (mprogram (list msweep)))
 (define m-derived
-  (mprogram (list (incrementalize msweep 'resid 'beta #:restore? #f))))
+  (mprogram (list (incrementalize msweep 'resid mdims #:restore? #f))))
 
 ;; the quadratic riding on the linear: the residual sum of squares
 ;; enters the penalty, a squared-norm read the catalog must carry --
@@ -145,7 +212,7 @@
                           (vector-ref xnorm j))))
              (vector-set! beta j bnew)
              (array-dec! resid (scale (- bnew old) (row x j)))))))))
-(define derived-rss (incrementalize sweep-rss 'resid 'beta))
+(define derived-rss (incrementalize sweep-rss 'resid dims))
 (unless derived-rss
   (printf "NG: squared-norm context refused\n") (exit 1))
 
@@ -184,7 +251,7 @@
 ;; the symmetry licence: a dot-shaped context reads its Gram by row
 ;; (first index the update coordinate), an asymmetric one must keep
 ;; the column read
-(let ([d (format "~s" (incrementalize sweep 'resid 'beta))])
+(let ([d (format "~s" (incrementalize sweep 'resid dims))])
   (unless (regexp-match #rx"array-ref g[0-9]+ j k[0-9]+" d)
     (printf "NG: symmetric kernel not read by row\n") (exit 1))
   (when (regexp-match #rx"array-ref g[0-9]+ k[0-9]+ j\\)" d)
@@ -199,7 +266,7 @@
                           (vector-ref xnorm j))))
              (vector-set! beta j bnew)
              (array-dec! resid (scale (- bnew old) (row x j)))))))))
-(let ([da (incrementalize sweep-asym 'resid 'beta)])
+(let ([da (incrementalize sweep-asym 'resid dims)])
   (unless da (printf "NG: asymmetric context refused\n") (exit 1))
   (unless (regexp-match #rx"array-ref g[0-9]+ k[0-9]+ j\\)" (format "~s" da))
     (printf "NG: asymmetric kernel must read by column\n") (exit 1)))

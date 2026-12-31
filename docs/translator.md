@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=483 FAIL=0 (416 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=492 FAIL=0 (422 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -79,10 +79,10 @@ $ ./sample
 | `-P thrust` | rewrite recognised loops (a sum, a running sum) as Thrust algorithms; fixed-length arrays that stay in their function become `thrust::device_vector` |
 | `-I NAMES` | rewrite box-sum-from-origin loop nests over the named arrays as summed-area-table queries. NAMES is tokens separated by spaces or commas (`-I "v w"`, `-I v,w`), each `NAME` or `NAME:RANK`, or `auto`. The rank (1 for a running total, 2 for an image, and so on) is discovered from the nest itself; `:RANK` only asserts what it should be and rejects the rewrite if it disagrees |
 | `--cost OBJ` | what the derivation drivers optimise for: `speed` (default) or `memory`.  Under `memory` the allocated cells decide first and the time cost only breaks ties -- a candidate that trades a table for a loop, profitable to the clock, is then a loss and is left alone |
-| `--blas` | emit the contractions (`contract`, numpy's einsum: the Gram the derivation hoists, the memo, the restore, and whatever a hand-written kernel spells as `matmul`) as CBLAS calls -- one `dgemm`, `dgemv` or `dsyrk` each, the transposition flags read off where the summed index sits in each operand, a batch of slabs as a loop of `dgemm` (one `cublasDgemmStridedBatched` under `--cublas`) -- through the binding `bindings/cblas-binding.scm`, the same custom-binding mechanism a user's own C++ goes through, so the three ops are declared, modelled and checked like any other.  The generated header includes `scm2cpp-blas.hpp`; link with `-lopenblas` (or your CBLAS).  Off, each product is the loop nest it always was, so a program never depends on BLAS unless asked; an operand that is an expression is materialised first, and a contraction whose summed index sits in the middle of an operand is left to expand |
+| `--blas` | emit the contractions (`contract`, numpy's einsum: the Gram the derivation hoists, the memo, the restore, and whatever a hand-written kernel spells as `matmul`) as CBLAS calls -- one `dgemm`, `dgemv` or `dsyrk` each, the transposition flags read off where the summed index sits in each operand, a batch of slabs as a loop of `dgemm` (one `cublasDgemmStridedBatched` under `--cublas`) -- through the binding `bindings/cblas-binding.scm`, the same custom-binding mechanism a user's own C++ goes through, so the three ops are declared, modelled and checked like any other.  The generated header includes `scm2cpp-blas.hpp`; link with `-lopenblas` (or your CBLAS).  Off, each product is the loop nest it always was, so a program never depends on BLAS unless asked; an operand that is an expression is materialised first, and a contraction whose summed index sits in the middle of an operand is left to expand.  A call of `sym-eigen`, `sym-eigen-top`, `sym-eigen-gen`, `sym-svd`, `spd-solve` or `spd-solve-rcond` of `examples/kernel-only/` becomes one of LAPACK (`dsyevd`, `dsyevr`, `dsygvd`, `dgesdd`, `dposv`); a function of your own under such a name, with parameters of other names than those, is called as it is |
 | `--cublas` | the same products as cuBLAS calls through `bindings/cublas-binding.scm`: a matrix the function only reads is uploaded once at the head of its `with-arrays` scope (`dmat-upload`), one it writes is copied at each call, and each op runs on the device and copies its result back.  The header includes `scm2cpp-cublas.hpp`; compile with the CUDA include path and link `-lcublas -lcudart` (a plain host compiler suffices; nothing is a kernel).  Worth it only when the product dominates -- the copies are the price |
 | `--cuda` | emit every loop the dependence test accepts as parallel (each iteration writes its own elements, a carried scalar is a sum) and whose body computes only on scalars and array elements as a CUDA kernel, one thread per iteration, a sum by an atomic add, launched when the trip count reaches `SCM2CPP_CUDA_MIN` (default 4096) with the host loop below it; the products go to cuBLAS on device arrays (`bindings/cuda-binding.scm`).  Arrays stay on the device across statements: a device statement uploads what the device does not have, a host statement first downloads what the host does not have and then marks what it wrote (`scm2cpp-cuda.hpp`), so an iteration whose host part touches only small arrays never moves the large ones.  This holds wherever the device statement stands: in a function called in the middle of an expression, in a closure or a promise, in the value of a top-level variable.  (Rows that Scheme shares are copies here, with a warning.)  Compile with `nvcc -x cu`, link `-lcublas`; `-M` wrappers take each view's length and bring the caller's arrays, and the top-level ones, back before they return |
-| `--derive` | derive the covariance form of a coordinate descent from the array shapes its function declares (`with-arrays` at the head of the body: rank two are matrices, rank one are vectors). The residual sweeps are raised to the array algebra, the scratch vector's update (a decrement or an increment) is differenced into a memo maintained by a hoisted Gram matrix, and the residual is restored at the end when the caller reads it (the liveness pass decides). The derived body runs under `(if (< p n) ..)`, p and n read off the declared shape of the matrix whose rows (or columns) update the scratch, with the sweep as written in the else branch: scikit-learn's `precompute='auto'` rule. The scratch may be a vector, a matrix updated a row or a column at a time, or a tensor updated a fiber at a time (its products are written over the matrices the other axes flatten to). The design may be stored either way: p rows of n (`x[j*n+i]`, the sweep walks a row) or n rows of p (`x[i*p+j]`, numpy's C order, the sweep walks a column, `(col x j)`); the products come out with the transposes on the other side (`x' x`, `x' r`, `r -= x d`) and lower to the same BLAS calls. Before that, a product of arrays a loop never writes -- `(matmul (transpose xk) xk)` over columns the loop gathers from such an X, `xk[i,c] = x[i, idx[c]]` -- is formed once as X'X and gathered by the indices instead (`invariant` in the log; see below). A function without a declaration is left alone; a program without one translates byte-identically. `derive: NAME: raise differencing` on stderr reports what fired; `-S` saves the derived program as Scheme |
+| `--derive` | derive the covariance form of a coordinate descent from the array shapes its function declares (`with-arrays` at the head of the body: rank two are matrices, rank one are vectors). The residual sweeps are raised to the array algebra, the scratch vector's update (a decrement or an increment) is differenced into a memo maintained by a hoisted Gram matrix, and the residual is restored at the end when the caller reads it (the liveness pass decides). The derived body runs under `(if (< p n) ..)`, p and n read off the declared shape of the matrix whose rows (or columns) update the scratch, with the sweep as written in the else branch: scikit-learn's `precompute='auto'` rule. The scratch may be a vector, a matrix updated a row or a column at a time, or a tensor updated a fiber at a time (its products are written over the matrices the other axes flatten to). The design may be stored either way: p rows of n (`x[j*n+i]`, the sweep walks a row) or n rows of p (`x[i*p+j]`, numpy's C order, the sweep walks a column, `(col x j)`); the products come out with the transposes on the other side (`x' x`, `x' r`, `r -= x d`) and lower to the same BLAS calls. Before that, a product of arrays a loop never writes -- `(matmul (transpose xk) xk)` over columns the loop gathers from such an X, `xk[i,c] = x[i, idx[c]]` -- is formed once as X'X and gathered by the indices instead (`invariant` in the log; see below). The declared shapes are taken at their word: the array has that many elements, and an index written for an axis stays within it. A `with-arrays` further in, around the loops that use a work array say, counts from where the array is bound; one in an arm of an `if` or in a loop says nothing about a call that does not come there, and such a function is left as it is. What the text of the function does not show -- the matrix or the scratch goes by a second name, a closure or a function called there changes it or reads it -- is looked up in the whole program, and such a function is left as it is. The derived body also gives way to the original in a call in which one of its tables would have a size below 0, or in which it would compute before the loops what the original, whose loops have no round there, never does. The program's own macros are opened first, so that nothing is hidden in them; a program that has one under a name that `with-arrays` reads itself (`row`, `scale`, ..) is not derived, and a note on stderr says so. A function without a declaration is left alone; a program without one translates byte-identically. `derive: NAME: raise differencing` on stderr reports what fired; `-S` saves the derived program as Scheme |
 | `--binding FILE` | map declared operations onto a user-supplied C++ header per FILE; see `examples/custom-template/` |
 | `-M` | besides the executable sources, emit `NAME_capi.cpp` (extern "C" wrappers) and `NAME.py` (a ctypes loader), so the translated functions can be called from Python on numpy arrays |
 | `--llm-hints CMD` | run CMD with the source on stdin; its stdout is taken as space-separated array names for `-I`. Off unless given -- CMD is not part of Scm2Cpp, typically a wrapper around a locally hosted model |
@@ -346,11 +346,12 @@ integers.  `eq?`, `eqv?` and `equal?` compare numbers by their values: an
 integer is an `std::int64_t` as a variable and an `int` as an element of an
 array.  `equal?` goes through vectors, lists, tables and strings, element
 by element; `eq?` of two vectors asks whether they are one, out of whatever
-table, list or array they come (`probe/patterns-equal.scm`).  Two
-questions C++ cannot answer, and a warning says so: whether a variable
-that is a double was a real in Scheme (`(eqv? n x)` is true of 2 and
-2.0), and whether two lists are one (a list is a value, a copy wherever
-it is put).  `string->number` yields a double, NaN where Scheme yields
+table, list or array they come (`probe/patterns-equal.scm`), and so does
+that of two lists (`probe/patterns-lists-3.scm`).  Two questions C++ cannot
+answer, and a warning says so: whether a variable that is a double was a real
+in Scheme (`(eqv? n x)` is true of 2 and 2.0), and whether two lists are one
+whose elements have several types (such a list is a value, a copy wherever it
+is put).  `string->number` yields a double, NaN where Scheme yields
 `#f`.  Strings are values -- a function receives a copy -- so
 `string-set!` is not provided.  `error` throws `std::runtime_error`
 with the message and irritants; `dynamic-wind` runs its after thunk
@@ -388,7 +389,7 @@ body.
 
 A list that `map`, `for-each` or a loop goes through, that `cons`,
 `append` or `make-list` makes, or that stands where one of another length
-does, has one type of element, `std::list<T>`: doubles, as soon as one of
+does, has one type of element, `scm2cpp::list<T>`: doubles, as soon as one of
 the elements is a real.  A list that is only taken apart, by `car`, `cdr` or
 `(list-ref l 1)`, may hold a number, a string and a vector side by side
 (`boost::fusion::list`), and is a way to return several values; its `cdr`
@@ -400,6 +401,18 @@ old one; that of a list with a string and a number in it holds the two the
 other way round.  Such a list that is gone through all the same gets a
 warning, and C++ that does not compile (`probe/patterns-lists.scm`,
 `probe/patterns-lists-2.scm`).
+
+A list with one type of element shares its elements with the lists made from
+it, as in Scheme: `(cons x l)` has `l` itself behind `x`, `(cdr l)` is what
+stands behind the first of `l`, and another name, a parameter or a table gets
+the list, not a copy of it.  `cons`, `cdr` and `length` take no longer where
+the list is longer, and `append` copies all but its last list.  A `do`, or a
+named `let` of the form `(let loop ((l l) (s 0)) (if (null? l) s (loop (cdr l)
+(+ s (car l)))))`, is a `for` or a `while` in C++ and goes through a list of any
+length.  A function that calls itself for every element needs the stack for
+all of them, and so does a named `let` of another form, which is such a
+function in C++; the usual 8 MB are enough for some 50,000
+(`probe/patterns-lists-3.scm`).
 
 The empty list `'()` is a list of what the lists have that stand where it
 does: of integers in `(if (= n 0) '() (cons n (down (- n 1))))`, of reals
@@ -631,7 +644,7 @@ algebra from it.
 | `(range-for (i n) body ...)`, `(range-for (i a b) body ...)` | loop `i = 0..n-1`, or `a..b-1` |
 | `(range-fold ((acc init) (i n)) e)` | fold; `e` yields the next `acc` |
 | `(range-sum (i n) e)` | sum of `e`, an unnamed fold |
-| `(with-arrays ((a (d0 d1 ...)) ...) body ...)` | declare flat arrays with their shapes |
+| `(with-arrays ((a (d0 d1 ...)) ...) body ...)` | declare flat arrays with their shapes: a promise, which `--derive` relies on, that each has that many elements and that an index written for an axis stays within it |
 | `(array-ref a i j)`, `(array-set! a i j v)` | row-major subscript; value last, as in SRFI 25 |
 | `(array-inc! a i j e)`, `(array-dec! a i j e)` | `a[i,j] += e` / `-= e` |
 | `(array-inc! y e)`, `(array-dec! y e)` | elementwise `y += e` / `-= e` for a vector expression `e` |
@@ -702,8 +715,8 @@ meaning; the call is the same product from a library).
   that spells a C library function the headers declare (`rand`,
   `time` ..) or a namespace of `omp.h` (`omp`, `ompx`), in the C++, in
   the `-M` wrapper (`scm2cpp_omp_scm`) and in its Python loader; under
-  `--cuda` also one of a type of CUDA's headers (`half`, `dim3`,
-  `int2` ..).  A function or a variable of the top level gets the suffix
+  `--cuda` and `--cublas` also one of a type of CUDA's headers (`half`,
+  `dim3`, `int2` ..).  A function or a variable of the top level gets the suffix
   under every name that the headers have at global scope: `gamma`,
   `index`, `close`, `std` ..; inside a function such a name is as good as
   any, and the Python loader has both, `index` and `index_scm`.  There
@@ -716,7 +729,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=483 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=492 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs
@@ -875,26 +888,30 @@ the C++ keys it by the key's bytes.
 Lisp operators over the usual C++ containers, so that `car`, `cdr`, `cons` and
 `list-ref` apply to
 
-    std::vector    std::list    std::array    boost::fusion::list
+    scm2cpp::list    std::vector    std::list    std::array    boost::fusion::list
 
 with `std::pair` treated as a cons cell; `append`, `length` and `reverse` take
-a `std::list` or a `boost::fusion::list`. `eq?`, `eqv?`, `equal?`, `quote` and
-the symbol operations are provided as well. `eq?` compares numbers by their
+a `scm2cpp::list` or a `boost::fusion::list`. `eq?`, `eqv?`, `equal?`, `quote`
+and the symbol operations are provided as well. `eq?` compares numbers by their
 values, whatever their types, and other things by where they are; a vector
-is where its elements are, so that a view of it is the same vector:
+is where its elements are, so that a view of it is the same vector, and a list
+is where its first element is:
 
 ```cpp
 template<typename A, typename B> bool one_thing(const A & x, const B & y){
   if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
   else if constexpr (vector_type<A>::value && vector_type<B>::value)
     return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+  else if constexpr (uniform_list_type<A>::value && uniform_list_type<B>::value)
+    return static_cast<const void*>(x.begin().p) == static_cast<const void*>(y.begin().p);
   else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
 ```
 
-`cons` and `cdr` over a uniform sequence answer with a `std::list` copy,
-which is the persistent semantics Scheme means; an earlier version handed
-back a `boost::ptr_container` view sharing the caller's storage, and that
-dependency is gone.
+`scm2cpp::list<T>` is a chain of nodes that are never written, each with a count
+of what has it (`std::shared_ptr`).  `cons` and `cdr` of one share the nodes;
+those of a vector, an array or a `std::list` copy the elements into a new
+one.  A copy of a list is a pointer and the length, so passing it by value
+costs next to nothing, and it may go to several threads.
 
 A numeric program gets a smaller header still. When the generated text
 stays inside the numeric subset -- no closures, no lists, no promises --

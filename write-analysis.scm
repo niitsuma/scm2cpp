@@ -489,13 +489,20 @@
 ;;;;   * or the variable is aliased: it occurs somewhere whose immediate
 ;;;;     parent is not a call to a known head, e.g. as a bare let-binding
 ;;;;     right-hand side, and from then on a second name can read it
-;;;;     behind the ordered check's back.
+;;;;     behind the ordered check's back; or in a closure, which reads it
+;;;;     whenever it is called; or the caller of the pass says so
+;;;;     (ANOTHER-NAME?: vector-flow.scm knows the names a vector goes by);
+;;;;   * or the argument is an expression, a row say, unless it makes a vector.
+;;;;
+;;;; A function that is itself a value, (map f l), is called where no call of
+;;;; it stands: everything it writes is observable.
 ;;;;
 ;;;; Roots: a program with a main is closed, and main is its one entry;
 ;;;; every written parameter of main is observable and everything else is
 ;;;;  reached from call sites. A file without a main is a library -- every
 ;;;; function is an entry point, every written parameter is an output, and
-;;;; the analysis correctly reports nothing exploitable.
+;;;; the analysis correctly reports nothing exploitable.  So is any file
+;;;; under -M.
 
 (define param-observable (make-hasheq))
 
@@ -520,6 +527,8 @@
   (define (walk f benign?)
     (cond [(symbol? f) (unless benign? (hash-set! acc f #t))]
           [(and (pair? f) (eq? (car f) 'quote)) (void)]
+          [(match f [(or `(lambda . ,rest) `(define (,_ . ,_) . ,rest)) rest] [_ #f])
+           => (lambda (rest) (for ([x (flatten-symbols rest)]) (hash-set! acc x #t)))]
           [(pair? f)
            (let ([b (and (symbol? (car f)) (alias-benign-head? (car f)))])
              ;; the head position itself is a reference only for calls
@@ -592,6 +601,8 @@
                           (seq (cdr cl) laters)))))
            (loop (cdr cs))))]
       [`(,(or 'begin 'and 'or) ,body ...) (seq body laters)]
+      ;; called from anywhere after this, and again
+      [(or `(lambda ,_ ,body ...) `(define (,_ . ,_) ,body ...)) (seq body (append body laters))]
       [`(,(? symbol? h) ,args ...)
        (seq args laters)
        (when (hash-has-key? mutation-summary h) (visit f laters))]
@@ -600,7 +611,7 @@
   (seq body '())
   out)
 
-(define (compute-param-liveness! prog)
+(define (compute-param-liveness! prog [another-name? (lambda (g x) #f)])
   (compute-mutation-summaries! prog)
   (hash-clear! param-observable)
   (define forms (match prog [`(begin ,fs ...) fs] [_ (list prog)]))
@@ -611,7 +622,8 @@
   (define fnames
     (map (lambda (d) (match d [`(define (,f ,_ ...) ,_ ...) f])) defs))
   (for ([f fnames]) (hash-set! param-observable f '()))
-  (for ([f (if (memq 'main fnames) '(main) fnames)])
+  (define as-values (functions-as-values forms fnames))
+  (for ([f (if (and (memq 'main fnames) (not (getenv "SCM2CPP_PYMODULE"))) (cons 'main as-values) fnames)]) ; Python calls them all
     (hash-set! param-observable f (hash-ref mutation-summary f '())))
   ;; static per-function facts, computed once
   (define contexts
@@ -638,9 +650,11 @@
         (define written (hash-ref mutation-summary callee '()))
         (for ([i written])
           (define a (and (< i (length (cdr call))) (list-ref (cdr call) i)))
-          (when (and (symbol? a)
-                     (not (memq i (hash-ref param-observable callee '())))
-                     (or (hash-ref aliased a #f)
+          (when (and (not (memq i (hash-ref param-observable callee '())))
+                     (if (symbol? a) #t (not (makes-vector? a)))
+                     (or (not (symbol? a))
+                         (hash-ref aliased a #f)
+                         (another-name? g a)
                          (ormap (lambda (l) (sexp-has? l (list a))) laters)
                          (let ([j (index-of ps a)])
                            (if j
@@ -650,6 +664,20 @@
                        (sort (cons i (hash-ref param-observable callee '())) <))
             (set! changed #t)))))
     (when changed (fix))))
+
+;; those of the functions NAMES that FORMS name elsewhere than at the head of a call
+(define (functions-as-values forms names)
+  (define found (make-hasheq))
+  (let walk ([e forms])
+    (match e
+      [(? symbol?) (when (memq e names) (hash-set! found e #t))]
+      [`(quote ,_) (void)]
+      [`(define (,_ . ,_) ,body ...) (for-each walk body)]
+      [`(,(? symbol?) ,args ...) (for-each walk args)]
+      [(cons a b) (walk a) (walk b)]
+      [_ (void)]))
+  (hash-keys found))
+(define (makes-vector? e) (match e [`(,(or 'make-vector 'vector 'vector-copy) ,_ ...) #t] [_ #f]))
 
 (define (function-written-params f) (hash-ref mutation-summary f '()))
 (define (function-output-params f)  (hash-ref param-observable f '()))
@@ -853,6 +881,20 @@
   (check-equal? (function-output-params 'scratch!) '(0))
   (check-equal? (function-scratch-params 'scratch!) '(1))
   (check-equal? (map car (param-liveness-alist)) '(both! clear-row! fill! scratch!))
+  ;; somebody may read what scratch! leaves in tmp: a closure made before, the
+  ;; variable where the argument is a row of it, a caller that has the function
+  ;; as a value, or one that has another name for the vector
+  (define (outputs . body)
+    (compute-param-liveness! `(begin ,(list-ref prog 1) ,(list-ref prog 2) ,(list-ref prog 5) (define (main) (let ((a (make-vector 4 1.0)) (t (make-vector 4 0.0)) (m (vector (vector 1.0) (vector 2.0)))) ,@body (display (vector-ref a 0)))))
+                             (lambda (g x) (eq? x 'known)))
+    (function-output-params 'scratch!))
+  (check-equal? (outputs '(scratch! a t 4)) '(0))
+  (check-equal? (outputs '(let ((h (lambda () (vector-ref t 0)))) (scratch! a t 4) (h))) '(0 1))
+  (check-equal? (outputs '(scratch! a (vector-ref m 0) 1)) '(0 1))
+  (check-equal? (outputs '(scratch! a (make-vector 4 0.0) 4)) '(0))
+  (check-equal? (outputs '(let ((g scratch!)) (g a t 4))) '(0 1))
+  (check-equal? (outputs '(let ((known t)) (scratch! a known 4))) '(0 1))
+  (compute-param-liveness! prog)
   (check-equal? (expr-mutated-params '(begin (fill! a 4) (total b 4)) '(a b)) '(a))
   (check-not-false (stmt-writes? '(fill! a 4) 'a))
   (check-false (stmt-writes? '(total a 4) 'a))

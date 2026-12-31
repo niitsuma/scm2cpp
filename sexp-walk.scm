@@ -4,7 +4,7 @@
 ;;;; quoted datum or a binding is walked like anything else, so a pass
 ;;;; that must tell them apart has a walk of its own.
 
-(provide walk-collect subst tree-map plus minus unit-offset)
+(provide walk-collect subst exchange tree-map plus minus unit-offset)
 
 ;; every part of E (E itself, every car and cdr) that F accepts, last
 ;; one first
@@ -19,6 +19,13 @@
 (define (subst what for e)
   (cond [(equal? e what) for]
         [(pair? e) (cons (subst what for (car e)) (subst what for (cdr e)))]
+        [else e]))
+
+;; E with the names A and B changed for each other
+(define (exchange a b e)
+  (cond [(eq? e a) b]
+        [(eq? e b) a]
+        [(pair? e) (cons (exchange a b (car e)) (exchange a b (cdr e)))]
         [else e]))
 
 ;; F applied to every form of E, the inner ones first
@@ -58,6 +65,7 @@
   (require rackunit)
   (check-equal? (walk-collect symbol? '(f a (g a))) '(a g a f))
   (check-equal? (subst '(f x) 'y '(+ (f x) (g (f x)))) '(+ y (g y)))
+  (check-equal? (exchange 'i 'j '(range-for (i n) (vector-ref a j))) '(range-for (j n) (vector-ref a i)))
   (check-equal? (tree-map (lambda (e) (if (number? e) (+ e 1) e)) '(+ 1 (* 2 x))) '(+ 2 (* 3 x)))
   (check-equal? (plus 2 3) 5)
   (check-equal? (plus 'a 0) 'a)

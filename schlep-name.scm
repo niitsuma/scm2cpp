@@ -299,9 +299,10 @@
   '("omp" "ompx"))
 
 ;; Types that CUDA's headers declare at global scope (cuda_fp16.h,
-;; vector_types.h): a program's function half did not compile under --cuda.
+;; vector_types.h): a program's function half did not compile under --cuda,
+;; nor under --cublas.
 (define (cuda-header-type? s)
-  (and (equal? (getenv "SCM2CPP_PARALLEL") "cuda")
+  (and (or (equal? (getenv "SCM2CPP_PARALLEL") "cuda") (equal? (getenv "SCM2CPP_BLAS") "cublas"))
        (regexp-match? #px"^(half2?|dim3|(u?(char|short|int|long|longlong)|float|double)[1-4])$" s)))
 
 ;; Global functions of the C library that the generated code sees through
@@ -387,10 +388,11 @@
     "make_array" "make_box" "make_cons" "make_from_tuple" "make_heap" "make_integral_image2"
     "make_list" "make_move_iterator" "make_optional" "make_pair" "make_reverse_iterator"
     "make_segmented_iterator" "make_shared" "make_single_view" "make_stream" "make_string"
-    "make_tuple" "make_uniform_list" "make_uniform_vector" "make_unique" "max" "max_element"
-    "mem_fn" "memo_get" "merge" "min" "min_element" "minmax" "minmax_element" "mismatch" "move"
-    "move_backward" "move_if_noexcept" "next" "next_permutation" "none" "none_of" "not1" "not2"
-    "not_equal_to" "not_fn" "nth_element" "number_to_string" "one_thing" "optional_attach" "out"
+    "make_tuple" "make_uniform_list" "make_uniform_vector" "make_unique" "max" "max2" "max_element"
+    "mem_fn" "memo_get" "merge" "min" "min2" "min_element" "minmax" "minmax_element" "mismatch"
+    "move" "move_backward" "move_if_noexcept" "next" "next_permutation" "node_made" "none"
+    "none_of" "not1" "not2" "not_equal_to" "not_fn" "nth_element" "number_to_string" "one_thing"
+    "optional_attach" "out"
     "pair" "partial_sort" "partial_sort_copy" "partial_sum" "partition" "partition_copy"
     "partition_point" "pop_back" "pop_front" "pop_heap" "prev_permutation" "prior" "push_back"
     "push_front" "push_heap" "random_shuffle" "rbegin" "reduce" "ref" "remove" "remove_copy"

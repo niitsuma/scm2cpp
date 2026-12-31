@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=483 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 416)
+$ ./run-tests.sh                         # PASS=492 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 422)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -76,10 +76,10 @@ $ ./sample
 | `-P thrust` | 認識できたループ(総和、累積和)を Thrust アルゴリズムに書き換える。関数の中に閉じた固定長の配列は `thrust::device_vector` になる |
 | `-I NAMES` | 指定した配列に対する「原点からの箱和」ループ入れ子を、面積和テーブル (summed-area table) への問い合わせに書き換える。NAMES は空白かコンマで区切り(`-I "v w"`、`-I v,w`)、各要素は `NAME` か `NAME:RANK`、あるいは `auto`。階数 (走査和なら 1、画像なら 2、以下同様) は入れ子自身から発見されるので、`:RANK` は「そうであるはず」という主張であり、食い違えば書き換えを拒否します |
 | `--cost OBJ` | 導出 driver が何を最適化するか: `speed`(既定)か `memory`。`memory` では確保セル数が先に判定し、時間コストは同点の決着にだけ使われます。表 1 本とループを交換する候補は時計には得でも損と判定され、見送られます |
-| `--blas` | 縮約(`contract`、numpy の einsum: 導出が外へ出す Gram・メモ・復元と、手書きカーネルが `matmul` で書く積)を CBLAS 呼び出し — それぞれ `dgemm`・`dgemv`・`dsyrk` 1 回、転置フラグは和を取る添字が各オペランドのどこにあるかから読む、スラブのバッチは `dgemm` のループ(`--cublas` では `cublasDgemmStridedBatched` 1 回)— として、binding `bindings/cblas-binding.scm` 経由で出す。利用者自身の C++ と同じ custom-binding 機構なので、3 つの演算は他と同じく宣言・モデル化・検査される。生成ヘッダは `scm2cpp-blas.hpp` を include し、`-lopenblas`(または手元の CBLAS)でリンクする。指定しなければ積は従来どおりループ入れ子で、頼まない限りプログラムは BLAS に依存しない。式のオペランドは先に実体化され、和を取る添字がオペランドの途中にある縮約は展開のまま |
+| `--blas` | 縮約(`contract`、numpy の einsum: 導出が外へ出す Gram・メモ・復元と、手書きカーネルが `matmul` で書く積)を CBLAS 呼び出し — それぞれ `dgemm`・`dgemv`・`dsyrk` 1 回、転置フラグは和を取る添字が各オペランドのどこにあるかから読む、スラブのバッチは `dgemm` のループ(`--cublas` では `cublasDgemmStridedBatched` 1 回)— として、binding `bindings/cblas-binding.scm` 経由で出す。利用者自身の C++ と同じ custom-binding 機構なので、3 つの演算は他と同じく宣言・モデル化・検査される。生成ヘッダは `scm2cpp-blas.hpp` を include し、`-lopenblas`(または手元の CBLAS)でリンクする。指定しなければ積は従来どおりループ入れ子で、頼まない限りプログラムは BLAS に依存しない。式のオペランドは先に実体化され、和を取る添字がオペランドの途中にある縮約は展開のまま。`examples/kernel-only/` の `sym-eigen`、`sym-eigen-top`、`sym-eigen-gen`、`sym-svd`、`spd-solve`、`spd-solve-rcond` の呼び出しは LAPACK(`dsyevd`、`dsyevr`、`dsygvd`、`dgesdd`、`dposv`)になる。同じ名前でも仮引数の名前が違う自分の関数は、そのまま呼ばれる |
 | `--cuda` | 依存解析で並列にできると分かったループ(各反復が自分の要素だけを書き、持ち越すスカラーは和だけ)のうち、本体がスカラーと配列要素だけを計算するものを CUDA カーネルとして出す(1 反復 1 スレッド、和は atomic add)。反復回数が `SCM2CPP_CUDA_MIN`(既定 4096)以上で起動し、それ未満はホストのループ。積はデバイス上の配列に対する cuBLAS(`bindings/cuda-binding.scm`)。配列は文をまたいでデバイスに置き、デバイスの文は足りないものだけ送り、ホストの文は足りないものだけ戻してから書いたものを記録する(`scm2cpp-cuda.hpp`)。反復のホスト側が小さな配列しか触らなければ、大きな配列は動かない。デバイスの文がどこにあっても(式の途中で呼ばれる関数、クロージャや promise の中、大域変数の値の計算)同じように扱う(Scheme が共有する行は、ここでは警告を出して写しになる)。`nvcc -x cu` でコンパイルし `-lcublas` をリンク。`-M` のラッパは各 view の長さを受け取り、戻る前に呼び出し側の配列と大域の配列を戻す |
 | `--cublas` | 同じ積を `bindings/cublas-binding.scm` 経由で cuBLAS 呼び出しに出す。関数が読むだけの行列は `with-arrays` スコープの先頭で一度アップロードされ(`dmat-upload`)、書く行列は呼び出しごとにコピー、各演算はデバイスで走って結果を戻します。ヘッダは `scm2cpp-cublas.hpp` を include。CUDA の include パスを付けて `-lcublas -lcudart` をリンク(ホストコンパイラで足ります。カーネルは何もありません)。積が支配的なときだけ得 — コピーが代金です |
-| `--derive` | 関数が宣言した配列の形(本体先頭の `with-arrays`: 階数 2 は行列、階数 1 はベクトル)から座標降下の covariance 形を導出する。残差の掃引を配列代数へ持ち上げ、作業ベクトルの更新(減らす側でも増やす側でも)を差分化して、外へ出した Gram 行列で保守するメモに置き換え、呼び出し元が残差を読むなら最後に復元します(生存解析が決める)。導出後の本体は `(if (< p n) ..)` の下で走り(p と n は作業ベクトルを行または列で更新する行列の宣言の形から読む)、else 側は書かれたままの掃引: scikit-learn の `precompute='auto'` の規則です。作業領域はベクタでも、行や列ごとに更新する行列でも、fiber ごとに更新するテンソルでも構いません(テンソルの積は他の軸を平坦化した行列の上に書かれます)。設計行列の向きはどちらでも構いません: p 行 n 列(`x[j*n+i]`、掃引は行を歩く)でも n 行 p 列(`x[i*p+j]`、numpy の C 順、掃引は列 `(col x j)` を歩く)でも、積は転置が反対側に付いた形(`x' x`、`x' r`、`r -= x d`)で出て、同じ BLAS 呼び出しに下ります。その前に、ループが書かない配列の積 -- そのような X からループが集めた列の `(matmul (transpose xk) xk)`、`xk[i,c] = x[i, idx[c]]` -- を X'X として一度だけ作り、添字で引くようにします(ログに `invariant`、後述)。宣言のない関数には触れず、宣言のないプログラムはバイト単位で同じ翻訳になります。標準エラーの `derive: NAME: raise differencing` が発火を報告し、`-S` で導出後のプログラムを Scheme として保存できます |
+| `--derive` | 関数が宣言した配列の形(本体先頭の `with-arrays`: 階数 2 は行列、階数 1 はベクトル)から座標降下の covariance 形を導出する。残差の掃引を配列代数へ持ち上げ、作業ベクトルの更新(減らす側でも増やす側でも)を差分化して、外へ出した Gram 行列で保守するメモに置き換え、呼び出し元が残差を読むなら最後に復元します(生存解析が決める)。導出後の本体は `(if (< p n) ..)` の下で走り(p と n は作業ベクトルを行または列で更新する行列の宣言の形から読む)、else 側は書かれたままの掃引: scikit-learn の `precompute='auto'` の規則です。作業領域はベクタでも、行や列ごとに更新する行列でも、fiber ごとに更新するテンソルでも構いません(テンソルの積は他の軸を平坦化した行列の上に書かれます)。設計行列の向きはどちらでも構いません: p 行 n 列(`x[j*n+i]`、掃引は行を歩く)でも n 行 p 列(`x[i*p+j]`、numpy の C 順、掃引は列 `(col x j)` を歩く)でも、積は転置が反対側に付いた形(`x' x`、`x' r`、`r -= x d`)で出て、同じ BLAS 呼び出しに下ります。その前に、ループが書かない配列の積 -- そのような X からループが集めた列の `(matmul (transpose xk) xk)`、`xk[i,c] = x[i, idx[c]]` -- を X'X として一度だけ作り、添字で引くようにします(ログに `invariant`、後述)。宣言された形は約束として扱います: 配列にはそれだけの要素があり、ある軸のために書かれた添字は、その軸の中に収まるものとします。内側に書いた `with-arrays`(作業配列を使うループのまわりなど)は、その配列を束縛した場所から効きます。`if` の腕やループの中に書いたものは、そこを通らない呼び出しについては何も言っていないので、その関数はそのままにします。関数の文面に現れないこと -- 行列や作業配列に別の名前がある、クロージャや呼び出した関数がそれを書き換える、または読む -- はプログラム全体から調べ、あればその関数はそのままにします。また、導出で作る表の大きさが負になる呼び出しと、元のループが 1 回も動かず計算しないはずの式を導出側がループの前で計算してしまう呼び出しでは、書かれたままの本体が動きます。プログラム自身のマクロは先に開くので、その中に隠れるものはありません。`with-arrays` が自分で読む名前(`row`、`scale` など)のマクロを持つプログラムは導出せず、標準エラーにその旨を表示します。宣言のない関数には触れず、宣言のないプログラムはバイト単位で同じ翻訳になります。標準エラーの `derive: NAME: raise differencing` が発火を報告し、`-S` で導出後のプログラムを Scheme として保存できます |
 | `--binding FILE` | 宣言された演算を FILE に従いユーザ提供の C++ ヘッダへ対応づける。`examples/custom-template/` を参照 |
 | `-M` | 実行ファイル用のソースに加えて `NAME_capi.cpp` (extern "C" ラッパ) と `NAME.py` (ctypes ローダ) を出し、翻訳された関数を Python から numpy 配列に対して呼べるようにする |
 | `--llm-hints CMD` | ソースを標準入力として CMD を実行し、その標準出力を `-I` 用の空白区切り配列名として使う。指定しない限り無効。CMD は Scm2Cpp の一部ではなく、通常はローカルに立てたモデルへのラッパです |
@@ -315,10 +315,10 @@ memo-propose: accepted -> faster.scm
 `eq?`、`eqv?`、`equal?` は、数を値で比べます(整数は、変数なら `std::int64_t`、
 配列の要素なら `int` です)。`equal?` はベクタ、リスト、表、文字列の中身を
 1 つずつ比べ、2 つのベクタの `eq?` は、どの表・リスト・配列から取り出したもので
-あっても、同じベクタかどうかを答えます(`probe/patterns-equal.scm`)。C++ では
-答えられない問いが 2 つあり、警告が出ます。double の変数が Scheme でも実数だったか
-(`(eqv? n x)` は 2 と 2.0 で真になる)と、2 つのリストが同じリストか(リストは値で、
-置いた場所ごとに写しがある)です。
+あっても、同じベクタかどうかを答えます(`probe/patterns-equal.scm`)。2 つのリストの `eq?` も
+同じです(`probe/patterns-lists-3.scm`)。C++ では答えられない問いが 2 つあり、警告が出ます。
+double の変数が Scheme でも実数だったか(`(eqv? n x)` は 2 と 2.0 で真になる)と、型の違う要素を
+持つ 2 つのリストが同じリストか(そのようなリストは値で、置いた場所ごとに写しがある)です。
 `string->number` は double を返し、Scheme が `#f` を返す場合は NaN です。
 文字列は値です(関数には複製が渡ります)。そのため `string-set!` は提供
 しません。`error` はメッセージと irritant を持つ `std::runtime_error` を
@@ -349,7 +349,7 @@ return でも例外でも実行されます。
 本体の途中の文として書いた `if` のように、値を使わないものは数えません。
 
 `map`、`for-each`、ループでたどるリスト、`cons`・`append`・`make-list` で作るリスト、
-長さの違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`std::list<T>`)で、
+長さの違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`scm2cpp::list<T>`)で、
 要素に実数が 1 つでもあれば double です。`car`、`cdr`、`(list-ref l 1)` で取り出す
 だけのリストには、数と文字列とベクタを並べて入れられます(`boost::fusion::list`)。
 複数の値を返すのにも使えます。その `cdr` を変数に置く、返す、たどるときは、要素の型が
@@ -358,6 +358,15 @@ double の)、もとのリストは整数のままです。`reverse` も新し�
 もとのリストのものと同じです。文字列と数の混じったリストの `reverse` は、2 つを逆の順に持ちます。
 そのようなリストをたどると、警告が出て、C++ はコンパイルできません(`probe/patterns-lists.scm`、
 `probe/patterns-lists-2.scm`)。
+
+要素の型が 1 つのリストは、Scheme と同じく、もとにしたリストと要素を共有します。
+`(cons x l)` は `x` の後ろに `l` そのものを持ち、`(cdr l)` は `l` の先頭より後ろの部分そのものです。
+別の名前、仮引数、表に入れたときも、渡るのは写しではなく同じリストです。`cons`、`cdr`、`length` の
+時間はリストの長さによらず、`append` が写すのは最後のリスト以外です。`do` と、
+`(let loop ((l l) (s 0)) (if (null? l) s (loop (cdr l) (+ s (car l)))))` の形の名前付き `let` は、
+C++ でも `for` か `while` になるので、どんなに長いリストもたどれます。要素ごとに自分を呼ぶ関数は、
+全要素分のスタックを使います。ほかの形の名前付き `let` も、C++ ではそのような関数になるので同じです。
+普通の 8 MB なら 5 万要素ほどまで動きます(`probe/patterns-lists-3.scm`)。
 
 空リスト `'()` の要素の型は、同じ場所に来るほかのリストから決まります。
 `(if (= n 0) '() (cons n (down (- n 1))))` なら整数のリスト、`'()` で始めた変数に
@@ -566,7 +575,7 @@ void count( const std::unordered_map< std::int64_t,scm2cpp::box< std::vector<dou
 | `(range-for (i n) body ...)` / `(range-for (i a b) body ...)` | ループ `i = 0..n-1` / `a..b-1` |
 | `(range-fold ((acc init) (i n)) e)` | fold。`e` が次の `acc` を与える |
 | `(range-sum (i n) e)` | `e` の総和(名前なしの fold) |
-| `(with-arrays ((a (d0 d1 ...)) ...) body ...)` | 形状つきフラット配列の宣言 |
+| `(with-arrays ((a (d0 d1 ...)) ...) body ...)` | 形状つきフラット配列の宣言。配列にはそれだけの要素があり、ある軸のために書いた添字はその軸の中に収まる、という約束でもあり、`--derive` はそれを前提にします |
 | `(array-ref a i j)` / `(array-set! a i j v)` | 行優先の添字。値は最後(SRFI 25 と同じ) |
 | `(array-inc! a i j e)` / `(array-dec! a i j e)` | `a[i,j] += e` / `-= e` |
 | `(array-inc! y e)` / `(array-dec! y e)` | ベクタ式 `e` の要素ごと `y += e` / `-= e` |
@@ -627,7 +636,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
   付けて出力する: `new` は `new_scm` になる。ヘッダが宣言する C ライブラリの
   関数名(`rand`、`time` など)と `omp.h` の名前空間(`omp`、`ompx`)も同じ扱いで、
   C++、`-M` のラッパ(`scm2cpp_omp_scm`)、Python のローダのどれでもこの名前になる。
-  `--cuda` では CUDA のヘッダの型(`half`、`dim3`、`int2` など)と同じ名前も同様。
+  `--cuda` と `--cublas` では CUDA のヘッダの型(`half`、`dim3`、`int2` など)と同じ名前も同様。
   トップレベルの関数と変数は、ヘッダが大域に持つ名前(`gamma`、`index`、`close`、`std` など)すべてで
   `_scm` を付ける。関数の中の名前は、そのまま使える。Python のローダでは、`index` と `index_scm` のどちらでも呼べる。
   ローダでは、Python の予約語と同じ名前(`from`、`is` など)にも `_scm` を付ける。
@@ -638,7 +647,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=483 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=492 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
@@ -781,26 +790,28 @@ thunk だけだからです)、`memo-call` / `memo-range` には補助定義が�
 `scm2cpp.hpp` は翻訳器なしで単体でも使えます。通常の C++ コンテナに対する
 Lisp 演算子を与えるので、`car`、`cdr`、`cons`、`list-ref` が
 
-    std::vector    std::list    std::array    boost::fusion::list
+    scm2cpp::list    std::vector    std::list    std::array    boost::fusion::list
 
 に適用でき、`std::pair` はコンスセルとして扱われます。`append`、`length`、`reverse` は
-`std::list` と `boost::fusion::list` を受け取ります。`eq?`、`eqv?`、
+`scm2cpp::list` と `boost::fusion::list` を受け取ります。`eq?`、`eqv?`、
 `equal?`、`quote` と記号演算も提供されます。`eq?` は、数なら型によらず値で、
 それ以外は場所で比べます。ベクタの場所は要素のある場所なので、見方(`span`)も
-同じベクタです。
+同じベクタです。リストの場所は先頭の要素のある場所です。
 
 ```cpp
 template<typename A, typename B> bool one_thing(const A & x, const B & y){
   if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
   else if constexpr (vector_type<A>::value && vector_type<B>::value)
     return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
+  else if constexpr (uniform_list_type<A>::value && uniform_list_type<B>::value)
+    return static_cast<const void*>(x.begin().p) == static_cast<const void*>(y.begin().p);
   else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
 ```
 
-一様な列に対する `cons` と `cdr` は `std::list` のコピーを返します。それが
-Scheme の意図する持続的な意味論だからです。以前の版は呼び出し側の記憶領域を
-共有する `boost::ptr_container` のビューを返していましたが、その依存は
-なくなりました。
+`scm2cpp::list<T>` は、書き換えられることのない節の連なりで、どの節も、自分を持つものの数を
+数えています(`std::shared_ptr`)。このリストの `cons` と `cdr` は節を共有します。ベクタ、配列、
+`std::list` に対する `cons` と `cdr` は、要素を新しいリストに写します。リストの写しはポインタと
+長さだけなので、値で渡しても手間はほとんどなく、複数のスレッドに渡しても構いません。
 
 数値プログラムにはさらに小さなヘッダが与えられます。生成された本文が数値
 部分集合の内側に収まっているとき — クロージャなし、リストなし、プロミス

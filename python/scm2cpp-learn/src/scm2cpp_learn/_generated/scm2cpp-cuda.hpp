@@ -24,7 +24,8 @@
 // address by an array that no longer exists; argument(e) does so for an
 // array made in the argument list of a call.  One that is put into a row, a
 // table or a variable is marked right there, wrote_host(m[0] = v), where the
-// marks of its statement do not come after it.  end_call() -- at the
+// marks of its statement do not come after it; one that is put into a list, or
+// into a box, where the node or the box is made.  end_call() -- at the
 // return of every extern "C" entry -- forgets what the host has not
 // seen and frees every mirror; the caller may change its arrays before
 // the next call, and nothing survives it.  (The wrapper first brings back
@@ -45,6 +46,7 @@
 
 namespace scm2cpp {
 template <class T> struct box;	// scm2cpp.hpp
+template <class T> class list;
 namespace cu {
 
 inline void check(cudaError_t e, const char* what) {
@@ -86,7 +88,7 @@ inline std::unordered_map<const void*, mirror>& registry() {
 }
 
 // The arrays that have a mirror are those of numbers.  An array, list or
-// hash table of arrays, or a box with one in it, has none of its own: what
+// hash table of arrays (is_range), or a box with one in it, has none of its own: what
 // the host needs of it, it needs of every array in it (one handed to a
 // function is a device array there).  Anything else a statement mentions is
 // passed over.  each_element: the elements of a list that have a type each;
@@ -101,8 +103,10 @@ struct is_array<V, std::void_t<decltype(std::declval<V&>().size()),
 template <class V, class = void>
 struct is_range : std::false_type {};
 template <class V>
-struct is_range<V, std::void_t<decltype(std::declval<V&>().begin()),
-                               decltype(std::declval<V&>().end())>> : std::true_type {};
+struct is_range<V, std::void_t<decltype(*std::declval<V&>().begin()),
+                               decltype(std::declval<V&>().end())>>
+    : std::integral_constant<bool, !std::is_arithmetic<typename std::decay<
+                                       decltype(*std::declval<V&>().begin())>::type>::value> {};
 
 template <class V, class F>
 inline void each_element(V&, F, long) {}
@@ -189,7 +193,8 @@ template <class V>
 inline void wrote_host(V& v) { each_array(v, written{false}); }
 
 // An array in a box is new when the box is made, and only then: a variable,
-// a list or a table that is given the box has an old one.
+// a list or a table that is given the box has an old one.  So is one in a
+// list, whose nodes other lists have too.
 struct forget {
   template <class A>
   void operator()(A& a) const {
@@ -203,6 +208,10 @@ template <class T>
 inline void each_array(scm2cpp::box<T>&, forget) {}
 template <class T>
 inline void each_array(const scm2cpp::box<T>&, forget) {}
+template <class T>
+inline void each_array(scm2cpp::list<T>&, forget) {}
+template <class T>
+inline void each_array(const scm2cpp::list<T>&, forget) {}
 template <class V>
 inline void fresh(V& v) { each_array(v, forget()); }
 
@@ -289,9 +298,23 @@ inline long min_trip() {
 
 // The products, on device arrays: the same signatures as the cblas back
 // end (scm2cpp-blas.hpp), every operand through dev(), the result marked.
+// One that has no terms, its summed extent K being 0, or gives none of the
+// LEN elements of y, is y = beta y, on the host: cuBLAS takes no leading
+// dimension of 0, and no kernel starts for no elements.
+template <class Y>
+inline bool no_terms(Y& y, double beta, size_t len, int k) {
+  if (len > 0 && k > 0) return false;
+  if (len > 0 && beta != 1.0) {
+    need_host(y);
+    for (size_t i = 0; i < len; ++i) y[i] = beta != 0.0 ? beta * y[i] : 0.0;
+    wrote_host(y);
+  }
+  return true;
+}
 template <class Y, class A, class B>
 inline void blas_gemm(Y& y, A& a, B& b, double alpha, double beta, int ta, int tb, int m,
                       int n, int k) {
+  if (no_terms(y, beta, (size_t)m * n, k)) return;
   double* dy = beta != 0.0 ? dev(y) : (wrote_dev(y), (double*)entry(y).d);
   check_blas(cublasDgemm(handle(), tb ? CUBLAS_OP_T : CUBLAS_OP_N, ta ? CUBLAS_OP_T : CUBLAS_OP_N,
                          n, m, k, &alpha, dev(b), tb ? k : n, dev(a), ta ? m : k, &beta, dy, n),
@@ -302,6 +325,7 @@ inline void blas_gemm(Y& y, A& a, B& b, double alpha, double beta, int ta, int t
 template <class Y, class A, class B>
 inline void blas_gemm_batched(Y& y, A& a, B& b, double alpha, double beta, int ta, int tb,
                               int m, int n, int k, int batch) {
+  if (no_terms(y, beta, (size_t)m * n * batch, k)) return;
   double* dy = beta != 0.0 ? dev(y) : (wrote_dev(y), (double*)entry(y).d);
   check_blas(cublasDgemmStridedBatched(
                  handle(), tb ? CUBLAS_OP_T : CUBLAS_OP_N, ta ? CUBLAS_OP_T : CUBLAS_OP_N, n, m,
@@ -313,6 +337,7 @@ inline void blas_gemm_batched(Y& y, A& a, B& b, double alpha, double beta, int t
 
 template <class Y, class A, class V>
 inline void blas_gemv(Y& y, A& a, V& v, double alpha, double beta, int ta, int m, int k) {
+  if (no_terms(y, beta, m, k)) return;
   double* dy = beta != 0.0 ? dev(y) : (wrote_dev(y), (double*)entry(y).d);
   if (ta)
     check_blas(cublasDgemv(handle(), CUBLAS_OP_N, m, k, &alpha, dev(a), m, dev(v), 1, &beta, dy,
@@ -330,14 +355,20 @@ inline void blas_gemv(Y& y, A& a, V& v, double alpha, double beta, int ta, int m
 template <int = 0>
 __global__ void mirror_upper(double* y, int m) {
   int i = blockIdx.y, j = blockIdx.x * blockDim.x + threadIdx.x;
-  if (j < m && j > i) y[i * m + j] = y[j * m + i];
+  if (j < m && j > i) y[(size_t)i * m + j] = y[(size_t)j * m + i];
 }
 
 // y (m x m) = alpha op(a) op(a)^T + beta y: dsyrk fills one triangle of
-// the column-major reading, a kernel mirrors it, all on the device.
+// the column-major reading, a kernel mirrors it, all on the device.  A y that
+// it is added to need not be symmetric: that is the general product.
 template <class Y, class A>
 inline void blas_syrk(Y& y, A& a, double alpha, double beta, int ta, int m, int k) {
-  double* dy = beta != 0.0 ? dev(y) : (wrote_dev(y), (double*)entry(y).d);
+  if (beta != 0.0) {
+    blas_gemm(y, a, a, alpha, beta, ta, !ta, m, m, k);
+    return;
+  }
+  if (no_terms(y, beta, (size_t)m * m, k)) return;
+  double* dy = (wrote_dev(y), (double*)entry(y).d);
   check_blas(cublasDsyrk(handle(), CUBLAS_FILL_MODE_UPPER, ta ? CUBLAS_OP_N : CUBLAS_OP_T, m, k,
                          &alpha, dev(a), ta ? m : k, &beta, dy, m),
              "cublasDsyrk");
@@ -349,9 +380,11 @@ inline void blas_syrk(Y& y, A& a, double alpha, double beta, int ta, int m, int 
 
 }  // namespace cu
 
-// a box has just been given an array (scm2cpp.hpp)
+// a box, or a node of a list, has just been given an array (scm2cpp.hpp)
 template <class T>
 inline void box_made(const box<T>& b, int) { cu::fresh(*b.p); }
+template <class N>
+inline auto node_made(N& n, int) -> decltype(void(n.value)) { cu::fresh(n.value); }
 }  // namespace scm2cpp
 
 #endif
