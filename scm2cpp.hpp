@@ -319,6 +319,9 @@ inline auto list_map(F f, L&& l) -> std::list<decltype(f(writable(*l.begin())))>
 template <class T>
 inline std::list<T> append(const std::list<T>& a, const std::list<T>& b)
 { std::list<T> r(a); r.insert(r.end(), b.begin(), b.end()); return r; }
+// (reverse l), a list of its own, and (length l), which goes through nothing.
+template <class T> inline std::list<T> reverse(std::list<T> l) { l.reverse(); return l; }
+template <class T> inline std::int64_t length(const std::list<T>& l) { return (std::int64_t)l.size(); }
 template <class F, class L>
 inline void list_for_each(F f, L&& l) { for (auto& x : l) f(writable(x)); }
 template <class V, class T>
@@ -647,14 +650,15 @@ namespace scm2cpp
       typename to_subst_type<C>::type    
       ,typename to_subst_type<D>::type
       > (const_cast<C &>(c),const_cast<D &>(d)); }
-  template <typename T,typename Sequence>  
-  boost::fusion::cons<typename to_subst_type<T>::type,Sequence > 
+  // onto a tuple, which has one element more then; a string literal is a string there
+  template <typename T,typename Sequence> auto
   cons(const T & e,
        const Sequence & seq
        ,typename boost::enable_if<
 	 boost::fusion::traits::is_sequence<Sequence> 
 	 > ::type*  = 0
-       ){ return boost::fusion::cons<typename to_subst_type<T>::type,Sequence >(e,seq);}
+       ){ typedef typename std::conditional<std::is_array<T>::value,std::string,T>::type element;
+    return boost::fusion::cons<element,Sequence>(element(e),seq);}
 
   template <typename T>
   std::list<T>
@@ -883,26 +887,22 @@ namespace scm2cpp
     return ll;
   }
 
-  template<typename Seq1,typename Seq2> 
-  boost::fusion::joint_view<Seq1,Seq2>
-  append(Seq1 & l1, Seq2 & l2
+  // append, reverse and length of tuples: a tuple of its own, with the types of both,
+  // or the other way round, and a number known already
+  template<typename Seq1,typename Seq2> auto
+  append(const Seq1 & l1, const Seq2 & l2
 	 ,typename boost::enable_if<boost::mpl::and_<
 	   boost::fusion::traits::is_sequence<Seq1>
 	   ,boost::fusion::traits::is_sequence<Seq2> >
 	   >::type*  = 0 
-	 ){
-    Seq1 l1b;
-    boost::fusion::copy(l1b,l1);
-    boost::fusion::joint_view<Seq1,Seq2> ll(l1b,l2);
-    return ll;
-  }
-
-  template<typename Seq> 
-  boost::fusion::reverse_view<Seq>
-  reverse(Seq & seq
+	 ){return boost::fusion::as_list(boost::fusion::join(l1,l2)); }
+  template<typename Seq> auto
+  reverse(const Seq & seq
 	 ,typename boost::enable_if<boost::fusion::traits::is_sequence<Seq> >::type*  = 0){
-    return boost::fusion::reverse(seq) ;
+    return boost::fusion::as_list(boost::fusion::reverse(boost::fusion::as_vector(seq)));
   }
+  template<typename Seq> typename boost::enable_if<boost::fusion::traits::is_sequence<Seq>, std::int64_t>::type
+  length(const Seq &){ return boost::fusion::result_of::size<Seq>::value; }
 
   /////////////////////////list end ///////////////////////////////////  
 

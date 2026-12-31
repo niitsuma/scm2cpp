@@ -109,6 +109,8 @@
     (append . "scm2cpp::append")
     (list-ref . "scm2cpp::list_ref")
     (list-tail . "scm2cpp::list_tail")
+    (length . "scm2cpp::length")
+    (reverse . "scm2cpp::reverse")
     ;; An unqualified abs resolves to the integer version from <cstdlib>.
     (abs . "std::abs")
     ;; Characters, strings, conversions, and the vector traversals:
@@ -624,7 +626,7 @@
   ;; the element type of the array V where a kernel can take it, or #f
   (define (cuda-elem-cpptype v)
     (match (cuda-type v)
-      [`(,(or 'make-vector 'make-list) ,_ ,T)
+      [`(make-vector ,_ ,T)
        (let ([c (parameterize ([int64-now (and (memq (orgn v) int64-elem-names) #t)]) (cpptype-elem T))])
          (and (member c '("double" "int" "std::int64_t")) c))]
       [_ #f]))
@@ -1324,12 +1326,9 @@
      [`(make-vector ,N ,V) 
       (c-includes-add "<vector>" )
       (vector-of (cpptype-elem V))]
-     [`(make-list ,(? number? N) ,V) 
-      (c-includes-add "<array>" )
-      (format "std::array<~a,~a>" (cpptype-elem V) N  )]
-     [`(make-list ,N ,V) 
-      (c-includes-add "<vector>" )
-      (vector-of (cpptype-elem V))]
+     [`(make-list ,_ ,V)
+      (c-includes-add "<list>")
+      (format "std::list<~a>" (cpptype V))]
      [`(vector ,params ... )
       (let ((tps (map cpptype-elem params))) 
 	(if (list-all-equal? tps)
@@ -1450,7 +1449,7 @@
   ;; value's own type only when inference has nothing settled.
   (define (vector-elem-cpptype X V)
     (match (list V (expr->type X))
-      [`((make-promise ,_) (,(or 'make-vector 'make-list) ,_ ,T)) (cpptype-elem T)]
+      [`((make-promise ,_) (make-vector ,_ ,T)) (cpptype-elem T)]
       [`(,_ (make-vector ,_ ,(? settled-elem-type? T))) (cpptype-elem T)]
       [_ (sexp->cpptype-elem V)]))
   (define (settled-elem-type? T)		; has C++ a name for T, all of it?
@@ -1589,7 +1588,7 @@
   (define (fill-cpptype-elem V)
     (define (settled t v)
       (match (list t v)
-        [`((make-vector ,n ,t1) (,(or 'make-vector 'make-list) ,_ ,v1)) (list 'make-vector n (settled t1 v1))]
+        [`((make-vector ,n ,t1) (make-vector ,_ ,v1)) (list 'make-vector n (settled t1 v1))]
         [_ (if (eq? t Number) (case (number-kind v) [(double) Double] [(int) Int] [else Number]) t)]))
     (if (symbol? V)
         (sexp->cpptype-elem V)
@@ -2254,7 +2253,7 @@
     (match e
       [`(scm2cpp-unbox ,_) #f]		; the array itself
       [`(,(or 'let 'do 'force) ,_ ...) (container-type? (expr->type e))]	; a closure called on the spot, or a promise
-      [`(,(or 'map 'append 'cons 'cdr 'make-list 'car 'list-ref) ,_ ...) (container-type? (expr->type e))]	; (a stream is none)
+      [`(,(or 'map 'append 'reverse 'cons 'cdr 'list-tail 'make-list 'car 'list-ref) ,_ ...) (container-type? (expr->type e))]	; (a stream is none)
       [`(hash-ref ,_ ,_ ,_) (container-type? (expr->type e))]	; the entry, or what the default makes
       [`(vector-map ,_ ,_) #t]
       [`(,(or 'if 'cond 'begin) ,_ ...) (andmap (lambda (a) (or (fresh-container? a) (returned-container? a))) (vector-arms e))]
@@ -2463,7 +2462,7 @@
       [`(expt ,(? exact-int-operand?) ,(? exact-int-operand?)) 'int]
       [`(,(or '/ 'expt 'exact->inexact 'sqrt 'exp 'log 'sin 'cos 'tan 'asin 'acos 'atan 'floor 'ceiling 'round 'truncate) ,_ ...)
        'double]
-      [`(,(or 'quotient 'remainder 'modulo 'gcd 'lcm 'inexact->exact 'vector-length 'string-length 'hash-count
+      [`(,(or 'quotient 'remainder 'modulo 'gcd 'lcm 'inexact->exact 'vector-length 'string-length 'length 'hash-count
               'char->integer 'bitwise-and 'bitwise-ior 'bitwise-xor 'bitwise-not 'arithmetic-shift) ,_ ...)
        'int]
       [_ (kind-of-type (type-of e))]))
@@ -2485,7 +2484,7 @@
         [_ #f]))
     (define (all-double e)
       (match e
-        [`(,(or 'make-vector 'make-list) ,n ,v) `(make-vector ,n ,(all-double v))]
+        [`(make-vector ,n ,v) `(make-vector ,n ,(all-double v))]
         [`(vector ,v ,vs ...) `(make-vector ,(+ 1 (length vs)) ,(all-double v))]
         [(? (lambda (e) (or (row? e) (and (pair? e) (container-type? (expr->type e)))))) (expr->type e)] ; (a row of an array, too)
         [_ Double]))
@@ -2527,7 +2526,7 @@
                      [(int64-now) "<std::int64_t>"]
                      [else "<int>"])
                (string-join (map (lambda (x) (if elem (cexp-of-type x elem) (cliteral x double?))) (cons E1 Es)) ","))]
-      [`(,(or 'make-vector 'make-list) ,_ ,_)
+      [`(make-vector ,_ ,_)
        #:when double?
        (cexp-typed e (all-double e))]
       [`(,(or 'if 'cond 'begin 'scm2cpp-box) ,_ ...)
@@ -2538,7 +2537,7 @@
   (define (literal-double? e)
     (match e
       [`(vector ,es ...) (ormap literal-double? es)]
-      [`(,(or 'make-vector 'make-list) ,_ ,v) (literal-double? v)]
+      [`(make-vector ,_ ,v) (literal-double? v)]
       [_ (eq? (number-kind e) 'double)]))
   ;; does the vector type T hold doubles, in its rows if it has rows?
   (define (holds-doubles? t)
@@ -2774,13 +2773,10 @@
      [`(cons ,A ,D)
       #:when (stream-element (type-by-itself expr))
       (cstream A D (stream-element (type-by-itself expr)))]
-     [(or `(make-vector ,(? number? N) ,V)
-	  `(make-list ,(? number? N) ,V))
+     [`(make-vector ,(? number? N) ,V)
       (c-includes-adds (list "<array>" "\"scm2cpp.hpp\""))
       (format "scm2cpp::filled_array<~a,~a>(~a)"  (fill-cpptype-elem V) N (cowned V) )]
-     [(or
-       `(make-vector ,N ,V)
-       `(make-list ,N ,V))
+     [`(make-vector ,N ,V)
       (c-includes-add "<vector>")
       ;; The extent is an expression -- (* n n) reaches here from a
       ;; make-vector in return position -- so it must go through cexp;
@@ -2794,7 +2790,7 @@
      ;; undefined function vector(...).
      ['(vector) (cexp-typed expr (expr->type expr))]
      [`(vector ,_ ,_ ...) (cliteral expr (literal-double? expr))]
-     [`(,(or 'cons 'append) ,_ ,_ ...)
+     [`(,(or 'cons 'append 'reverse 'make-list) ,_ ,_ ...)
       #:when (widest-element expr)
       (clist expr (widest-element expr))]
      ;; Build a (list e ...) value. std::list rather than std::vector, because
@@ -2867,32 +2863,41 @@
       [`(list ,es ...) (map element-type es)]
       [`(cons ,a ,d) (cons (element-type a) (element-types d))]
       [`(append ,ls ...) (append-map element-types ls)]
+      [`(reverse ,l) (reverse (element-types l))]
+      [`(make-list ,_ ,x) (list (element-type x))]
       [`(cdr (list ,_ ,es ..1)) (map element-type es)]
       [`(cdr ,(app expr->type (and (? tuple?) `(list ,_ ,ts ..1)))) ts]
       [`(cdr ,l) (element-types l)]
       [`(if ,_ ,a ,b) (append (element-types a) (element-types b))]
       [`(begin ,_ ... ,x) (element-types x)]
       [_ (match (expr->type e) [`(list ,ts ...) ts] [_ '(#f)])]))
+  (define list-makers '(list cons append reverse make-list))
   (define (element-type e)
-    (define elem (and (pair? e) (memq (car e) '(list cons append)) (widest-element e)))
+    (define elem (and (pair? e) (memq (car e) list-makers) (widest-element e)))
     (cond [elem (list 'list elem)]
 	  [else (case (number-kind e) [(double) Double] [(int) Int] [else (settled-type e env-type-local)])]))
   (define (widest ts)			; what all of the types TS go into, #f if nothing does
     (define (wider a b)
       (match* (a b)
-	[((list 'list a) (list 'list b)) (let ([t (wider a b)]) (and t (list 'list t)))]
+	[((app list-element (? values a)) (app list-element (? values b))) (let ([t (wider a b)]) (and t (list 'list t)))]
+	[(`(make-vector ,n ,a) `(make-vector ,m ,b)) (let ([t (wider a b)]) (and t `(make-vector ,(if (equal? n m) n 'unsized) ,t)))]
 	[(_ _) (cond [(equal? (cpptype a) (cpptype b)) a]
 		     [(and (kind-of-type a) (kind-of-type b)) (if (eq? (kind-of-type a) 'double) a b)]
 		     [else #f])]))
-    (and (pair? ts) (andmap settled-elem-type? ts) (foldl wider (car ts) (cdr ts))))
+    (and (pair? ts) (andmap settled-elem-type? ts) (for/fold ([w (car ts)]) ([t (cdr ts)]) (and w (wider t w)))))
   (define (widest-element e) (widest (element-types e)))
+  ;; ... where E is a choice between lists that by themselves are of several types
+  ;; in C++, (if c (list 1 2) (list 1.5)): no operands of its ?:
+  (define (choice-element e)
+    (define t (and (pair? e) (memq (car e) '(if cond begin)) (widest-element e)))
+    (and t (ormap (lambda (a) (not (equal? (cpptype (expr->type a)) (cpptype (list 'list t))))) (vector-arms e)) t))
   ;; ... as F takes them, where the list L is made for it to go through
   (define (gone-through L F)
     (define taken
       (match F
 	[(or `(lambda (,p) ,_ ...) `(let ((,_ (lambda (,p) ,_ ...))) ,(? symbol?))) (vtype p)]
 	[_ (match (and (symbol? F) (vtype F)) [`(lambda (,t) ,_) t] [_ #f])]))
-    (if (and (pair? L) (memq (car L) '(list cons append)) (settled-elem-type? taken)) taken (widest-element L)))
+    (if (and (pair? L) (memq (car L) list-makers) (settled-elem-type? taken)) taken (widest-element L)))
   ;; The list E as a std::list of elements of the type T.  What makes a list
   ;; makes that one; one of narrower numbers that is there, or a tuple, is
   ;; copied into one.
@@ -2907,6 +2912,8 @@
       [`(cons ,a ,d) (format "scm2cpp::cons (~a , ~a)" (clist-element a t cexp-of-type) (clist d t))]
       [`(append ,l) (clist l t)]
       [`(append ,a ,ls ...) (format "scm2cpp::append (~a , ~a)" (clist a t) (clist `(append ,@ls) t))]
+      [`(reverse ,l) (format "scm2cpp::reverse (~a)" (clist l t))]
+      [`(make-list ,n ,x) (format "std::list<~a>(~a,~a)" elem (cexp n) (clist-element x t))]
       [`(if ,c ,a ,b) (format "( ( ~a ) ? (~a) : (~a) )" (cexp c) (clist a t) (clist b t))]
       [`(begin ,x) (clist x t)]
       [`(begin ,ss ... ,x) (format "([&]{ ~a; return ~a; }())" (cexp-statements ss) (clist x t))]
@@ -2952,8 +2959,7 @@
   ;; A variable, declared with its type and initialiser.
   (define (cexp-definition expr)
     (match expr
-     [(or `(define ,(? symbol? X) (make-vector ,(? number? N) ,V))
-	  `(define ,(? symbol? X) (make-list ,(? number? N) ,V)))
+     [`(define ,(? symbol? X) (make-vector ,(? number? N) ,V))
       ;; (one that is given a vector of another length later is a std::vector, below)
       #:when (not (match (vtype X) [`(make-vector ,n ,(? settled-elem-type?)) (and (serial-vectors?) (not (number? n)))] [_ #f]))
       ;; The vector representation follows the back end. Thrust needs the data
@@ -2992,9 +2998,7 @@
 		(vector-elem-cpptype X V) N (cexp X)
 		(vector-elem-cpptype X V) N (cexp-typed V (elem-type-of X)) )])
       ]
-     [(or 
-       `(define ,(? symbol? X) (make-vector ,N ,V))
-       `(define ,(? symbol? X) (make-list ,N ,V)))
+     [`(define ,(? symbol? X) (make-vector ,N ,V))
       (c-includes-add "<vector>")
       ;; N is an expression here, not a literal, and must be translated;
       ;; it reached the output as a raw s-expression before.
@@ -3047,9 +3051,9 @@
       #:when (match (expr->type L) [`(list ,ts ..1) (and (< N (length ts)) (several-types? ts))] [_ #f])
       (c-includes-add "<boost/fusion/include/list.hpp>")
       (format "boost::fusion::at_c<~a>(~a)" N (cuda-vectors-in L (cexp L)))]
-     [`(list-ref ,(and L `(list ,_ ,_ ...)) ,N)
+     [`(,(and op (or 'list-ref 'list-tail)) ,(and L `(list ,_ ,_ ...)) ,N)
       #:when (widest-element L)
-      (format "scm2cpp::list_ref (~a , ~a)" (cuda-vectors-in L (clist L (widest-element L))) (cexp N))]
+      (format "~a (~a , ~a)" (cpp-function-name-in-correspond-alist op) (cuda-vectors-in L (clist L (widest-element L))) (cexp N))]
      [`(,(and op (or 'map 'for-each)) ,F ,L)
       #:when (gone-through L F)
       (format "~a (~a , ~a)" (cpp-function-name-in-correspond-alist op) (cexp F) (cuda-vectors-in L (clist L (gone-through L F))))]
@@ -3067,7 +3071,9 @@
       (format "~a (~a)"
 	      (cpp-function-name-in-correspond-alist f)
 	      (string-join (for/list ([e E] [i (in-naturals)])
-			     (cond [(< i functions) (cexp e)] [(itself? e) (cvector e #f)] [else (cuda-vectors-in e (cexp e))]))
+			     (cond [(< i functions) (cexp e)]
+				   [(itself? e) (cvector e #f)]
+				   [else (cuda-vectors-in e (cond [(choice-element e) => (lambda (t) (clist e t))] [else (cexp e)]))]))
 			   " , "))]
      [_ #f]))
 
@@ -4806,6 +4812,18 @@
                "boost::fusion::make_list(v,(2*n),\"ab\")" "boost::fusion::at_c<1>(r)")
   (check-texts "(define (f c x) (let ((p (if c (list 1 \"a\") (list x \"bc\")))) (car p))) (define (main) (display (f #t 0.5)) 0)"
                "(boost::fusion::list< double,std::string >(1,\"a\")) : (boost::fusion::list< double,std::string >(x,\"bc\"))")
+  ;; ... so are what reverse and make-list give, and a choice between lists of several types
+  (check-texts (string-append "(define (f c x) (let* ((l (list 1 2 3)) (r (reverse l)) (p (reverse (list 1 \"a\" x))) (m (make-list 4 x)))"
+                              " (+ (length r) (car p) (length (if c (list 1 2) (list x))) (car (reverse (append l m))) (car (list-tail (list 1 x) (length m))))))"
+                              " (define (main) (display (f #t 0.5)) 0)")
+               "std::list< std::int64_t > r = scm2cpp::reverse (l);"
+               "boost::fusion::list< double,std::string,std::int64_t > p = scm2cpp::reverse (boost::fusion::make_list(1,\"a\",x));"
+               "std::list< double > m = std::list<double>(4,x);"
+               "scm2cpp::length (( ( c ) ? (std::list<double>{1,2}) : (std::list<double>{x}) ))"
+               "scm2cpp::reverse (scm2cpp::append (scm2cpp::list_as<double >(l) , m))"
+               "scm2cpp::list_tail (std::list<double>{1,x} , scm2cpp::length (m))")
+  (check-texts "(define (f v) (let ((r (reverse (list v 2)))) (vector-ref (cadr r) 0))) (define (main) (display (f (vector 0.5))) 0)"
+               "boost::fusion::list< std::int64_t,std::array<double,1> > r")
   (check-regexp-match #rx"a list of .String Double. is gone through"
                       (said "(define (f i) (let ((r (list \"a\" 2.5))) (list-ref r i))) (define (main) (display (f 1)) 0)"))
   ;; a place that is given vectors of several lengths is a std::vector, others stay arrays;

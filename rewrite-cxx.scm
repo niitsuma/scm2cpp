@@ -2335,7 +2335,7 @@
 ;;[ja] 値として使う or は、C++ の || では真偽値になってしまうので if に直す。
 (define arithmetic-heads
   '(+ - * / quotient remainder modulo max min abs expt sqrt exp log sin cos tan atan floor ceiling
-    round truncate exact->inexact inexact->exact gcd lcm vector-length string-length
+    round truncate exact->inexact inexact->exact gcd lcm vector-length string-length length hash-count
     bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift))
 (define (value-or prog)
   ;; the functions whose every result is plainly a number
@@ -2651,6 +2651,7 @@
     (match x
       [(? symbol?) (and put? (or (hash-ref vectors x #f) (hash-ref lists x #f)) #t)]
       [(list* (? puts-all?) es) (ormap (lambda (e) (copies? e #t)) es)]
+      [(list* (or 'list-tail 'reverse) l _) (copies? l put?)]
       [(list* (or 'map 'vector-map) (list 'lambda _ _ ... e) _) (copies? e #t)]
       [(list 'if _ a b) (or (copies? a put?) (copies? b put?))]
       [(list* 'begin es) (copies? (last es) put?)]
@@ -3176,6 +3177,8 @@
   (define (kept . forms) (cdr (run (cons 'begin forms))))
   (define-syntax-rule (check-kept (before ...) after ...) (check-equal? (kept 'before ...) '(after ...)))
   (check-kept ((define (f x) (cond ((> x 1)) ((or (< x -1) (= x 0))) (else #f)))) (define (f x) (cond ((> x 1) #t) ((or (< x -1) (= x 0)) #t) (else #f))))
+  (check-kept ((define (f c l h) (+ (or (and c (length l)) 0) (or (and c (hash-count h)) 1))))
+	      (define (f c l h) (+ (if c (length l) 0) (if c (hash-count h) 1))))
   (check-match (kept '(define (f x) (cond ((> x 1) 2) ((g x)) ((h x) 3))))
 	       (list `(define (f x) (cond ((> x 1) 2) (else (let ((,t (g x))) (cond (,t ,t) ((h x) 3))))))))
   (check-match (kept '(define (f x) (cond ((g x)) (else 3)))) (list `(define (f x) (let ((,t (g x))) (cond (,t ,t) (else 3))))))

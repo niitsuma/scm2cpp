@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=480 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 413)
+$ ./run-tests.sh                         # PASS=483 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 416)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -283,8 +283,8 @@ memo-propose: accepted -> faster.scm
 `define`、`lambda`、`let`、名前付き `let`、`letrec`、`if`、`cond`、`when`、
 `unless`、`begin`、`do`、`set!`、マクロ(`define-macro`、`define-syntax`)、
 `vector-ref`、`vector-set!`、`vector-length`、`make-vector`、`list`、
-`make-list`、`list-ref`、`car`、`cdr`、`cons`、`'()`、`null?`、`pair?`、
-`append`、`map`、`for-each`、`display`、`newline`、
+`make-list`、`list-ref`、`list-tail`、`length`、`reverse`、`car`、`cdr`、
+`cons`、`'()`、`null?`、`pair?`、`append`、`map`、`for-each`、`display`、`newline`、
 `string-append`、`not`、`zero?`、数値演算子と比較、通常の初等超越関数、
 `delay`/`force` と遅延ストリーム、`make-hash`、`hash-ref`、`hash-set!`、
 `hash-has-key?`、`hash-count`。引数の数が決まっているものは、`(map car rows)` や
@@ -348,14 +348,16 @@ return でも例外でも実行されます。
 1 つなので、片方がもう片方に変わるか、コンパイルできません。その場合は警告が出ます。ただし、
 本体の途中の文として書いた `if` のように、値を使わないものは数えません。
 
-`map`、`for-each`、ループでたどるリスト、`cons` や `append` で作るリスト、長さの
-違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`std::list<T>`)で、
+`map`、`for-each`、ループでたどるリスト、`cons`・`append`・`make-list` で作るリスト、
+長さの違うリストと同じ場所に置かれるリストは、要素の型が 1 つ(`std::list<T>`)で、
 要素に実数が 1 つでもあれば double です。`car`、`cdr`、`(list-ref l 1)` で取り出す
 だけのリストには、数と文字列とベクタを並べて入れられます(`boost::fusion::list`)。
 複数の値を返すのにも使えます。その `cdr` を変数に置く、返す、たどるときは、要素の型が
 1 つのリストになります(`(cdr (list "a" 1 2.5))` は double のリスト)。整数のリストへの `cons` は新しいリストを作り(必要なら
-double の)、もとのリストは整数のままです。文字列と数の混じったリストをたどると、
-警告が出て、C++ はコンパイルできません(`probe/patterns-lists.scm`)。
+double の)、もとのリストは整数のままです。`reverse` も新しいリストを作りますが、中のベクタは
+もとのリストのものと同じです。文字列と数の混じったリストの `reverse` は、2 つを逆の順に持ちます。
+そのようなリストをたどると、警告が出て、C++ はコンパイルできません(`probe/patterns-lists.scm`、
+`probe/patterns-lists-2.scm`)。
 
 空リスト `'()` の要素の型は、同じ場所に来るほかのリストから決まります。
 `(if (= n 0) '() (cons n (down (- n 1))))` なら整数のリスト、`'()` で始めた変数に
@@ -636,7 +638,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=480 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=483 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ
@@ -781,7 +783,8 @@ Lisp 演算子を与えるので、`car`、`cdr`、`cons`、`list-ref` が
 
     std::vector    std::list    std::array    boost::fusion::list
 
-に適用でき、`std::pair` はコンスセルとして扱われます。`eq?`、`eqv?`、
+に適用でき、`std::pair` はコンスセルとして扱われます。`append`、`length`、`reverse` は
+`std::list` と `boost::fusion::list` を受け取ります。`eq?`、`eqv?`、
 `equal?`、`quote` と記号演算も提供されます。`eq?` は、数なら型によらず値で、
 それ以外は場所で比べます。ベクタの場所は要素のある場所なので、見方(`span`)も
 同じベクタです。

@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=480 FAIL=0 (413 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=483 FAIL=0 (416 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -309,8 +309,8 @@ refused here, told that its cost still grows like the original's.
 `define`, `lambda`, `let`, named `let`, `letrec`, `if`, `cond`, `when`,
 `unless`, `begin`, `do`, `set!`, macros (`define-macro`, `define-syntax`),
 `vector-ref`, `vector-set!`, `vector-length`, `make-vector`, `list`,
-`make-list`, `list-ref`, `car`, `cdr`, `cons`, `'()`, `null?`, `pair?`,
-`append`, `map`, `for-each`, `display`, `newline`,
+`make-list`, `list-ref`, `list-tail`, `length`, `reverse`, `car`, `cdr`,
+`cons`, `'()`, `null?`, `pair?`, `append`, `map`, `for-each`, `display`, `newline`,
 `string-append`, `not`, `zero?`, the numeric operators and comparisons, the
 usual transcendental functions, `delay`/`force` and delayed streams,
 `make-hash`, `hash-ref`, `hash-set!`, `hash-has-key?`, `hash-count`.  One that
@@ -386,18 +386,20 @@ turns the one into the other or does not compile, and a warning says so,
 unless nobody takes the value, as that of an `if` among the statements of a
 body.
 
-A list that `map`, `for-each` or a loop goes through, that `cons` or
-`append` makes, or that stands where one of another length does, has one
-type of element, `std::list<T>`: doubles, as soon as one of the elements
-is a real.  A list that is only taken apart, by `car`, `cdr` or
+A list that `map`, `for-each` or a loop goes through, that `cons`,
+`append` or `make-list` makes, or that stands where one of another length
+does, has one type of element, `std::list<T>`: doubles, as soon as one of
+the elements is a real.  A list that is only taken apart, by `car`, `cdr` or
 `(list-ref l 1)`, may hold a number, a string and a vector side by side
 (`boost::fusion::list`), and is a way to return several values; its `cdr`
 is a list with one type of element where it is kept, returned or gone
 through, so `(cdr (list "a" 1 2.5))` is one of doubles.  `cons` onto a list
 of integers makes a new list, of doubles if need be, and the old one keeps its
-integers.  A list with a string and a number in it that
-is gone through all the same gets a warning, and C++ that does not
-compile (`probe/patterns-lists.scm`).
+integers.  `reverse` gives a new list, too, whose vectors are those of the
+old one; that of a list with a string and a number in it holds the two the
+other way round.  Such a list that is gone through all the same gets a
+warning, and C++ that does not compile (`probe/patterns-lists.scm`,
+`probe/patterns-lists-2.scm`).
 
 The empty list `'()` is a list of what the lists have that stand where it
 does: of integers in `(if (= n 0) '() (cons n (down (- n 1))))`, of reals
@@ -714,7 +716,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=480 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=483 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs
@@ -875,7 +877,8 @@ Lisp operators over the usual C++ containers, so that `car`, `cdr`, `cons` and
 
     std::vector    std::list    std::array    boost::fusion::list
 
-with `std::pair` treated as a cons cell. `eq?`, `eqv?`, `equal?`, `quote` and
+with `std::pair` treated as a cons cell; `append`, `length` and `reverse` take
+a `std::list` or a `boost::fusion::list`. `eq?`, `eqv?`, `equal?`, `quote` and
 the symbol operations are provided as well. `eq?` compares numbers by their
 values, whatever their types, and other things by where they are; a vector
 is where its elements are, so that a view of it is the same vector:
