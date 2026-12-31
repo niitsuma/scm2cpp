@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=492 FAIL=0 (422 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=495 FAIL=0 (425 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -406,13 +406,25 @@ A list with one type of element shares its elements with the lists made from
 it, as in Scheme: `(cons x l)` has `l` itself behind `x`, `(cdr l)` is what
 stands behind the first of `l`, and another name, a parameter or a table gets
 the list, not a copy of it.  `cons`, `cdr` and `length` take no longer where
-the list is longer, and `append` copies all but its last list.  A `do`, or a
-named `let` of the form `(let loop ((l l) (s 0)) (if (null? l) s (loop (cdr l)
-(+ s (car l)))))`, is a `for` or a `while` in C++ and goes through a list of any
-length.  A function that calls itself for every element needs the stack for
-all of them, and so does a named `let` of another form, which is such a
-function in C++; the usual 8 MB are enough for some 50,000
+the list is longer, and `append` copies all but its last list
 (`probe/patterns-lists-3.scm`).
+
+A `do` is a `for` in C++, and a named `let` that asks for its next round only at
+the end of one -- in an arm of an `if` or a `cond`, last in a `when`, a `let` or a
+`begin`, or from another loop that stands there -- is a `while`:
+
+```scheme
+(let loop ((l l) (few '()) (many '()))
+  (cond ((null? l) (list few many))
+        ((< (car l) k) (loop (cdr l) (cons (car l) few) many))
+        (else (loop (cdr l) few (cons (car l) many)))))
+```
+
+Such a loop goes through a list of any length (`probe/patterns-rounds.scm`).  A
+function that calls itself for every element needs the stack for all of them,
+and so does a named `let` that does something with what its next round gives,
+`(+ 1 (loop (cdr l)))`, which is such a function in C++; the usual 8 MB are
+enough for some 50,000.
 
 The empty list `'()` is a list of what the lists have that stand where it
 does: of integers in `(if (= n 0) '() (cons n (down (- n 1))))`, of reals
@@ -513,9 +525,10 @@ another, and it is never freed.
 
 Not supported: continuations, general tail-call elimination, arbitrary
 heap-allocated recursive data beyond the provided list and stream types, and
-the parts of R7RS outside the above.  Mutual recursion in tail position
-does not grow the stack only when the C++ compiler turns the calls into
-jumps, which g++ does at `-O2` and above.
+the parts of R7RS outside the above.  A function made by `define` that calls
+itself in tail position, or two that call each other, do not grow the stack
+only when the C++ compiler turns the calls into jumps, which g++ does at `-O2`
+and above; a loop written as a named `let` is one in any case.
 
 A promise is a memoising callable, and a vector of promises is a lazy
 table: `(make-vector n (delay 0))` filled with `(delay ..)` cells whose
@@ -729,7 +742,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=492 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=495 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

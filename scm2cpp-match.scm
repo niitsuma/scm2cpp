@@ -836,15 +836,16 @@
     (match s
       [`(begin ,_ ...) 0]
       [`(let ,(? list? bs) ,_ ...) `(let ,bs 0)]
-      ;; a function object, its statements with their own brackets
-      [`(let ,(? symbol?) ((,_ ,inits) ...) ,_ ...) #:when (not (while-form? s)) `(begin ,@inits)]
+      ;; a loop, or a function object: its statements have their own brackets
+      [`(let ,(? symbol?) ((,_ ,inits) ...) ,_ ...) `(begin ,@inits)]
       [`(do ,(? list? bs) ,(? list? pred) ,E ...)
        (if (cuda-kernel-plan bs pred E) `(begin ,(cadar bs) ,(car pred)) `(do ,bs ,pred))]
       [`(,(or 'if 'when 'unless) ,c ,_ ...) c]
       [`(cond (,cs ,_ ...) ...) (cons 'begin (remq 'else cs))]
       [_ s]))
   ;; Bracket the statement S, whose translation THUNK produces; TAIL says
-  ;; it is the function's last (nothing may follow a return).  A statement
+  ;; it is the function's last (nothing may follow a return), or, 'round, the
+  ;; last one in a round of a loop.  A statement
   ;; that keeps the device busy marks what it writes beforehand -- the
   ;; host copies are good and the device's stale from there on, as after
   ;; every device call inside it -- and so does a returned value.  A row
@@ -874,7 +875,7 @@
               [need (cuda-calls "need_host" used)]
               [written (cuda-written-in part)]
               [wrote (cuda-calls "wrote_host" written)]
-              [after? (and (or (not tail) (returns-nothing?))
+              [after? (and (or (not tail) (and (eq? tail #t) (returns-nothing?)))
                            (or (not dev?) (and (eq? head s) (not (cuda-device-call? s)))))]
               [was cuda-resync]
               [was-after cuda-marked-after])
@@ -981,17 +982,10 @@
             (not (regexp-match? (regexp (string-append "& " (regexp-quote (cname v)) " =")) decl)))
        (format "~a; ~a" decl (cuda-runtime-call "fresh" v))]
       [else decl]))
-  ;; The parts ES of a loop in an expression (a while), its variables VS:
-  ;; what the device does in them gives back the arrays that they use, the
-  ;; loop's own among them.  LAST is the loop's value, after which it uses none.
-  ;;[ja] 式の中のループの部分 ES。中でデバイスが動いた後に取り戻す配列に、ループの変数 VS の配列も入れる。
-  (define (cuda-in-loop vs es last thunk)
-    (cond
-      [(and (cuda-mode?) cuda-sync-active (not in-cuda-kernel) (ormap cuda-array? vs))
-       (let ([part (cuda-host-part (cons 'begin es))] [was cuda-resync])
-         (set! cuda-resync (cuda-resync-of last (cuda-arrays-in part) (cuda-written-in part)))
-         (begin0 (thunk) (set! cuda-resync was)))]
-      [else (thunk)]))
+  ;; Does the host evaluate E, whichever arrays are on the device, with nothing before it?
+  (define (cuda-idle? e)
+    (or (not (and (cuda-mode?) cuda-sync-active (not in-cuda-kernel)))
+	(not (or (cuda-contains-device? e) (pair? (cuda-given-boxes e)) (pair? (cuda-arrays-in (cuda-host-part e)))))))
   ;; The test, the steps and the result of a loop run on the host after
   ;; its body E, written by THUNK, which may have left their arrays on the
   ;; device.
@@ -1124,10 +1118,11 @@
       (spell-anew! (car b))))
   (define (spell-anew! v)
     (define base (cname v))
-    (let loop ([k 2])
-      (define name (format "~a_~a" base k))
-      (cond [(or (hash-ref names-in-program name #f) (member name spelled-here)) (loop (+ k 1))]
-	    [else (hash-set! spelled-anew v name) (set! spelled-here (cons name spelled-here))])))
+    (define name (unused-name (format "~a_2" base) base 3))
+    (hash-set! spelled-anew v name)
+    (set! spelled-here (cons name spelled-here)))
+  (define (unused-name name [base name] [k 2]) ; NAME, or BASE_k .. if there is one of that name
+    (if (or (hash-ref names-in-program name #f) (member name spelled-here)) (unused-name (format "~a_~a" base k) base (+ k 1)) name))
   (define spelled-here '())		; the new names in the top-level form being written
   (define names-in-program
     (let ([h (make-hash)])
@@ -1461,15 +1456,7 @@
       [_ (and (assoc T ctype-alist) #t)]))
   ;; A fill value that is itself a make-vector, written at element type T
   ;; (nested tables: the inner literal 0 would make each row int).
-  ;; Under thrust and gpu a vector is another representation; omp keeps
-  ;; the serial one, so the typed fill applies there too (without it a
-  ;; nested fill took its literal's type: a double table's rows were
-  ;; std::vector<std::int64_t>, which does not convert).
-  ;;[ja] thrust と gpu ではベクタの表現が別。omp は逐次と同じ表現なので
-  ;;[ja] 型付きの埋め込みを使う(使わないと入れ子の埋め込みがリテラルの型に
-  ;;[ja] なり、double の表の行が std::vector<std::int64_t> になって変換できない)。
-  (define (serial-vectors?)
-    (not (parallel-mode? "thrust" "gpu" "acc")))
+  ;;[ja] 要素の型 T で書く make-vector の埋め草。入れ子の表では、内側のリテラルの 0 が行を整数の配列にしてしまう。
   (define (cexp-typed V T [kept? #t])	; KEPT?: in a place of the type T, not only handed over, which a view does
     (goes-to! V T)
     (match (list V T)
@@ -1485,25 +1472,23 @@
        #:when (not (or kept? (equal? (cpptype (vtype V)) (cpptype T))))
        (format "~a(~a)" (cpptype T) (cexp V))]
       [`((make-vector ,(? number? N) ,V2) (make-vector ,n ,(? settled-elem-type? T2)))
-       #:when (and (serial-vectors?) (or (number? n) (not kept?)))
+       #:when (or (number? n) (not kept?))
        (c-includes-adds (list "<array>" "\"scm2cpp.hpp\""))
        (format "scm2cpp::filled_array<~a,~a>(~a)" (cpptype-elem T2) N (cexp-typed V2 T2))]
       [`((make-vector ,N ,V2) (make-vector ,_ ,(? settled-elem-type? T2)))
-       #:when (serial-vectors?)
        (c-includes-add "<vector>")
        (format "~a(~a,~a)" (vector-of (cpptype-elem T2)) (cexp N) (cexp-typed V2 T2))]
       [`((vector) (make-vector ,n ,(? settled-elem-type?)))
-       #:when (serial-vectors?)
        (c-includes-add (if (number? n) "<array>" "<vector>"))
        (format (if (number? n) "~a{}" "~a()") (cpptype T))]
       [`((vector ,Es ..1) (make-vector ,n ,(? settled-elem-type? T2)))
-       #:when (and (serial-vectors?) (elements-by-type? V T))
+       #:when (elements-by-type? V T)
        (c-includes-adds (list "<boost/array.hpp>" "\"scm2cpp.hpp\""))
        (format (if (or (number? n) (not kept?)) "~a" (format "scm2cpp::held_as<~a>(~~a)" (cpptype T)))
 	       (format "scm2cpp::make_array~a(~a)" (match T2 [`(,(or 'lambda 'scm2cpp-box) ,_ ...) (format "<~a>" (cpptype T2))] [_ ""])
 		       (str-j (map (lambda (e) (cexp-of-type e T2)) Es) ",")))]
       [`(,(? (lambda (v) (not (or (and (symbol? v) (view-name? v) (eq? (one-length (list v)) 'open)) (retyped-arms? v T kept?))))) (make-vector ,(? (lambda (n) (not (number? n))) n) ,(? settled-elem-type?)))
-       #:when (and kept? (serial-vectors?)
+       #:when (and kept?
 		   (match (expr->type V)
 		     [`(make-vector ,(? number?) ,_) #t]
 		     [`(make-vector ,(? symbol? m) ,_) #:when (not (eq? m 'unsized)) #f]
@@ -1574,7 +1559,6 @@
     (match* (e t)
       [(`(scm2cpp-box ,e) `(scm2cpp-box ,t)) (retyped-arms? e t kept?)]
       [(`(,(or 'if 'cond 'begin) ,_ ...) _)
-       #:when (serial-vectors?)
        (define arms (vector-arms e))
        (and (or kept? (ormap makes-vector? arms)
 		(and (vector-type? (match t [`(scm2cpp-box ,t) t] [_ t])) (not (andmap names-vector? arms))))
@@ -2018,19 +2002,6 @@
 	      [`(let ((,l (lambda () ,es ...))) ,l2) #:when (eq? l l2) (closure es)]
 	      [_ (cexp d)])))
 
-  ;; Is the named let E of the shape that is written as a while, below?
-  (define (while-form? e)
-    (match e
-      [`(let ,(? symbol? NAME) ((,VS ,IS) ...) (if ,TEST (,NAME . ,_) ,FINAL))
-       (and (pair? VS) (by-rounds? e)
-	    (andmap (lambda (v)
-		      (let ([t (vtype v)])
-			(or (pair? t)
-			    (and (symbol? t)
-				 (regexp-match? #px"^(Double|Int|Bool|Char|String|Number|Float)"
-						(symbol->string t))))))
-		    VS))]
-      [_ #f]))
   ;;[ja] cexp の補助で、局所的に α 変換して自由変数を求めてから訳す
   ;;[ja] 式の担当。値位置の cond と let はクロージャ struct にして前置文
   ;;[ja] に積み、lambda はヘッダか関数前置に出し、値を持つ名前付き let
@@ -2103,63 +2074,12 @@
 	      (add-pre-cfun-semi (str-a (types->ctemplatedef-names open-types) text)))
 	  (str-a (cname L) (if (null? open-types) "" (format "< ~a >" (str-j open-types ",")))
 		 "(" (str-j (map cname freevars1) ",") ")")]
-	 ;; The accumulator loop, in whatever position:
-	 ;;   (let NAME ((v init) ...) (if TEST (NAME step ...) FINAL))
-	 ;; A while inside an immediately-invoked lambda gives it a value, so
-	 ;; the result-carrying loops the statement-position do cannot take --
-	 ;; every Sinkhorn-style reduction is one -- stop being recursive
-	 ;; functors, where each iteration was a call. The steps land in
-	 ;; temporaries first, so that each is computed against the old values
-	 ;; exactly as the recursive call's arguments are; FINAL may be any
-	 ;; expression free of NAME, including a call to an enclosing loop.
-	 ;; When the loop's type is void -- FINAL there for its effect, an
-	 ;; mset! ending a reduction -- FINAL is emitted as a statement, since
-	 ;; return with a void operand is not C++.
-	 [`(let ,(? symbol? NAME) ((,VS ,IS) ...) (if ,TEST ,CALL ,FINAL))
-	  #:when (while-form? expr-local)
-	  (let* ([ret-t (let ([ft (vtype NAME)])
-			  (if (and (pair? ft) (eq? (car ft) 'lambda)) (last ft) #f))]
-		 ;; (a compound type is no expression to look up)
-		 [ret-c (cond [(not ret-t) "double"] [(pair? ret-t) (cpptype ret-t)] [else (sexp->cpptype ret-t)])]
-		 [stepped (filter-map (lambda (v stp) (and (not (eq? v stp)) (list v (gensym (string->symbol (format "~a_next" (cname v)))) stp))) VS (cdr CALL))]
-		 [parts (list* TEST FINAL (cdr CALL))]
-		 [views (loop-views VS (map list IS (cdr CALL)) parts)]
-		 [type (lambda (v) (cloop-type views v))]
-		 ;; --cuda: a new array, or one where another was (cuda-declared)
-		 [fresh (lambda (vs) (if cuda-sync-active (cuda-calls "fresh" (filter (lambda (v) (and (cuda-new-array? v) (not (assq v views)))) vs)) ""))])
-	    (define (in-loop thunk [last #f]) (in-loop-head VS (lambda () (cuda-in-loop VS parts last thunk))))
-	    (for ([v views]) (view! (car v)))
-	    (string-append
-	     (format "([&]() -> ~a { " ret-c)
-	     (cloop-holders views)
-	     ;; an init may read the outer variable of a loop variable's
-	     ;; name: every init is evaluated before any is declared
-	     (if (mentions-cname? IS (map cname VS))
-		 (string-append
-		  (apply string-append
-			 (map (lambda (v i) (format "~a ~a_nl_init = ~a; " (if (assq v views) (type v) "auto") (cname v)
-						    (cloop-value views v i)))
-			      VS IS))
-		  (apply string-append
-			 (map (lambda (v) (format "~a ~a = ~a_nl_init; " (type v) (cname v) (cname v)))
-			      VS)))
-		 (apply string-append
-			(map (lambda (v i) (format "~a ~a = ~a; " (type v) (cname v) (cloop-value views v i)))
-			     VS IS)))
-	     (fresh VS)
-	     (format "while (~a) { " (in-loop (lambda () (cexp TEST))))
-	     (apply string-append
-		    (in-loop (lambda ()
-			       (map (match-lambda [(list v tmp stp) (format "~a ~a = ~a; " (type v) (cname tmp) (cloop-value views v stp))]) stepped))))
-	     (apply string-append
-		    (map (match-lambda [(list v tmp _) (format "~a = ~a; " (cname v) (cname tmp))]) stepped))
-	     (fresh (map car stepped))
-	     "} "
-	     (in-loop (lambda ()
-			(if (equal? ret-c "void")
-			    (format "~a ; })()" (cexp FINAL))
-			    (format "return ~a; })()" (cresult FINAL ret-t))))
-		      FINAL)))]
+	 ;; A loop in the middle of an expression is in a closure called on the
+	 ;; spot, whose end it is.
+	 [`(let ,(? symbol? f) ,_ ,_ ...)
+	  #:when (closed-loop-type expr-local)
+	  (define t (closed-loop-type expr-local))
+	  (format "([&]() -> ~a ~a)()" (cpptype t) (in-braces (closure-body (list expr-local) t '() (hash-keys view-names) #:value? #f)))]
 	 [`(let ,(? symbol? v) (,V ...) ,E ... )  ;;named let
 	  (set! env-alpha-inv (alist-cons-update v v env-alpha-inv))
 	  (let ((lambda-name (gensym v ))
@@ -2815,8 +2735,7 @@
 				     (cexp-typed V (elem-type-of X)))]
      ;; the rows of an array, or a vector that is chosen; numbers need no more than the call
      [`(vector-fill! ,X ,V)
-      #:when (and (serial-vectors?)
-		  (match* (X (elem-type-of X)) [((list* (or 'if 'cond 'begin) _) _) #t] [(_ (or (? vector-type?) `(scm2cpp-box ,(? vector-type?)))) #t] [(_ _) #f]))
+      #:when (match* (X (elem-type-of X)) [((list* (or 'if 'cond 'begin) _) _) #t] [(_ (or (? vector-type?) `(scm2cpp-box ,(? vector-type?)))) #t] [(_ _) #f])
       (c-includes-add "\"scm2cpp.hpp\"")
       (format "scm2cpp::vector_fill (~a, ~a)" (cvector X #t) (cexp-typed V (elem-type-of X)))]
      [`(vector-length ,X)
@@ -2831,7 +2750,7 @@
      ;; declaration or a return asks for, cresult; elsewhere it says which.
      ;;[ja] vector_map の値は宣言と return では求められた型になる。それ以外では型を書く。
      [`(vector-map ,_ ,_)
-      #:when (and (serial-vectors?) (not (eq? expr mapped-as-it-is)))
+      #:when (not (eq? expr mapped-as-it-is))
       (match (settled-type expr env-type-local)
 	[(? vector-type? t) (format "~a(~a)" (cpptype t) (cresult expr t))]
 	[_ #f])]
@@ -2846,7 +2765,7 @@
   ;; Has the vector E a constant length, and may one of the type T have another?
   (define (longer? e t)
     (match* ((expr->type e) t)
-      [(`(make-vector ,(? number?) ,_) `(make-vector ,n ,(? settled-elem-type?))) (and (serial-vectors?) (not (number? n)))]
+      [(`(make-vector ,(? number?) ,_) `(make-vector ,n ,(? settled-elem-type?))) (not (number? n))]
       [(_ _) #f]))
 
   ;; ---- lists ----
@@ -2967,7 +2886,7 @@
     (match expr
      [`(define ,(? symbol? X) (make-vector ,(? number? N) ,V))
       ;; (one that is given a vector of another length later is a std::vector, below)
-      #:when (not (match (vtype X) [`(make-vector ,n ,(? settled-elem-type?)) (and (serial-vectors?) (not (number? n)))] [_ #f]))
+      #:when (not (match (vtype X) [`(make-vector ,n ,(? settled-elem-type?)) (not (number? n))] [_ #f]))
       ;; The vector representation follows the back end. Thrust needs the data
       ;; in device memory, and offloading a boost::array is not portable, so
       ;; under gpu a plain array is emitted and filled by a loop.
@@ -3068,18 +2987,19 @@
       (define functions (if (memq f '(map for-each vector-map vector-for-each)) 1 0)) ; before the lists
       ;; the function may write a row of the array, or it is asked whether two are one: no copy
       (define (itself? e)
-	(and (serial-vectors?)
-	     (case f
-	       [(vector-map vector-for-each) (or (chosen? e) (vector-type? (elem-type-of e)))]
-	       [(eq? eqv? equal?) (chosen? e)]
-	       [else #f])))
+	(case f
+	  [(vector-map vector-for-each) (or (chosen? e) (vector-type? (elem-type-of e)))]
+	  [(eq? eqv? equal?) (chosen? e)]
+	  [else #f]))
       (define (chosen? e) (and (pair? e) (memq (car e) '(if cond begin)) (container-type? (expr->type e))))
       (format "~a (~a)"
 	      (cpp-function-name-in-correspond-alist f)
 	      (string-join (for/list ([e E] [i (in-naturals)])
 			     (cond [(< i functions) (cexp e)]
 				   [(itself? e) (cvector e #f)]
-				   [else (cuda-vectors-in e (cond [(choice-element e) => (lambda (t) (clist e t))] [else (cexp e)]))]))
+				   [else (cuda-vectors-in e (cond [(choice-element e) => (lambda (t) (clist e t))]
+								  [(eq? f 'scm2cpp-box) (cowned e)] ; the box has the vector itself
+								  [else (cexp e)]))]))
 			   " , "))]
      [_ #f]))
 
@@ -3472,21 +3392,23 @@
   ;; That is the same unless SCOPE writes it under either name, or it is a
   ;; list, which nothing writes, of numbers or of vectors in boxes.
   (define (warn-copied x named scope)
+    (when (copy-matters? x named scope)
+      (eprintf "warning: ~a is a copy of ~a, one vector in Scheme: a name of the two is given another vector, or the row is replaced, or C++ has no reference to it, and one of them is written: the results can differ~n"
+	       (cname x) (vectors-said named))))
+  (define (copy-matters? x named scope)
     (define (never-written? t) (and (list-type? t) (andmap (lambda (e) (or (in-box? e) (not (container-type? e)) (never-written? e))) (cdr t))))
     (let ([e `(begin ,@(if (never-written? (vtype x)) '() scope))])
       (define by-calls			; the top-level variables written by what SCOPE calls
 	(append-map (lambda (f) (hash-ref fn-globals-written f '())) (remove-duplicates (flatten-symbols scope))))
-      (when (and (sexp-has? e (list x))
-		 (or (writes? e x)
-		     (ormap (lambda (n)
-			      (match n
-				[`(scm2cpp-unbox ,b) (box-written? b scope)]
-				[_ (let ([r (vref-root n)])
-				     (and (symbol? r)
-					  (or (writes? e r) (ormap (lambda (y) (memq y by-calls)) (alias-roots r current-top-fn)))))]))
-			    named)))
-	(eprintf "warning: ~a is a copy of ~a, one vector in Scheme: a name of the two is given another vector, or the row is replaced, or C++ has no reference to it, and one of them is written: the results can differ~n"
-		 (cname x) (vectors-said named)))))
+      (and (sexp-has? e (list x))
+	   (or (writes? e x)
+	       (ormap (lambda (n)
+			(match n
+			  [`(scm2cpp-unbox ,b) (box-written? b scope)]
+			  [_ (let ([r (vref-root n)])
+			       (and (symbol? r)
+				    (or (writes? e r) (ormap (lambda (y) (memq y by-calls)) (alias-roots r current-top-fn)))))]))
+		      named)))))
   (define (vectors-said named)
     (string-join (map (lambda (n)
 			(match n
@@ -3541,6 +3463,12 @@
 	  (eprintf "warning: an argument that is written is a copy of ~a, one vector in Scheme: the write does not reach it~n"
 		   (vectors-said hidden))))))
 
+  ;; Is A, a vector's name or a row that a let gives the name V, the same vector all through BODY?
+  (define (stays-its? v a body)
+    (match a
+      [(? symbol?) (steady-name? a body)]
+      [`(scm2cpp-unbox ,b) (steady-box? b body)]
+      [_ (row-alias-ok? v a body)]))
   ;; The declaration of V, bound by a let to the vector INIT names, or to
   ;; one of several by a test; #f: V has a vector of its own, or is a row
   ;; or a whole vector that clet-binding-plain gives a reference to.
@@ -3550,11 +3478,7 @@
     (define made (filter (lambda (a) (not (names-vector? a))) arms))
     (define t (value-cpptype v))
     (define (written? x) (writes? `(begin ,@body) x))
-    (define (kept? a)
-      (match a
-	[(? symbol?) (steady-name? a body)]
-	[`(scm2cpp-unbox ,b) (steady-box? b body)]
-	[_ (row-alias-ok? v a body)]))
+    (define (kept? a) (stays-its? v a body))
     ;; V is a view beside one, and beside a vector of another length than V may have
     (define views? (ormap (lambda (a) (or (and (symbol? a) (view-name? a)) (not (equal? (value-cpptype a) t)))) named))
     (define read-only? (not (written? v)))
@@ -3600,8 +3524,9 @@
   ;; Any other vectors that the loop makes and hands from one variable to
   ;; another are held by value, as is everything where a name does not stay
   ;; one vector's.
-  ;; SCOPE: the forms the loop evaluates.
-  (define (loop-views xs ess scope)
+  ;; SCOPE: the forms the loop evaluates.  OR-NOT?: the answer is #f where
+  ;; a copy would make a difference; it is said to the user otherwise.
+  (define (loop-views xs ess scope #:or-not? [or-not? #f])
     (define (given x) (list-ref ess (index-of xs x eq?)))
     (define (arms x) (append-map vector-arms (given x)))
     (define (inner? a) (and (symbol? a) (memq a xs) #t))
@@ -3654,11 +3579,12 @@
 				  g)
 			     views))]
 	      [else
-	       (for ([x g])
-		 (let ([named (filter (lambda (a) (and (names-vector? a) (not (eq? a x))))
-				      (append (arms x) (append-map hidden-names (arms x))))])
-		   (when (pair? named) (warn-copied x named scope))))
-	       (loop rest views)])))))
+	       (define copies
+		 (for/list ([x g])
+		   (cons x (filter (lambda (a) (and (names-vector? a) (not (eq? a x)))) (append (arms x) (append-map hidden-names (arms x)))))))
+	       (define matter (filter (lambda (c) (and (pair? (cdr c)) (copy-matters? (car c) (cdr c) scope))) copies))
+	       (unless or-not? (for ([c matter]) (warn-copied (car c) (cdr c) scope)))
+	       (if (and or-not? (pair? matter)) #f (loop rest views))])))))
   ;; what the loop VIEWS is for gives X: E, its first value or a step
   (define (cloop-value views x e)
     (match (assq x views)
@@ -3719,6 +3645,384 @@
       ;; (one that is given another vector later is a copy, where that is as
       ;; good, held-vectors.scm)
       [else (cexp `(define ,v ,init))]))
+
+  ;;;; ---- named lets that are loops ----
+  ;;;; A named let that asks for its next round only at the end of one
+  ;;;; (next-rounds, rewrite-cxx.scm) is a loop in C++, too.  Its variables are
+  ;;;; declared before it, and a next round is no more than their next values:
+  ;;;;
+  ;;;;   (let loop ((i 0) (s 0.0))              std::int64_t i = 0;
+  ;;;;     (cond ((= i n) s)                    double s = 0.0;
+  ;;;;           ((f i) (loop (+ i 1) (g s)))   while (!(i == n)) {
+  ;;;;           (else (loop (+ i 2) s))))        if (f(i)) { i = i+1; s = g(s); }
+  ;;;;                                            else { i = i+2; }
+  ;;;;                                          }
+  ;;;;                                          return s;
+  ;;;;
+  ;;;; The end of the loop is a return where the function ends with it, and a
+  ;;;; break where nobody asks for its value; in the middle of an expression the
+  ;;;; loop stands in a closure called on the spot, and returns from that.  A loop
+  ;;;; in the last place of a round may go on with the loop around it: (outer (+ i
+  ;;;; 1)) gives the variables of that one their next values, and a break leaves
+  ;;;; the inner one.  Whatever is no such loop, or has a variable that would have
+  ;;;; a copy of a vector where one is written, is a function object that calls
+  ;;;; itself (clambda).
+  ;;[ja] 名前付き let のうち、次の回を求める呼び出しが必ず回の最後にあるものは、C++ でもループにする。変数を
+  ;;[ja] ループの前で宣言し、次の回は変数へ次の値を入れるだけにする。ループの終わりは、関数の末尾なら return、
+  ;;[ja] 値を使わない文なら break、式の途中ならその場で呼ぶクロージャからの return になる。内側のループの回の
+  ;;[ja] 最後から外側のループの次の回へ進むときは、外側の変数に値を入れて break で内側を抜ける。この形でないもの、
+  ;;[ja] 書き込みのあるベクタの写しを変数が持つことになるものは、自分を呼ぶ関数オブジェクトのまま。
+  ;;
+  ;; A loop as it is written: its NAME and its variables, XS; those that a round
+  ;; CHANGES; those of them that are VIEWS (loop-views); OWN, the names of a round
+  ;; for what it makes, which the next one may have for good; REFS, its other names
+  ;; for vectors, lists and so on: C++ references, to what a variable has as well;
+  ;; SECOND, y -> x, those that are another name for x and no more.
+  (struct turn (name xs changed views own refs second))
+  (define turns '())			; the loops that the round being written may go on with, the innermost first
+  (define turns-end 'break)		; what ends them: 'break; 'return, a value of any type; 'truth, one that may be #t or #f
+  (define (with-turns ts end thunk)
+    (let ([around turns] [around-end turns-end])
+      (set! turns ts)
+      (set! turns-end end)
+      (let ([r (thunk)])
+	(set! turns around)
+	(set! turns-end around-end)
+	r)))
+
+  (define (block-of es) (match es [(list e) e] [_ `(begin ,@es)]))
+  (define (idle? e) (match e [(or '(void) `(quote ,_) (not (? pair?))) #t] [_ #f]))
+  ;; The body ES of the loop NAME by the test that is made before anything else in a
+  ;; round and ends it: (GO-ON LAST REST) for while (GO-ON) { REST } LAST, or #f.
+  (define (loop-head name es)
+    (define (ends? e) (not (sexp-has? e (list name))))
+    (define (negated c) (match c [`(not ,x) x] [_ `(not ,c)]))
+    (define (all-of h as) (if (null? (cdr as)) (car as) (cons h as)))
+    (match es
+      [(or `((begin ,es ...)) `((cond (else ,es ...)))) (loop-head name es)]
+      [`((if ,c ,(? ends? a) ,b)) (list (negated c) a b)]
+      [`((if ,c ,a ,(? ends? b))) (list c b a)]
+      [`((if ,c ,a)) (list c '(void) a)]
+      [`((when ,c ,as ...)) (list c '(void) (block-of as))]
+      [`((unless ,c ,as ...)) (list (negated c) '(void) (block-of as))]
+      [`((cond (,c ,(? ends? as) ...) (else ,bs ...))) (list (negated c) (block-of as) (block-of bs))]
+      [`((cond (,c ,(? ends? as) ...) ,more ..1)) (list (negated c) (block-of as) `(cond ,@more))]
+      [`((cond (,c ,as ...))) (list c '(void) (block-of as))]
+      [`((cond (,c ,as ...) (else ,(? ends? bs) ...))) (list c (block-of bs) (block-of as))]
+      [`((or ,as ..1 ,e)) (list (negated (all-of 'or as)) #t e)]
+      [`((and ,as ..1 ,e)) (list (all-of 'and as) #f e)]
+      [_ #f]))
+  ;; How the text of E is left, which stands at the end of a round of the loops OPEN (by name, the
+  ;; innermost first) that END ends: 'next, it comes to its own end, and the innermost goes on;
+  ;; 'break, it leaves that one; 'return; 'no, C++ has no word for it.
+  (define (exits e open end)
+    (define (at-end e) (exits e open end))
+    (match e
+      [`(,(? symbol? f) ,_ ...) #:when (memq f open) (match (index-of open f eq?) [0 '(next)] [1 '(break)] [_ '(no)])]
+      [(? (lambda (e) (not (sexp-has? e open))))
+       (cond [(not (eq? end 'break)) '(return)] [(null? open) '()] [(null? (cdr open)) '(break)] [else '(no)])]
+      [(or `(begin ,_ ... ,l) `(let (,_ ...) ,_ ... ,l) `(do ,_ (,_ ... ,l) ,_ ...)) (at-end l)]
+      [`(if ,_ ,as ...) (append (if (null? (cdr as)) (at-end '(void)) '()) (append-map at-end as))]
+      [`(,(or 'when 'unless) ,_ ... ,l) (append (at-end '(void)) (at-end l))]
+      [`(,(or 'or 'and) ,_ ... ,l) (append (if (eq? end 'return) '(no) (at-end '(void))) (at-end l))]
+      [`(cond (,cs ,_ ... ,ls) ...) (append (if (eq? (last cs) 'else) '() (at-end '(void))) (append-map at-end ls))]
+      [`(let ,(? symbol?) ,_ ,_ ...) (cdr (loop-way e open end))]))
+  ;; ... that of the loop E there, or of one by itself, OPEN being '(): (HEAD . exits), HEAD as
+  ;; loop-head has it, or #f for while (true): a break is not to come to what stands after the loop,
+  ;; and what brings an array back for the test (--cuda) stands before that in each round.
+  (define (loop-way e open end)
+    (match-define `(let ,f ,_ ,es ...) e)
+    (define (inside e) (exits e (cons f open) end))
+    (define (seen-outside xs) (append (if (and (memq 'break xs) (pair? open)) '(next) '()) (filter (lambda (x) (memq x '(return no))) xs)))
+    (define head (match (loop-head f es) [(and h (list test _ _)) (and (cuda-idle? test) h)] [_ #f]))
+    (define rest-exits (and head (inside (caddr head))))
+    (cond [(and head (or (not (memq 'break rest-exits)) (and (null? open) (idle? (cadr head)))))
+	   (cons head (append (seen-outside rest-exits) (exits (cadr head) open end)))]
+	  [else (cons #f (seen-outside (inside (block-of es))))]))
+  ;; The loop E, and the loops in the last place of its rounds that go on with one around them
+  (define (nest-of e)
+    (define (at-end e open)
+      (match e
+	[(? (lambda (e) (not (sexp-has? e open)))) '()]
+	[`(let ,(? symbol? f) ,_ ,_ ... ,l) (cons e (at-end l (cons f open)))]
+	[(or `(,(or 'begin 'when 'unless 'or 'and) ,_ ... ,l) `(let (,_ ...) ,_ ... ,l) `(do ,_ (,_ ... ,l) ,_ ...)) (at-end l open)]
+	[`(if ,_ ,as ...) (append-map (lambda (a) (at-end a open)) as)]
+	[`(cond (,_ ,_ ... ,ls) ...) (append-map (lambda (l) (at-end l open)) ls)]
+	[_ '()]))
+    (at-end e (list (cadr e))))
+  ;; May the named let E be written as a loop that END ends?
+  (define (loop-to-be? e end)
+    (and (andmap next-rounds (nest-of e)) (not (memq 'no (cdr (loop-way e '() end)))) (andmap turn-of (nest-of e))))
+  ;; ... as what ends it where a value of the type T is wanted, #f where that has no name in C++
+  (define (end-for t)
+    (cond [(not (and t (spelled-type? t))) #f]
+	  [(member (cpptype t) '("bool" "void")) 'truth]
+	  [else 'return]))
+  ;; ... of the loop E in the middle of an expression; #f where it is a function object there
+  (define (closed-loop-type e)
+    (define t (match (vtype (cadr e)) [`(lambda ,_ ... ,(? spelled-type? t)) t] [_ Void]))
+    (and (loop-to-be? e (end-for t)) t))
+  (define (spelled-type? t)		; a type left open has a name where the function is a template by it
+    (define text (cpptype t))
+    (for/and ([n tvar-names] #:when (regexp-match? (pregexp (string-append "\\b" (regexp-quote n) "\\b")) text)) (and (member n current-template-names) #t)))
+
+  ;; The loop E, a turn; #f where one of its variables is not to be written so.  One that a round
+  ;; changes has its value in it, or is a view.  A vector that the round has made is gone when
+  ;; the round is over: it goes to the variable for good.  A row of one, or another name for it, can't.
+  ;;[ja] ループの変数のうち、回ごとに変わるものは値で持つか、ビューにする。回の中で作ったベクタは回の終わりに
+  ;;[ja] 消えるので、次の回の変数へ中身ごと渡す。回の中で作った配列の行などは渡せないので、ループにしない。
+  (define (turn-of e)
+    (match-define `(let ,f ((,xs ,firsts) ...) ,es ...) e)
+    (define calls (next-rounds e))
+    (define inside (names-bound-in (block-of es)))
+    (define-values (own lasting) (names-of-round es inside))
+    (define refs (filter (lambda (y) (and (not (memq y own)) (not (scalar-type? (vtype y))))) inside))
+    (define (in-full e)			; E as the analyses are to have it, with what the LASTING names stand for
+      (match e
+	[`(quote ,_) e]
+	[(cons a b) (cons (in-full a) (in-full b))]
+	[_ (if (hash-has-key? lasting e) (in-full (hash-ref lasting e)) e)]))
+    (define steps-of (let ([full (in-full calls)]) (lambda (i) (map (lambda (as) (list-ref as i)) full))))
+    (define second (for/hasheq ([y (hash-keys lasting)] #:when (symbol? (in-full y))) (values y (in-full y))))
+    (define changed
+      (for/list ([x xs] [i (in-naturals)]
+		 #:when (or (ormap (lambda (s) (not (eq? s x))) (steps-of i)) (and (own-container? (vtype x)) (set!-repoints? es x))))
+	x))
+    (define given (for/list ([x xs] [first firsts] [i (in-naturals)] #:when (memq x changed)) (cons first (map (lambda (s) (own-given s own)) (steps-of i)))))
+    (define (stays? a)			; ... the vector that A names, when the round is over
+      (match a
+	[(? symbol?) (not (memq a inside))]
+	[(or `(vector-ref ,_ ,_) `(scm2cpp-unbox ,_)) (not (sexp-has? (vref-root a) inside))]
+	[_ #t]))
+    (define (one-each? as)		; does each vector of the round's own go to one variable?
+      (define taken (append* (for/list ([x xs] [e as] #:when (vector-type? (vtype x))) (remove-duplicates (vector-arms e) eq?))))
+      (not (check-duplicates (filter (lambda (a) (memq a own)) taken) eq?)))
+    (define (value? x)
+      (match (vtype x)
+	[(or (? symbol? t) (and `(,(or 'list 'scm2cpp-box 'scm2cpp-stream 'lambda) ,_ ...) t)) (spelled-type? t)]
+	[_ #f]))
+    (define (vector? x) (vector-type? (vtype x)))
+    (define (viewed? x vs)		; or no name of another vector in it
+      (or (view-type (value-cpptype x) #f) (andmap (lambda (a) (or (not (names-vector? a)) (memq a changed))) (append-map vector-arms vs))))
+    (and (for/and ([x changed] [vs given])
+	   (if (vector? x) (and (viewed? x vs) (andmap stays? (append-map vector-arms (cdr vs)))) (value? x)))
+	 (andmap one-each? calls)
+	 (let* ([views (loop-views changed given es #:or-not? #t)] [this (and views (turn f xs changed views own refs second))])
+	   (and this (andmap (lambda (as) (round-steps this as)) calls) this))))
+  (define (scalar-type? t) (and (assoc t ctype-alist) #t))
+  ;; What the lets of a round, ES, call by the names INSIDE: a list of those that have a vector made there,
+  ;; and Y -> what it stands for, a hash, for the names of vectors that stay when the round is over.  Y is
+  ;; a reference or a view in C++ (clet-binding), as good as the vector: (loop (+ i 1) row).
+  ;;[ja] 回の中の let の名前: その回に作ったものを持つ名前と、回が終わっても残るベクタ(外の配列やその行)を指す名前。
+  ;;[ja] 後者は C++ でも参照かビューなので、次の回へそのまま渡せる。
+  (define (names-of-round es inside)
+    (define own '())
+    (define lasting (make-hasheq))
+    (define (lasts? a)
+      (define gone (filter (lambda (y) (not (hash-has-key? lasting y))) inside))
+      (if (symbol? a) (not (memq a gone)) (not (sexp-has? (vref-root a) gone))))
+    (define (see! y v [body #f])
+      (define arms (vector-arms v))
+      (cond [(not (ormap names-vector? arms)) (set! own (cons y own))]
+	    [(and body (own-container? (vtype y)) (view-type (value-cpptype y) #f) (not (set!-repoints? body y))
+		  (andmap (lambda (a) (and (names-vector? a) (lasts? a) (stays-its? y a body))) arms))
+	     (hash-set! lasting y v)]))
+    (walk-forms es (lambda (e)
+		     (match e
+		       [`(let ((,ys ,vs) ...) ,body ...)
+			(for ([y ys] [v vs] [k (in-naturals 1)]) (see! y v (append (drop vs k) body)))]
+		       [`(define ,(? symbol? y) ,v) (see! y v)]
+		       [_ (void)])))
+    (values own lasting))
+  ;; E, a next value, with a copy of each of the vectors OWN that it may be
+  (define (own-given e own)
+    (match e
+      [(? symbol?) (if (and (memq e own) (vector-type? (vtype e))) `(vector-copy ,e) e)]
+      [`(if ,c ,a ,b) `(if ,c ,(own-given a own) ,(own-given b own))]
+      [`(begin ,ss ... ,x) `(begin ,@ss ,(own-given x own))]
+      [`(cond (,cs ,ss ... ,xs) ...) `(cond ,@(map (lambda (c ss x) `(,c ,@ss ,(own-given x own))) cs ss xs))]
+      [_ e]))
+
+  ;; The text of the loop E, which may go on with the loops OPEN around it, ended by END.
+  (define (cloop e open end)
+    (match-define `(let ,f ((,xs ,firsts) ...) ,es ...) e)
+    (match-define (and this (turn _ _ changed views _ _ _)) (turn-of e))
+    (define way (car (loop-way e (map turn-name open) end)))
+    (names-off-inits! (map list xs firsts))
+    (for ([v views]) (view! (car v)))
+    (define names (map cname xs))
+    (match-define (cons declared holders)
+      (with-let-holders
+       (lambda ()
+	 (for/list ([x xs] [first firsts] [k (in-naturals 1)])
+	   (cond [(not (memq x changed)) (clet-binding x first (append (drop firsts k) es))]
+		 [(and (vector-type? (vtype x)) (not (assq x views))) (cexp `(define ,x ,first))]
+		 [else (cdeclared x (cname x) (cloop-value views x first) views)])))))
+    (define block?
+      (or (ormap (lambda (c) (member c fn-declared)) names) (another-after? names) (and (null? open) (eq? end 'break) (pair? code-after))))
+    (define test (and way (in-loop-head xs (lambda () (cexp (car way))))))
+    (define (round es) (with-turns (cons this open) end (lambda () (begin-inc-dev-lv (in-c-block (lambda () (cstat-round es)) names)))))
+    (define (text)
+      (str-a (cloop-holders views) holders (apply str-a (map (lambda (d) (format "~a;~n" d)) declared))
+	     (if cuda-sync-active (cuda-calls "fresh" (filter cuda-new-array? (filter (lambda (x) (not (assq x views))) changed))) "")
+	     (if way
+		 (str-a (format "while (~a) ~a~n" test (in-braces (round (caddr way))))
+			(with-turns open end (lambda () (keep-pre-cexp (lambda () (cstat-round (cadr way)))))))
+		 (format "while (true) ~a" (in-braces (round (block-of es)))))))
+    (cond [block? (in-braces (in-c-block text names))]
+	  [else (set! fn-declared (append names fn-declared)) (str-a "\n" (text))]))
+  (define (in-braces text) (format "{~a~a}" (if (regexp-match? #px"^ *\n" text) "" "\n") (if (regexp-match? #px"\n *$" text) text (str-a text "\n"))))
+  (define (cdeclared x name value views) (format "~a ~a = ~a" (cloop-type views x) name value))
+
+  ;; The statement E in the last place of a round of the loops TURNS.
+  (define (cstat-round e)
+    (define open (map turn-name turns))
+    (match e
+      [`(begin ,e) (cstat-round e)]
+      [(? (lambda (e) (not (sexp-has? e open)))) (round-end e)]
+      [`(,(? symbol? f) ,es ...) #:when (memq f open) (next-round (findf (lambda (t) (eq? (turn-name t) f)) turns) es)]
+      [`(if ,c ,a) (cstat-round `(if ,c ,a (void)))]
+      [`(when ,c ,es ...) (cstat-round `(if ,c (begin ,@es) (void)))]
+      [`(unless ,c ,es ...) (cstat-round `(if ,c (void) (begin ,@es)))]
+      [`(or ,as ... ,l) (cstat-round `(if (or ,@as) #t ,l))]
+      [`(and ,as ... ,l) (cstat-round `(if (and ,@as) ,l #f))]
+      [`(cond ,cs ... (,c ,es ...)) #:when (not (eq? c 'else)) (cstat-round `(cond ,@cs (,c ,@es) (else (void))))]
+      [_
+       ;; a name that the next values are to be given by is no other variable's here
+       (define taken (map cname (append-map turn-changed turns)))
+       (for ([x (match e
+		  [(or `(let ,(? symbol?) ((,xs ,_) ...) ,_ ...) `(let ((,xs ,_) ...) ,_ ...) `(do ((,xs ,_ ...) ...) ,_ ...)) xs]
+		  [`(begin ,es ...) (defined-in es)]
+		  [_ '()])]
+	     #:when (member (cname x) taken))
+	 (spell-anew! x))
+       (cuda-wrap e (lambda () (with-own-pre (lambda () (cstat e cstat-round cstat-round)))) 'round)]))
+  ;; ... after what has to stand before it
+  (define (with-own-pre thunk)
+    (let* ([text (thunk)] [all (format "~a ~a" (stack-top pre-cexp) text)])
+      (stack-set! pre-cexp 0 "")
+      all))
+  ;; The end E of the loops TURNS, or what stands after the last of them.
+  (define (round-end e)
+    (define nothing? (or (equal? e '(void)) (and (idle? e) (or (eq? turns-end 'break) (returns-nothing?)))))
+    (define left? (pair? turns))
+    (if (eq? turns-end 'break)
+	(str-a (if nothing? "" (cstat-semi e)) (if left? "break;\n" ""))
+	(str-a (if nothing? "" (cstat-ret e))
+	       (cond [(returns-nothing?) (if left? "return;\n" "")]
+		     [(or nothing? (runs-out? e)) "return {};\n"]
+		     [else ""]))))
+
+  ;; How the variables of the loop get the values ES of the next round, a list of steps: one after
+  ;; the other, as they stand, or, where nothing tells the difference, in an order in
+  ;; which no value is asked for that is gone already.  'put: X gets E, or, where that is
+  ;; the vector of the variable FROM, all that this one has; 'swap: X and FROM change
+  ;; places; and where there is no such order 'keep, E waits under a name of its own, x_next,
+  ;; and 'take, X has it from there.  #f: a view would have to wait, and what it is of may be gone by then.
+  ;;[ja] 次の回: 変数に次の値を入れる順序。後の式がまだ使う変数へは、先に入れない。順序で済まなければ x_next に
+  ;;[ja] 取っておく。2 つの変数の値が入れ替わるだけなら std::swap。
+  (struct step (how x e from))
+  (define (round-steps this es)
+    (match-define (turn _ xs changed views own refs second) this)
+    (define (view? x) (and (assq x views) #t))
+    (define (heavy? x) (not (scalar-type? (vtype x))))
+    ;; the variable whose vector goes to X for good: one of the round's own, or one that gets another itself
+    (define (from x e)
+      (and (symbol? e) (vector-type? (vtype x)) (equal? (value-cpptype x) (value-cpptype e))
+	   (or (memq e own) (and (not (view? x)) (not (view? e)) (memq e changed))) e))
+    (define (alike? x y)		; may X and Y change places?
+      (match* ((assq x views) (assq y views))
+	[((list* _ s _) (list* _ t _)) (equal? s t)]
+	[(#f #f) (equal? (value-cpptype x) (value-cpptype y))]
+	[(_ _) #f]))
+    (define (asked? x pending [refs refs])
+      (define names (cons x (if (heavy? x) refs '())))
+      (for/or ([p pending]) (or (sexp-has? (cdr p) names) (closures-in? (cdr p)))))
+    (define (goes p others) (let ([y (from (car p) (cdr p))]) (and y (not (asked? y others)) y)))
+    (define (ready? p others)
+      (define y (from (car p) (cdr p)))
+      (not (or (asked? (car p) others (if (or (made? p) (not (view? (car p)))) refs '())) ; a view goes to another vector, and that is all
+	       (and y (asked? y others)))))
+    (define given
+      (for/list ([x xs] [e es] #:when (memq x changed) [e (in-value (hash-ref second e e))] #:unless (eq? x e)) (cons x e)))
+    (define any-order? (order-free? (map cdr given)))
+    (define (named-only? p) (and (symbol? (cdr p)) (vector-type? (vtype (car p))))) ; the vector itself, whenever it is asked for
+    (define (made? p) (and (view? (car p)) (not (andmap names-vector? (vector-arms (own-given (cdr p) own))))))
+    (define (may-wait? p) (or (not (made? p)) (not (ormap names-vector? (vector-arms (own-given (cdr p) own))))))
+    (let go ([pending given] [late '()])
+      (define next (and (pair? pending) (or (findf (lambda (p) (not (named-only? p))) pending) (car pending))))
+      (define (may-go? p) (or any-order? (eq? p next) (named-only? p)))
+      (define can (findf (lambda (p) (and (may-go? p) (ready? p (remq p pending)))) pending))
+      (define swapped
+	(for*/or ([p pending] [q pending])
+	  (and (not (eq? p q)) (eq? (cdr p) (car q)) (eq? (cdr q) (car p)) (alike? (car p) (car q))
+	       (may-go? p) (may-go? q)
+	       (not (ormap (lambda (x) (asked? x (remq* (list p q) pending))) (list (car p) (car q))))
+	       (list p q))))
+      (define waits (findf (lambda (p) (and (may-go? p) (may-wait? p))) (append (filter (lambda (p) (not (heavy? (car p)))) pending) pending)))
+      (define (then rest late . is) (let ([more (go rest late)]) (and more (cons (apply step is) more))))
+      (cond [(null? pending) late]
+	    [can (let ([others (remq can pending)]) (then others late 'put (car can) (cdr can) (goes can others)))]
+	    [swapped (then (remq* swapped pending) late 'swap (car (car swapped)) #f (car (cadr swapped)))]
+	    [waits (let ([others (remq waits pending)])
+		     (then others (append late (list (step 'take (car waits) #f #f))) 'keep (car waits) (cdr waits) (goes waits others)))]
+	    [else #f])))
+  ;; ... as text
+  (define (next-round this es)
+    (match-define (turn _ _ changed views own _ _) this)
+    (define steps (round-steps this es))
+    (define (moved text) (c-includes-add "<utility>") (format "std::move(~a)" text))
+    (define (in-its-place x text)	; what X has is TEXT now, a vector made for it
+      (match (assq x views) [(list* _ type (? string? holder)) (format "~a(~a)" type (cmade holder text))] [_ text]))
+    (define (value x e y) (if y (in-its-place x (moved (cname y))) (cloop-value views x (own-given e own))))
+    (define (made? x e) (and (assq x views) (not (ormap names-vector? (vector-arms (own-given e own))))))
+    (define (statement thunk) (keep-pre-cexp (lambda () (with-own-pre (lambda () (format "~a;~n" (thunk)))))))
+    (define kept (make-hasheq))		; x -> the name of what waits for it, and whether that is a vector to move
+    (define (text s)
+      (match s
+	[(step 'put x e y) (statement (lambda () (format "~a = ~a" (cname x) (value x e y))))]
+	[(step 'swap x _ y) (c-includes-add "<utility>") (format "std::swap(~a, ~a);~n" (cname x) (cname y))]
+	[(step 'keep x e y)
+	 (define name (unused-name (str-a (cname x) "_next")))
+	 (define by-value? (or (made? x e) (and (not (assq x views)) (not (scalar-type? (vtype x))))))
+	 (hash-set! kept x (cons name by-value?))
+	 (statement (lambda ()
+		      (if (made? x e)
+			  (format "~a ~a = ~a" (value-cpptype x) name (if y (moved (cname y)) (made-for x (lambda () (cresult (own-given e own) (vtype x))))))
+			  (cdeclared x name (value x e y) views))))]
+	[(step 'take x _ _)
+	 (match-define (cons name by-value?) (hash-ref kept x))
+	 (format "~a = ~a;~n" (cname x) (if by-value? (in-its-place x (moved name)) name))]))
+    ;; --cuda: an array that is handed on by its address stays where it is, on the device or not
+    (define (by-address? x) (or (assq x views) (regexp-match? #rx"^std::vector" (value-cpptype x))))
+    (define by-host			; the others: ((x ..) . what the host evaluates for them)
+      (append-map (lambda (s)
+		    (match s
+		      [(step 'swap x _ y) (if (by-address? x) '() (list (list (list x y) x y)))]
+		      [(step (or 'put 'keep) x e y) (if (and (or y (and (symbol? e) (assq x views))) (by-address? x)) '() (list (list (list x) e)))]
+		      [_ '()]))
+		  steps))
+    (str-a (cuda-wrap `(list ,@(append-map cdr by-host)) (lambda () (apply str-a (map text steps))) 'round)
+	   (if cuda-sync-active (cuda-calls "fresh" (filter (lambda (x) (and (cuda-new-array? x) (not (assq x views)))) (append-map car by-host))) "")
+	   (if (eq? this (car turns)) "" "break;\n")))
+  ;; May ES be evaluated in any order?
+  (define step-effects (delay (call-with-values (lambda () (effects-in expr-alpha)) cons)))
+  (define (order-free? es)
+    (match-define (cons effects seen-by?) (force step-effects))
+    (define acts (filter (lambda (e) (pair? (effects e))) es))
+    (and (not (sexp-has? es '(scm2cpp-set-box!)))
+	 (or (null? acts)
+	     (and (null? (cdr acts)) (not (ormap (lambda (e) (seen-by? e (effects (car acts)))) (remq (car acts) es)))))))
+  ;; Does E call, or look into, what may be a closure of the function being written?  That one may have
+  ;; the loop's variables by reference.
+  (define (closures-in? e)
+    (define (plain? t)
+      (match t
+	[(? symbol?) #t]
+	[(or `(,(or 'make-vector 'make-list) ,_ ,t) `(scm2cpp-box ,t)) (plain? t)]
+	[`(,(or 'vector 'list 'hash) ,ts ...) (andmap plain? ts)]
+	[_ #f]))
+    (for/or ([x (sexp-free-var `(lambda () ,e))] #:when (captured-name? x)) (not (plain? (vtype x)))))
 
   ;;[ja] 文の翻訳。display/newline/set!/vector-set!/do ループ・
   ;;[ja] 文位置の if などはここ。cexp と違い値を作らない形を許す。
@@ -3792,6 +4096,12 @@
 	      (str-a holders (str-j cvarsinit ";") ";"
 		     (begin-inc-dev-lv 	       
 		      (cterm-stat `(begin . ,E)))))))]
+     [`(let ,(? symbol?) ,_ ,_ ...)	; a loop, or a function object that is called
+      (define return-end (and (equal? cterm-stat cstat-ret) (end-for current-fn-ret)))
+      (cond [(equal? cterm-stat cstat-round) (cloop expr turns turns-end)]
+	    [(and (equal? cterm-stat cstat-semi) (loop-to-be? expr 'break)) (cloop expr '() 'break)]
+	    [(and return-end (loop-to-be? expr return-end)) (cloop expr '() return-end)]
+	    [else (cterm-exp expr)])]
      [`(do  ,bindings ,pred ,E ... )
       #:when (cuda-kernel-plan bindings pred E)
       (names-off-inits! bindings)
@@ -3822,7 +4132,8 @@
 	    ;; block.  So does one that ends a function returning nothing:
 	    ;; there is no return to leave the loop by.
 	    ;;[ja] 値を返さない関数の最後のループも文として出す(ループを抜ける return がない)。
-	    (statement? (or (equal? cterm-stat cstat-semi)
+	    (round? (equal? cterm-stat cstat-round)) ; its result goes on with a loop around it
+	    (statement? (or (equal? cterm-stat cstat-semi) round?
 			    (and (equal? cterm-stat cstat-ret) (returns-nothing?))))
 	    (tail-stat (and statement?
 			    (pair? (cdr pred))
@@ -3838,7 +4149,17 @@
 	    (views (let ([vs (loop-views (map car bindings) (map cdr bindings) (append pred E (append-map cddr bindings)))])
 		     (for ([v vs]) (view! (car v)))
 		     vs))
-	    (holders (cloop-holders views))
+	    ;; a table that stays: a reference, as by a let
+	    (stays? (lambda (e) (match e [(list* x _ steps) (and (match (vtype x) [`(hash ,_ ...) #t] [_ #f]) (andmap (lambda (s) (eq? s x)) steps))])))
+	    (cvarsinit (with-let-holders
+			(lambda ()
+			  (map (lambda (e)
+				 (cond [(assq (car e) views) (cdeclared (car e) (cname (car e)) (cloop-value views (car e) (cadr e)) views)]
+				       [(stays? e) (clet-binding (car e) (cadr e) (append pred E (append-map cddr bindings)))]
+				       [else (cexp `(define ,(car e) ,(cadr e)))]))
+			       bindings))))
+	    (holders (str-a (cloop-holders views) (cdr cvarsinit)))
+	    (cvarsinit (car cvarsinit))
 	    ;; --cuda: any other that is an array is a new one at every step
 	    (cuda-arrays (filter (lambda (x) (and (cuda-new-array? x) (not (assq x views)))) (map car bindings)))
 	    (multi (or (and tail-stat (not tail-after))
@@ -3852,11 +4173,6 @@
 			       stepped)))
 	    (pplan (if multi (cons "" #f) (parallel-pragma bindings pred E)))
 	    (prag (car pplan))
-	    (cvarsinit (map (lambda (e)
-			      (if (assq (car e) views)
-				  (format "~a ~a = ~a" (cloop-type views (car e)) (cname (car e)) (cloop-value views (car e) (cadr e)))
-				  (cexp `(define ,(car e) ,(cadr e)))))
-			    bindings))
 	    (do-tmp (lambda (e) (format "~a_do_next" (cexp (car e)))))
 	    (do-cn (map (lambda (e) (cname (car e))) bindings))
 	    (do-pre (if multi
@@ -3903,7 +4219,7 @@
 			[(list _ `(not ,X)) (in-head (lambda () (cexp X)))]
 			[_ (str-a "!(" (done?) ")")])))
 	    ;; the result, a statement after the loop; what the loop's head needs stands before the loop
-	    (result-stat (lambda () (keep-pre-cexp (lambda () (cstat-semi (cadr pred))))))
+	    (result-stat (lambda () (keep-pre-cexp (lambda () ((if round? cstat-round cstat-semi) (cadr pred))))))
 	    ;; ... or where the loop ends, which it has to be left from
 	    (result-in-loop
 	     (lambda ()
@@ -3931,7 +4247,7 @@
 		   (if (or statement? ( <  (length pred) 2))
 		       (str-a (format "for( ; ~a ; ~a )" (go-on?) (str-j cvarsnext ","))
 			      (if (equal? cb "") "{}" cb)
-			      (if tail-stat (result-stat) ""))
+			      (if tail-stat (in-c-block result-stat do-cn) "")) ; in the block that has the variables
 		       (str-a
 			(format "for( ;; ~a )" (str-j cvarsnext ","))
 			(format "if( ~a ){ ~a }else{ ~a }  " (done?) (result-in-loop) (begin-inc-dev-lv (in-c-block cbody)))))
@@ -4018,7 +4334,7 @@
   (define (no-value? e)
     (match e
       [`(,(or 'display 'newline 'for-each 'vector-for-each 'vector-fill! 'set! 'scm2cpp-set-box! 'vector-set! 'hash-set!) ,_ ...) #t]
-      [(cons (? symbol? f) _) (match (vtype f) [`(lambda ,_ ,r) (equal? (cpptype r) "void")] [_ #f])]
+      [(or `(let ,(? symbol? f) ,_ ,_ ...) (cons (? symbol? f) _)) (match (vtype f) [`(lambda ,_ ,r) (equal? (cpptype r) "void")] [_ #f])]
       [_ #f]))
   (define (runs-out? e)			; may E, the last form of a function, end without a value?
     (match e
@@ -4200,7 +4516,7 @@
 			   (not (equal? (cname F) "main"))
 			   (no-globals? F)
 			   (not (regexp-match?
-				 #px"\\bstruct\\b|std::cout|std::cerr|std::endl|std::vector|std::string|scm2cpp::list|std::map|std::function|make_promise|integral_image|monoid_table|\\bnew\\b|\\bdelete\\b|<<<|scm2cpp::cu::"
+				 #px"\\bstruct\\b|std::swap|std::move|std::cout|std::cerr|std::endl|std::vector|std::string|scm2cpp::list|std::map|std::function|make_promise|integral_image|monoid_table|\\bnew\\b|\\bdelete\\b|<<<|scm2cpp::cu::"
 				 (string-append func-def-cstr body-cstr))))
 		      "SCM2CPP_FN " ""))
 		 (cfunstr	    
@@ -4737,7 +5053,7 @@
     (cxx (string-append "(define (put! v) (vector-set! v 0 9.0) (vector-ref v 0)) (define (mk n) (make-vector n 1.5))"
                         "(define (f a n) (put! (vector-copy a)))"
                         "(define (h n) (let loop ((i 0) (v (if (> n 3) (mk n) (make-vector n 2.0))))"
-                        "  (if (< i n) (begin (vector-set! v i 0.5) (loop (+ i 1) v)) (vector-ref v 0))))"
+                        "  (if (< i n) (begin (vector-set! v i 0.5) (+ 0.0 (loop (+ i 1) v))) (vector-ref v 0))))"
                         "(define (main) (let* ((n 4) (a (make-vector n 2.0))) (display (f a n)) (display (h n)) 0))")))
   (check-regexp-match #px"put\\(scm2cpp::lv\\(scm2cpp::copied\\(a\\)\\)\\)" copy-out)
   (check-regexp-match #px"loop\\(0,scm2cpp::lv\\(" copy-out)
@@ -4991,7 +5307,7 @@
                                      " (vector-set! (car old) 0 9.5) (display (vector-ref (car r) 0)))) 0)"))
                 "")
   ;; a loop in a top-level variable's value, that gets a number for its name, gets none that makes it a function of C's: not y1
-  (check-texts "(define (f y) (* y 2.0)) (define a (let y ((v 0)) (if (= v 2) 5.0 (if (> (f 1.0) 3.0) 1.5 (y (+ v 1)))))) (define (main) (display a) 0)" "double a = y2(0)")
+  (check-texts "(define (f y) (* y 2.0)) (define a (let y ((v 0)) (if (= v 2) 5.0 (if (> (f 1.0) 3.0) 1.5 (+ 0.0 (y (+ v 1))))))) (define (main) (display a) 0)" "double a = y2(0)")
   ;; a parameter that is const is so in a closure too, though a box that comes out of it is written
   (check-texts (string-append "(define (id w) w) (define (fill! m) (vector-fill! (vector-ref m 1) 1.0) (vector-fill! m (vector-ref m 0)) 0.5)"
                               "(define (f m n) (do ((b 0 (+ b 1)) (s 0.0 (+ s (let ((r (vector-ref m b))) (let loop ((i 0) (x (vector-ref m 0)) (v 0.0)) (if (= i 3) v"
@@ -5001,7 +5317,7 @@
   ;; ... and in the struct of a loop, which has a name of its own
   (check-texts (string-append "(define (put! v x) (vector-set! v 0 x) x)"
                               "(define (f m h n) (let loop ((k 0) (v (make-vector n 1.0)))"
-                              " (if (< k 2) (begin (hash-set! h 0 (hash-ref h k)) (loop (+ k 1) (vector-copy (vector-ref m 0)))) (put! v 2.0))))"
+                              " (if (< k 2) (begin (hash-set! h 0 (hash-ref h k)) (+ 0.0 (loop (+ k 1) (vector-copy (vector-ref m 0))))) (put! v 2.0))))"
                               "(define (main) (let ((n 3) (h (make-hash))) (let ((m (vector (make-vector n 0.0) (make-vector n 0.5))))"
                               " (hash-set! h 0 (vector-ref m 0)) (hash-set! h 1 (vector-ref m 1)) (display (f m h n)) (vector-set! (hash-ref h 0) 1 5.0) (display (vector-ref (vector-ref m 0) 1)))) 0)")
                "f( const std::array<scm2cpp::box< std::vector<double> >,2> & m," "const std::array<scm2cpp::box< std::vector<double> >,2> & m;")
@@ -5019,10 +5335,10 @@
   ;; it reads, is made where it is called: these are not declared before the
   ;; statement.  Its class is written there once.
   (define (heads outer) (flat (cxx (format "(define (f n) ~a) (define (main) (display (f 4)) 0)"
-					   (format outer "(let again ((j 0) (s 0.0)) (let ((t (+ s a))) (if (< j n) (again (+ j 1) t) s)))")))))
+					   (format outer "(let again ((j 0) (s 0.0)) (let ((t (+ s a))) (if (< j n) (+ 0.0 (again (+ j 1) t)) s)))")))))
   (define made-there #px"again[0-9]+\\([^)]*double&a[^)]*\\):again\\(\\*this\\)")
   (for ([outer '("(do ((i 0 (+ i 1)) (a 1.0 (* a 2.0))) ((> ~a 20.0) a))" "(do ((i 0 (+ i 1)) (a 1.0 (+ a ~a))) ((= i 3) a))"
-		 "(let next ((i 0) (a 1.0)) (if (< i 3) (next (+ i 1) (* a 2.0)) ~a))")])
+		 "(let next ((i 0) (a 1.0)) (if (< i ~a) (next (+ i 1) (* a 2.0)) a))")])
     (define out (heads outer))
     (check-regexp-match made-there out)
     (check-equal? (length (regexp-match* #rx"structagain" out)) 1))
@@ -5113,10 +5429,69 @@
   (check-texts (string-append bump! "(define (f n) (do ((i 0 (+ i 1)) (v (make-vector n 1.0) v) (x 0.0 (+ x (bump! v)))) ((= i n) x))) (define (main) (display (f 3)) 0)")
 	       "for( ;; i_do_next = (i+1),x_do_next = (x+bump(v)),i = i_do_next,x = x_do_next )")
   (check-texts (string-append bump! "(define (f n) (+ 1.0 (let loop ((i 0) (v (make-vector n 1.0)) (x 0.0)) (if (= i n) x (loop (+ i 1) v (+ x (bump! v))))))) (define (main) (display (f 3)) 0)")
-	       "std::vector<double> v = std::vector<double>(n,1.0);" "= (x+bump(v)); i = ")
+	       "std::int64_t i = 0; std::vector<double> v(n,1.0); double x = 0.0; while (!(i == n)) { i = (i+1); x = (x+bump(v)); } return x ;")
   ;; ... two that change places are views
   (check-texts (string-append bump! "(define (f n) (do ((i 0 (+ i 1)) (v (make-vector n 1.0) w) (w (make-vector n 5.0) v) (x 0.0 (+ x (bump! v)))) ((= i n) x))) (define (main) (display (f 3)) 0)")
 	       "scm2cpp::span<double> v = (v_made = std::vector<double>(n,1.0)); scm2cpp::span<double> w = (w_made = std::vector<double>(n,5.0));" "v_do_next = w,w_do_next = v")
+  ;; A named let that asks for its next round at the end of one is a loop: its end is a return where the
+  ;; function ends with it, a break where nobody asks for its value, and it is a closure called on the spot
+  ;; in the middle of an expression.
+  (check-texts "(define (f l k) (let loop ((l l) (r '())) (cond ((null? l) r) ((< (car l) k) (loop (cdr l) (cons (car l) r))) (else (loop (cdr l) r))))) (define (main) (display (length (f (list 1 5 2) 3))) 0)"
+	       "while (!(scm2cpp::is_null (l_2))) { if(scm2cpp::car (l_2) < k) { r = scm2cpp::cons (scm2cpp::car (l_2), r); l_2 = scm2cpp::cdr (l_2); } else { l_2 = scm2cpp::cdr (l_2); } } return r ;")
+  (check-texts "(define (f n) (let loop ((i 0)) (when (< i n) (display i) (loop (+ i 2)))) (display n)) (define (main) (f 3) 0)"
+	       "std::int64_t i = 0; while (i < n) { std::cout << i ; i = (i+2); }")
+  (check-texts "(define (f n) (* 2 (let loop ((i 1)) (if (> i n) i (loop (* 2 i)))))) (define (main) (display (f 9)) 0)"
+	       "(2*([&]() -> std::int64_t { std::int64_t i = 1; while (!(i > n)) { i = (2*i); } return i ; })())")
+  ;; ... one in the last place of a round goes on with the one around it, or ends both
+  (check-texts (string-append "(define (f n) (let outer ((i 0) (s 0)) (if (= i n) s (let inner ((j 0)) (cond ((= j i) (outer (+ i 1) (+ s j))) ((> (+ s j) 50) -1) (else (inner (+ j 1))))))))"
+			      "(define (main) (display (f 5)) 0)")
+	       "while (!(i == n)) { std::int64_t j = 0; while (!(j == i)) { if( (s+j) > 50 ) { return -1 ; } else { j = (j+1); } } i = (i+1); s = (s+j); } return s ;")
+  ;; ... no value is asked for that is gone already: another name of the loop's vector, or a closure, may ask for it as well
+  (check-texts "(define (f n) (let loop ((a 0) (b 1) (i 0)) (if (= i n) a (loop b (+ a b) (+ i 1))))) (define (main) (display (f 9)) 0)"
+	       "i = (i+1); std::int64_t a_next = b; b = (a+b); a = a_next;")
+  (check-texts (string-append "(define (f n) (let loop ((v (make-vector n 1.5)) (s 0.0) (i 0)) (if (= i n) s (let ((d v)) (loop (make-vector n 2.5) (+ s (vector-ref d 0)) (+ i 1))))))"
+			      "(define (main) (display (f 3)) 0)")
+	       "s = (s+d[0]); v = std::vector<double>(n,2.5); i = (i+1);")
+  (check-texts "(define (f n) (let loop ((i 0) (s 0)) (define (g k) (+ i k)) (if (= i n) s (loop (+ i 1) (+ s (g 2)))))) (define (main) (display (f 3)) 0)"
+	       "s = (s+g(2)); i = (i+1);")
+  ;; ... a vector that the round has made goes to the variable for good; two variables that would have
+  ;; it, or a row of one, leave the loop a function object
+  (define (with-made next) (format "(define (f n) (let loop ((v (make-vector n 1.5)) (w (make-vector n 1.0)) (i 0)) (if (= i n) (vector-ref v 0) (let ((d (make-vector n 2.5))) (vector-set! w 0 (vector-ref v 1)) (loop ~a (+ i 1)))))) (define (main) (display (f 3)) 0)" next))
+  (check-texts (with-made "d v") "w = std::move(v); v = std::move(d); i = (i+1);")
+  (check-regexp-match #rx"structloop[0-9]+{" (flat (cxx (with-made "d d"))))
+  ;; ... a name that the round has for a row from outside is as good as the row, one for a variable as good as that
+  (check-texts (string-append "(define (f d n) (let loop ((i 1) (up (vector-ref d 0))) (if (= i n) (vector-ref up 0) (let ((row (vector-ref d i))) (vector-set! row 0 (vector-ref up 1)) (loop (+ i 1) row)))))"
+			      "(define (main) (display (f (vector (vector 1.0 2.0) (vector 3.0 4.0)) 2)) 0)")
+	       "std::array<double,2> & row = d[i]; row[ 0 ] = up[1] ; i = (i+1); up = row; }")
+  (check-texts (string-append "(define (f a b n) (let loop ((i 0) (v a) (w b)) (if (= i n) (vector-ref v 0) (let ((x v) (y w)) (vector-set! y 0 (vector-ref x 1)) (loop (+ i 1) y x)))))"
+			      "(define (main) (display (f (vector 1.0 2.0) (vector 3.0 4.0) 2)) 0)")
+	       "y[ 0 ] = x[1] ; i = (i+1); std::swap(v, w); }")
+  ;; ... a loop that calls itself elsewhere than at its end is a function object, and so is one that goes on
+  ;; through it; one that gives nothing ends a function that gives a number elsewhere as a statement
+  (check-texts "(define (g k) (if (> k 3) (let in ((j 0)) (when (< j 2) (in (+ j 1)) (display j))) 2.5)) (define (main) (g 5) (g 2) 0)"
+	       "{ in(std::int64_t((j+1))) ; std::cout << j ; } } }" "in(in) ; in(0) ; } else { return 2.5 ; } return {} ; }")
+  (check-texts (string-append "(define (f n) (let go ((k n) (i 0)) (cond ((>= i 2) i) ((> k 3) (let in ((j 0)) (cond ((> j n) (go (- k 1) (+ i 1))) (else (in (+ j 1)) (display j) 7)))) (else k))))"
+			      "(define (main) (display (f 2)) 0)")
+	       "if(j > n) { return go(std::int64_t((k-1)),std::int64_t((i+1))) ; } else { in(std::int64_t((j+1))) ; std::cout << j ; return 7 ; }")
+  ;; ... a call at one end of a loop that nobody asks for its value keeps its argument's type
+  (check-texts (string-append "(define (put! b x) (vector-set! b 1 x) x) (define (f b x n) (let go ((k 0)) (when (< k n) (if (> k 1) (put! b x) (go (+ k 1))))) (vector-ref b 1))"
+			      "(define (main) (display (f (vector 0.5 1.5) 2.25 3)) 0)")
+	       "put( std::array<double,2> & b, double x )" "while (k < n) { if( k > 1 ) { put(b,x) ; break; } else { k = (k+1); } }")
+  ;; the result of a loop is a statement in the block of the loop's variables: a variable spelled like one gets its own
+  (check-texts (string-append "(define (f y n) (do ((a 0 (+ a 1)) (g 0.25 (* 0.5 g))) ((= a n) (let ((a (list 1.5 2.5))) (vector-set! y 1 (+ g (car a))))) (vector-set! y 0 g)))"
+			      "(define (main) (let ((y (vector 1.0 2.0))) (f y 2) (display (vector-ref y 1))) 0)")
+	       "{ scm2cpp::list< double > a = scm2cpp::list<double> {1.5,2.5}; y[ 1 ] = (g+scm2cpp::car (a)) ; }")
+  ;; a function that is a value is no template: a parameter nobody gives anything takes integers, but
+  ;; for one of a type that the function around it leaves open
+  (check-texts (string-append "(define (f v n) (let ((g (lambda (q r) (if (even? r) (vector-ref v (modulo q 3)) 0.5)))) (vector-ref v n))) (define (keep x) (let ((g (lambda (y) y))) (g x)))"
+			      "(define (main) (display (f (vector 1.0 2.0) 1)) 0)")
+	       "double operator()( std::int64_t q, std::int64_t r )" "Unknown_type1Type operator()( Unknown_type1Type y )")
+  ;; what goes into a box is the vector itself, by whichever arm
+  (check-texts (string-append "(define (up! v x) (vector-set! v 1 (+ (vector-ref v 1) x)) (vector-ref v 1))"
+			      "(define (f a b m c) (vector-set! m 0 b) (if (> c 0) (begin (vector-set! b 2 1.0) (if (> c 2) (begin (up! a 1.0) a) (vector-copy a))) (begin (up! a 0.5) b)))"
+			      "(define (main) (let ((a (make-vector 3 1.5)) (b (make-vector 3 0.5)) (m (make-vector 2 (make-vector 3 0.0)))) (display (vector-ref (f a b m 3) 1))"
+			      " (for-each (lambda (v) (display (vector-ref v 1))) (list a b (vector-ref m 0))) 0))")
+	       "( c > 2 ) ? (([&]{ up(a,1.0); return scm2cpp::copied(a); }())) : (scm2cpp::copied(a))")
   ;; what the step of a do needs stands before the loop, not before the statement that is its result
   (check-regexp-match #px"(?s:struct let\\d+ \\{.*for\\(.*let\\d+.*b\\[ 1 \\] = s)"
                       (cxx (string-append "(define (f b) (do ((i 0 (+ i 1)) (s 0.0 (+ s (let ((y (* 0.5 i))) (+ y y))))) ((= i 3) (vector-set! b 1 s)) (vector-set! b 0 0.5)))"
@@ -5136,12 +5511,12 @@
   ;; has none for what they write
   (check-regexp-match
    #px"\\}go\\(go,b,n\\);go\\(0,a\\);scm2cpp::cu::need_host\\(b\\);returnb\\[0\\];"
-   (flat (cuda-cxx (string-append "(define (f a b n) (let go ((j 0) (x a)) (if (< j 3) (begin (do ((i 0 (+ i 1))) ((= i n)) (vector-set! b i (vector-ref x i))) (go (+ j 1) x)) (vector-set! x 0 1.0)))"
+   (flat (cuda-cxx (string-append "(define (f a b n) (let go ((j 0) (x a)) (if (< j 3) (begin (do ((i 0 (+ i 1))) ((= i n)) (vector-set! b i (vector-ref x i))) (go (+ j 1) x) (vector-set! x 1 2.0)) (vector-set! x 0 1.0)))"
                                   "(vector-ref b 0)) (define (main) (let* ((n 9) (v (make-vector n 1.0)) (w (make-vector n 2.0))) (display (f v w n)) 0))"))))
   ;; ... a loop that goes on with its arrays writes none by that
   (check-regexp-match
-   #px"\\};scm2cpp::cu::need_host\\(nxt\\);scm2cpp::cu::need_host\\(cur\\);returngo\\(std::int64_t\\(\\(k\\+1\\)\\),nxt,cur\\);"
-   (flat (cuda-cxx (string-append "(define (g a b n) (let go ((k 0) (cur a) (nxt b)) (if (< k 3) (begin (do ((i 0 (+ i 1))) ((= i n)) (vector-set! nxt i (+ 1.0 (vector-ref cur i)))) (go (+ k 1) nxt cur)) (vector-ref cur 0))))"
+   #px"\\};scm2cpp::cu::need_host\\(nxt\\);scm2cpp::cu::need_host\\(cur\\);return\\(0\\.0\\+scm2cpp::cu::then\\(go\\(std::int64_t\\(\\(k\\+1\\)\\),nxt,cur\\),"
+   (flat (cuda-cxx (string-append "(define (g a b n) (let go ((k 0) (cur a) (nxt b)) (if (< k 3) (begin (do ((i 0 (+ i 1))) ((= i n)) (vector-set! nxt i (+ 1.0 (vector-ref cur i)))) (+ 0.0 (go (+ k 1) nxt cur))) (vector-ref cur 0))))"
                                   "(define (main) (let* ((n 8) (a (make-vector n 1.0)) (b (make-vector n 0.0))) (display (g a b n)) 0))"))))
   ;; A vector that no name leads to, a promise's, is asked for where it
   ;; stands, unless a function on the device is given it.  One in a box is
@@ -5172,8 +5547,12 @@
   ;; time, and comes back after the device had it, for the host's part of the loop
   (check-cuda-texts (on-vectors (string-append twice! "(define (f n) (let loop ((v (make-vector n 1.0)) (k 0)) (if (= k 4) (vector-ref v 0) (loop (begin (twice! v n) (vector-copy v)) (+ k 1)))))")
                                 "(f n)")
-                    "std::vector<double> v = std::vector<double>(n,1.0); std::int64_t k = 0; scm2cpp::cu::fresh(v); while (!(k == 4)) {"
-                    "(twice(v,n), [&]{ scm2cpp::cu::need_host(v); }()); return scm2cpp::copied(v);" "; scm2cpp::cu::fresh(v); } return v[0];")
+                    "std::vector<double> v(n,1.0); std::int64_t k = 0; scm2cpp::cu::fresh(v); while (!(k == 4)) { scm2cpp::cu::need_host(v); v ="
+                    "(twice(v,n), [&]{ scm2cpp::cu::need_host(v); }()); return scm2cpp::copied(v);" "; k = (k+1); scm2cpp::cu::fresh(v); } scm2cpp::cu::need_host(v); return v[0];")
+  ;; two arrays that change places in a loop stay on the device: their addresses are all that the host has to do with
+  (check-cuda-texts (on-vectors "(define (f n) (let loop ((v (make-vector n 1.0)) (w (make-vector n 0.0)) (k 0)) (if (= k 4) (vector-ref v 0) (begin (do ((i 0 (+ i 1))) ((= i n)) (vector-set! w i (* 2.0 (vector-ref v i)))) (loop w v (+ k 1))))))"
+                                "(f n)")
+                    "}; k = (k+1); std::swap(v, w); } scm2cpp::cu::need_host(v); return v[0];")
   ;; what is made on the spot is new as well where an operator hands on a vector
   ;; in it; one in a list was marked when its node was made
   (check-cuda-texts (string-append "(define (g v n) (let ((w (make-vector n 0.0))) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! w i (* 2.0 (vector-ref v i)))) (vector-ref w 0)))"

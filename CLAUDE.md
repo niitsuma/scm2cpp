@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=492 FAIL=0 (422 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=495 FAIL=0 (425 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=492 FAIL=0 (422 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=495 FAIL=0 (425 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -467,7 +467,7 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    (`assigned-parameters`: it gets a variable), `(or A B)` for its value,
    argument order (`order-arguments`: C++ has none, so a value that a later
    argument may change gets a name first; a `let` inside an expression and
-   a named let that is no `while` there are calls too), names
+   the rounds of a named let are calls too), names
    C++ would spell alike, a local in a lambda spelled like a top-level
    variable, a global defined after its reader.  They run
    between `resolve-scopes` and `unresolve-scopes` (`scope.scm`), where
@@ -488,8 +488,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    written as one C++ template at the very end, on the finished text,
    by `merge-shape-copies` in `shape-templates.scm`, under `-M` too,
    where each C entry calls the template) -- rewrites
-   forms so later stages never see them: self-tail named lets become
-   `do` loops, `letrec` of one lambda becomes a named let and one of
+   forms so later stages never see them: a named let that calls itself in
+   one place, the last thing of a round, becomes a `do` (one that does so at
+   several ends is a loop in the emitter, step 5), `letrec` of one lambda becomes a named let and one of
    several the definitions of a body, `(delay E)`
    becomes `(make-promise (lambda () E))`, `let*` becomes nested `let`s.
    When a shape misbehaves in inference or emission, first check whether
@@ -658,7 +659,9 @@ call (`gram-ridge-solve`); the
    `vector-set!`, `list-ref`, the length of `make-vector` / `make-list`) is
    unified with `Int`; where inference still finds one floating, it runs
    once more with the variables that index is made of as integers, and
-   then that is an error, not a silent truncation; unresolved variables
+   then that is an error, not a silent truncation; a parameter of a lambda or
+   an inner function that nothing says the type of, since nobody calls it, takes
+   integers (`settle-taken!`: it cannot be a template); other unresolved variables
    render as `Unknown_type1Type`, `Unknown_type2Type`, .. and become
    template parameters.
 5. **Emission** (`scm2cpp-match-port` in `scm2cpp-match.scm`, one large
@@ -671,8 +674,7 @@ call (`gram-ridge-solve`); the
    statement is bracketed by `cu::need_host` / `cu::wrote_host`
    (`cuda-wrap`; of a statement with device statements inside, what it
    evaluates itself, `cuda-head`; after a device call in the middle of
-   an expression, `cuda-then`; in a loop inside an expression,
-   `cuda-in-loop`; at the end of a loop's body,
+   an expression, `cuda-then`; at the end of a loop's body,
    `cuda-loop-end`; around a top-level variable, `cuda-definition`);
    the runtime is `scm2cpp-cuda.hpp`, a registry of
    device mirrors keyed by data pointer (spans carry their length for
@@ -691,8 +693,17 @@ call (`gram-ridge-solve`); the
    `SCM2CPP_CUDA_DEBUG=1` synchronises and reports every launch
    and transfer; `SCM2CPP_CUDA_MIN=1` puts every loop on the device,
    which is how a program is tried against Racket. Functions go through `cdeffun`;
-   expression-position lambdas and named lets become functor structs via
-   `clambda`.  A variable's C++ name comes from `cname` alone.  A `let` is
+   expression-position lambdas become functor structs via `clambda`.  A named
+   let that asks for its next round only at the end of one (`next-rounds` in
+   `rewrite-cxx.scm`) is a loop (`cloop`): its variables are declared before a
+   `while`, and where it goes on they get their next values, in an order, or
+   through a temporary, in which each reads what it should (`round-steps`);
+   where it ends there is a `return`, a `break`, or, in the middle of an
+   expression, the `return` of a closure called on the spot.  A loop at the
+   end of a round may go on with the one around it, by a `break`.  Any other
+   named let is a functor struct that calls itself, and so is one that
+   `loop-to-be?` gives up: a table changes from round to round, or two variables
+   would have one vector.  A variable's C++ name comes from `cname` alone.  A `let` is
    written without a block of its own, unless its names, in the block
    (`fn-declared`) or after the `let` (`code-after`), are other variables'
    too; a variable of a `let` or a loop that is spelled like one that the
@@ -751,7 +762,8 @@ inside `scm2cpp-match.scm`:
 - **A second name for a vector is no copy** (`name-of-vector`,
   `loop-views`; which names may be one vector is `alias-roots`, in
   `write-analysis.scm`): `(let ((d a)) ..)`, `(let ((d (if c a b))) ..)`,
-  a loop's variable that is `a`, then `b`.  A let's name is a reference,
+  a loop's variable that is `a`, then `b`, or the row that a round had a name
+  for.  A let's name is a reference,
   or a view (`span`, `cspan`) where the vector came as one; a loop's
   variable that is given vectors from outside the loop is a view
   (`scm2cpp::ref` for an array of constant length); a vector the
@@ -868,7 +880,7 @@ array names.
 
 Two tools look for what nobody thought of.  `racket
 tools/random-programs.rkt 1-100` makes a hundred small programs of each
-of eight kinds, half of them with a few letters for the names of their
+of nine kinds, half of them with a few letters for the names of their
 local variables, translates, compiles and runs them, and compares them
 with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
 on the device; `--kind kernels --mode derive`, or `blas`: the kernels
