@@ -119,13 +119,15 @@
        (simp (subst i 0 idx))))
 
 ;; Element expression to whole-vector view over extent n: reads of the
-;; element variable become slices, invariant factors become scale, +/-
-;; carry through.  #f whenever a shape outside that language shows up.  DIMS
+;; element variable become slices, invariant factors become scale, and the
+;; rest of the arithmetic carries through, element by element, with the numbers
+;; that are the same for all.  #f whenever a shape outside that language shows up.  DIMS
 ;; are the declared shapes: a row or a column is as long as its axis, so
 ;; where n is anything else there is no view.  The factors are evaluated once then, so
 ;; they may do nothing but give a value.
-;;[ja] 要素の式を、長さ n のベクタ全体の式に直す。dims は宣言された形。行や列の長さは軸の長さなので、n がそれと
-;;[ja] 違うとき(軸の一部だけのループ)はベクタの式にならない。係数は 1 回しか計算されなくなるので、副作用があってもならない。
+;;[ja] 要素の式を、長さ n のベクタ全体の式に直す。四則演算は要素ごとの演算として残す。dims は宣言された形。行や列の長さは
+;;[ja] 軸の長さなので、n がそれと違うとき(軸の一部だけのループ)はベクタの式にならない。全要素に共通の係数は 1 回しか計算されなく
+;;[ja] なるので、副作用があってもならない。
 (define (elem->vexpr e i n [dims '()])
   (define (invariant? x) (null? (walk-collect (lambda (y) (eq? y i)) x)))
   (define (whole? v axis) (match (assq v dims) [(list _ (? pair? ns)) (equal? (axis ns) n)] [_ #f]))
@@ -145,14 +147,18 @@
       [`(array-ref ,(? symbol? v) ,idx ,js ...)
        #:when (and (pair? js) (eq? idx i) (andmap invariant? js) (whole? v first))
        `(col ,v ,@js)]
-      [`(+ ,a ,b) (let ([va (go a)] [vb (go b)]) (and va vb `(+ ,va ,vb)))]
-      [`(- ,a ,b) (let ([va (go a)] [vb (go b)]) (and va vb `(- ,va ,vb)))]
+      ;; (* a b c) is (* (* a b) c), and (- a) a multiple of a
+      [`(,(and op (or '+ '- '* '/)) ,a ,b ,c ,more ...) (go `(,op (,op ,a ,b) ,c ,@more))]
+      [`(- ,a) (go `(* -1 ,a))]
+      [`(/ ,a) (go `(/ 1.0 ,a))]
       [`(* ,(? invariant? s) ,a) (let ([va (go a)]) (and va `(scale ,s ,va)))]
       [`(* ,a ,(? invariant? s)) (let ([va (go a)]) (and va `(scale ,s ,va)))]
-      ;; both factors move with the element: an elementwise product
-      [`(* ,a ,b) (let ([va (go a)] [vb (go b)]) (and va vb `(* ,va ,vb)))]
       [`(/ ,a ,(? invariant? s))
        (let ([va (go a)]) (and va `(scale (/ 1.0 ,s) ,va)))]
+      [`(,(and op (or '+ '- '/)) ,(? invariant? s) ,a) (let ([va (go a)]) (and va `(,op ,s ,va)))]
+      [`(,(and op (or '+ '-)) ,a ,(? invariant? s)) (let ([va (go a)]) (and va `(,op ,va ,s)))]
+      ;; both operands move with the element: elementwise
+      [`(,(and op (or '+ '- '* '/)) ,a ,b) (let ([va (go a)] [vb (go b)]) (and va vb `(,op ,va ,vb)))]
       [_ #f])))
 
 ;; ---------------- inlining reads of defined arrays ----------------

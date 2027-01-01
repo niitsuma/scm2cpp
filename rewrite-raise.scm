@@ -45,7 +45,10 @@
 ;;;;       these are raised and none asks for what another changes;
 ;;;;   R11 a row, or a column, that an array is updated along, and whose
 ;;;;       number is computed from that of the round, gets a name for
-;;;;       the number: the rules know a row by a name.
+;;;;       the number: the rules know a row by a name;
+;;;;   R12 a name for an element, the mean of the row say, is that element
+;;;;       where a form for a loop has it as a number: the rules ask what
+;;;;       changes from round to round, and a name does.
 ;;;;
 ;;;; Rules apply bottom-up to a fixpoint; one driver firing raises
 ;;;; everything there is to raise.
@@ -153,6 +156,8 @@
       [`(let ,(? symbol?) . ,_) #t]
       [_ #f]))
   (pair? (walk-collect loop? e)))
+;; the forms for a loop that update an array, or part of it
+(define updating-heads '(array-dec! array-inc! row-dec! row-inc! col-dec! col-inc!))
 ;; The number, computed from I, of the row or column of a matrix that the statements SS of a loop over I
 ;; update an array along; or #f.  It is the same wherever they ask for it.
 ;;[ja] ループの文が配列を更新するのに使う行(列)の番号で、ループの添字 i から計算されるもの。なければ #f。文の途中で値は変わらない。
@@ -160,11 +165,29 @@
   (define changing (set-union (binders ss) (written-vars ss)))
   (define (fixed? e)
     (match e [(? symbol?) (not (set-member? changing e))] [`(,(or '+ '- '*) ,es ..1) (andmap fixed? es)] [_ (exact-integer? e)]))
-  (for/or ([e (walk-collect pair? ss)])
-    (match e
-      [`(,(or 'array-dec! 'array-inc! 'row-dec! 'row-inc! 'col-dec! 'col-inc!) ,_ ... (scale ,_ (,(or 'row 'col) ,_ ,(? pair? number))))
-       (and (positive? (occurrences number i)) (fixed? number) number)]
+  (for*/or ([e (walk-collect pair? ss)] #:when (and (memq (car e) updating-heads) (list? e)) [v (walk-collect pair? (last e))])
+    (match v
+      [`(,(or 'row 'col) ,_ ,(? pair? number)) (and (positive? (occurrences number i)) (fixed? number) number)]
       [_ #f])))
+;; The statements SS, in which a form for a loop has the element E where it had its name X as a number; the number of a
+;; row, or an end of a slice, stays a name.  As they are where the element, or which one it is, may change.
+;;[ja] ループを表す形の中で、要素 e に付けた名前 x が数として現れる所を、その要素に戻す。行の番号や窓の端としては名前のまま。
+;;[ja] 要素の値や、どの要素かが途中で変わりうるなら、何もしない。
+(define (with-element x e ss)
+  (define changing (set-union (written-vars ss) (binders ss)))
+  (define (numbers v) (match v [(== x eq?) e] [`(,(and op (or '+ '- '* '/ 'scale)) ,vs ...) (cons op (map numbers vs))] [_ v]))
+  (define (form s)
+    (match s
+      [`(array-sum ,v) `(array-sum ,(numbers v))]
+      [`(,(? (lambda (h) (memq h updating-heads)) h) ,at ..1 ,v) `(,h ,@at ,(numbers v))]
+      [_ s]))
+  (if (ormap (lambda (y) (set-member? changing y)) (cons x (flatten e))) ss (map (lambda (s) (tree-map form s)) ss)))
+;; an element, or what is computed from elements and the numbers that stand there
+(define (element? e)
+  (match e
+    [`(,(or 'vector-ref 'array-ref) ,(? symbol?) . ,_) #t]
+    [`(,(or '+ '- '* '/) ,es ..1) (and (ormap pair? es) (andmap (lambda (x) (or (number? x) (element? x))) es))]
+    [_ #f]))
 
 (define (raise-step e dims base-exts)
   ;; the trailing and the leading extent of a declared array of rank
@@ -199,8 +222,13 @@
   ;; TERM for all I below N, as a vector expression, or #f
   (define (view term i N)
     (define v (elem->vexpr term i N dims))
-    (define numbers (append-map (lambda (x) (match x [`(scale ,s ,_) (list s)] [`(,(or 'row 'col 'slice) ,_ ,is ...) is] [_ '()])) (walk-collect pair? v)))
-    (and (andmap early? numbers) v))
+    (define (numbers v)
+      (match v
+        [`(scale ,s ,u) (cons s (numbers u))]
+        [`(,(or 'row 'col 'slice) ,_ ,is ...) is]
+        [`(,(or '+ '- '* '/) ,us ...) (append-map numbers us)]
+        [_ (list v)]))
+    (and v (andmap early? (numbers v)) v))
   ;; R4: the loop over I, below N, that gives each element (A IS ..) the value RHS, as one form, or #f: an update of the
   ;; vector A, or along the last axis of a declared array, or the first, the other indices fixed, once R2 has read the
   ;; flat index as axes: a row of a matrix, a column, a fiber of a tensor.  What is not the element has to be
@@ -296,6 +324,12 @@
                  ;; or has a variable of its own by a name in it
                  (for/and ([x (set-union (names-written r) (binders r))]) (zero? (occurrences E x))))
      `(,setter ,a ,@(map (lambda (x) (subst v E x)) r))]
+    ;; R12: a name for an element
+    [(and (? (lambda (_) (not (null? dims)))) `(let ((,(? symbol? xs) ,vs) ...) ,ss ..1))
+     #:when (for/or ([x xs] [v vs]) (and (element? v) (not (equal? (with-element x v ss) ss))))
+     (define new (for/fold ([ss ss]) ([x xs] [v vs] #:when (element? v)) (with-element x v ss)))
+     (define kept (for/list ([x xs] [v vs] #:unless (and (element? v) (zero? (occurrences new x)))) (list x v)))
+     (cond [(pair? kept) `(let ,kept ,@new)] [(null? (cdr new)) (car new)] [else `(begin ,@new)])]
     ;; R9: a let for its value
     [`(let ((,(? symbol? v) ,E)) ,v2) #:when (eq? v v2) E]
     ;; R8: a for/sum over a window

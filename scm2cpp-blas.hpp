@@ -28,6 +28,7 @@
 #include <cblas.h>
 #include <lapacke.h>
 #endif
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <vector>
@@ -118,6 +119,44 @@ inline void blas_syrk(Y& y, const A& a, double alpha, double beta, int ta,
   for (std::size_t i = 1; i < M; ++i)
     for (std::size_t j = 0; j < i; ++j)
       y[i * M + j] = y[j * M + i];
+}
+
+// y (m x n) = alpha op(a) diag(w) op(b) + beta y: a product whose k terms have
+// the weights w.  BLAS has none, so what it is given is a copy of a with the
+// weights in it, of 32 megabytes at most: a longer sum is made in parts, which
+// are few, since every call of BLAS wakes its threads.  Where b is a itself and
+// no weight is negative, the Gram matrix with weights, the copy has their square
+// roots, and the product is a dsyrk, half the work.
+template <class Y, class A, class W, class B>
+inline void blas_gemm_weighted(Y& y, const A& a, const W& w, const B& b, double alpha,
+                               double beta, int ta, int tb, int m, int n, int k) {
+  const std::size_t M = m, N = n, K = k;
+  if (blas_no_terms(y, beta, M * N, k)) return;
+  bool gram = &a[0] == &b[0] && m == n && ta != tb && (beta == 0.0 || blas_symmetric(y, M));
+  for (std::size_t l = 0; gram && l < K; ++l) gram = w[l] >= 0.0;
+  const std::size_t most = std::min(K, (std::size_t(1) << 22) / M + 1);
+  std::vector<double> part(M * most), by(most);
+  for (std::size_t from = 0; from < K; from += most) {
+    const std::size_t size = std::min(most, K - from);
+    for (std::size_t l = 0; l < size; ++l) by[l] = gram ? std::sqrt(w[from + l]) : w[from + l];
+    if (ta) {
+      for (std::size_t l = 0; l < size; ++l)
+        for (std::size_t i = 0; i < M; ++i) part[l * M + i] = a[(from + l) * M + i] * by[l];
+    } else {
+      for (std::size_t i = 0; i < M; ++i)
+        for (std::size_t l = 0; l < size; ++l) part[i * size + l] = a[i * K + from + l] * by[l];
+    }
+    const double was = from == 0 ? beta : 1.0;
+    if (gram)
+      cblas_dsyrk(CblasRowMajor, CblasUpper, ta ? CblasTrans : CblasNoTrans, m, (int)size,
+                  alpha, part.data(), ta ? m : (int)size, was, &y[0], m);
+    else
+      cblas_dgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, tb ? CblasTrans : CblasNoTrans,
+                  m, n, (int)size, alpha, part.data(), ta ? m : (int)size,
+                  &b[tb ? from : from * N], tb ? k : n, was, &y[0], n);
+  }
+  for (std::size_t i = 1; gram && i < M; ++i)
+    for (std::size_t j = 0; j < i; ++j) y[i * M + j] = y[j * M + i];
 }
 
 // The symmetric eigenproblem as sym-eigen.scm states it: A (m x m,

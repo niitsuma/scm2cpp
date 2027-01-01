@@ -20,7 +20,7 @@
 ;;;; is given sizes.
 
 (require (only-in (file "sexp-walk.scm") walk-collect)
-         (only-in (file "rewrite-incremental.scm") one-number?))
+         (only-in (file "array-terms.scm") one-number?))
 
 (provide program-cost program-space poly-add poly<=? poly<? outgrows? poly-eval expr->poly)
 
@@ -77,7 +77,8 @@
            [(assq a dims) => (lambda (d) (expr->poly (car (cadr d))))]
            [else (expr->poly (list 'len-of a))])]
     [`(scale ,_ ,v) (vlen v dims base-exts)]
-    [`(,(or '+ '- '*) ,u ,v) (vlen u dims base-exts)]
+    [`(,(or '+ '- '* '/) ,us ...)		; the first that is no number
+     (vlen (or (findf (lambda (u) (not (one-number? u (append dims base-exts)))) us) (car us)) dims base-exts)]
     [_ (expr->poly (list 'len-of e))]))
 
 ;; folds and whole-vector updates hiding inside an expression

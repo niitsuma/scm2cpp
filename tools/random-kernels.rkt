@@ -12,7 +12,8 @@
 ;;;; many are derived.  In some the shape of an array is said only around the loops,
 ;;;; or where a vector is made, or all of them in an arm of a test or in a loop.  There may be two
 ;;;; sweeps: in one loop or in two, in the arms of a test, along one matrix or two, and a loop that
-;;;; starts them again from Y.
+;;;; starts them again from Y.  The elements of the scratch may have weights, or be what is missing
+;;;; from a vector, and the rows means that are taken off.
 ;;;;
 ;;;; The sizes are small, P below N, for the derived branch to be the one that
 ;;;; runs, and the numbers are such that sums come out exact in any order.
@@ -22,7 +23,8 @@
 ;;[ja] 導出される関数も多く残るように、半分の関数にはそうした文がなく、残りの多くもループの中には置かない。
 ;;[ja] 配列の形を、ループのまわりか、ベクトルを作る場所だけで、または条件の枝やループの中で宣言する関数もある。
 ;;[ja] 掃引は 2 つのこともある: 1 つのループの中、続けて 2 つのループ、条件の 2 つの枝、1 つまたは 2 つの行列に沿って、
-;;[ja] さらに y からやり直す外側のループの中。
+;;[ja] さらに y からやり直す外側のループの中。作業配列の要素に重みがあること、あるベクトルとの差として使われること、行から平均を引く
+;;[ja] こともある。
 ;;[ja] 大きさは P < N(導出した側の枝が動く)で、値は足す順序によらず正確に求まるものにしてある。
 
 (require "random-choice.rkt")
@@ -191,10 +193,28 @@
 (define (by-forms r b j)
   (define-values (old new) (values (name 'old) (name 'new)))
   (define along (if by-rows? `(row x ,j) `(col x ,j)))
+  (define (weighted) (pick along along along `(* w ,along) `(* ,along w)))
   `(let ((,old (vector-ref ,b ,j)))
-     (let ((,new (soft (+ ,old (* 0.125 (array-sum (* ,along ,r)))) lam)))
+     (let ((,new (soft (+ ,old (* 0.125 (array-sum ,(pick `(* ,(weighted) ,r) `(* w ,along ,r) `(* ,(weighted) (- ,r w)))))) lam)))
        (vector-set! ,b ,j ,new)
-       (array-dec! ,r (scale (- ,new ,old) ,along)))))
+       (array-dec! ,r ,(pick `(scale (- ,new ,old) ,(weighted)) `(scale (- ,new ,old) ,along) `(* (- ,new ,old) ,(weighted)))))))
+;; What a step adds up for the element I, where the row has X and the scratch R; the element of what the scratch is
+;; moved along; and is the sum that of what is missing from the scratch?
+;; ROW-AT gives an element of the row of weights that is the scratch's own, if it is one row of several.
+;;[ja] 1 歩が要素 i について足し込むもの(x は行の要素、r は作業配列の要素)、作業配列を動かす向きの要素、足し込むのが「足りない分」か。
+;;[ja] 作業配列が何行かのうちの 1 行なら、row-at はその行に対応する重みの行の要素。
+(define (weighing j s row-at)
+  (define v (vector-of 'n s))
+  (define w (if (and row-at (chance 0.6)) row-at (lambda (i) `(vector-ref ,v ,i))))
+  (define mean `(vector-ref ,(pick 'b 'c 'c 'c) ,j))
+  (define (plain x r i) (pick `(* ,x ,r) `(* ,x ,r) `(* ,r ,x)))
+  (define (row x i) x)
+  (choose [12 (values plain row #f)]
+          [2 (values (lambda (x r i) (pick `(* ,(w i) (* ,x ,r)) `(* (* ,(w i) ,x) ,r) `(* ,(w i) ,x ,r))) row #f)]
+          [2 (values plain (lambda (x i) (pick `(* ,(w i) ,x) `(* ,x ,(w i)))) #f)]
+          [1 (values (lambda (x r i) `(/ (* ,x ,r) (+ 1.0 (* ,(w i) ,(w i))))) row #f)]
+          [1 (values (lambda (x r i) (pick `(* ,x (- ,(w i) ,r)) `(* ,x (* 0.5 (- ,(w i) ,r))))) row #t)]
+          [1 (values (lambda (x r i) `(* (- ,x ,mean) ,r)) (pick row (lambda (x i) `(- ,x ,mean))) #f)]))
 ;; A step that is none of the coordinates': the scratch moves by one number, an intercept, or along a vector, or a row
 ;; that is always the same.
 ;;[ja] 座標とは別の 1 歩。作業配列の全要素を同じ数だけ動かす(切片)か、決まったベクトルや決まった行に沿って動かす。
@@ -239,22 +259,33 @@
   (define (at i [a read]) `(vector-ref xk ,(xk-place a i)))
   (define (moved i) (at i a))
   (define (set-at! i e) `(vector-set! xk ,(xk-place a i) ,e))
-  (define pass (step-of at set-at! `(vector-ref g ,place) (lambda (e) `(vector-set! g ,place ,e)) j s d moved))
-  (choose [2 (count-to j 'p (count-to a 2 pass))] [1 (count-to a 2 (count-to j 'p pass))] [1 (count-to a 2 (free-step at set-at! s moved) (count-to j 'p pass))]))
+  (define pass (step-of at set-at! `(vector-ref g ,place) (lambda (e) `(vector-set! g ,place ,e)) j s d moved #:weights (weights-of a)))
+  (define (in-rounds . ss) (apply count-to (name 't) 'rounds ss))
+  (define sweep (count-to j 'p pass))
+  (choose [4 (in-rounds (count-to j 'p (count-to a 2 pass)))]
+          [2 (in-rounds (count-to a 2 sweep))]
+          [2 (in-rounds (count-to a 2 (free-step at set-at! s moved) sweep))]
+          [2 (count-to a 2 (in-rounds sweep))]
+          ;; one of them alone; where there are no rounds, its number may be that of none
+          [1 `(let ((,a ,(pick 0 1 '(if (< 0 rounds) 1 1000000)))) ,(in-rounds sweep))]))
+;; the weights of row A: TS has two rows of them
+(define ((weights-of a) i) `(vector-ref ts (+ (* ,a n) ,i)))
 ;; ... for one coordinate.  (AT i) is an element of the scratch as it is read,
 ;; (MOVED i) the one that (SET-AT! i E) gives the value E.
-(define (step-of at set-at! old-value set-value! j s d [moved at] #:along [x-at x-at])
+(define (step-of at set-at! old-value set-value! j s d [moved at] #:along [x-at x-at] #:weights [row-at #f])
   (define-values (i i2 rho old new) (values (name 'i) (name 'i) (name 'rho) (name 'old) (name 'new)))
   (define s1 (with (with s #:index (cons j 'p)) #:scalar rho))
   (define (perhaps s p) (if (chance p) (list (if (chance 0.4) (look at j s) (statement d s))) '()))
   (define norm (and (chance 0.15) (name 'q))) ; the step is over the squared norm of the row, which is summed here
   (define step (if norm `(/ (+ (* ,norm ,old) ,rho) (+ 1.0 ,norm)) `(+ ,old (* 0.125 ,rho))))
+  (define-values (term along missing?) (weighing j s row-at))
   (define down? (chance 0.7))
   (define change (let ([e (if down? `(- ,new ,old) `(- ,old ,new))]) (pick e e e `(* 0.5 ,e) `(* (vector-ref c ,j) ,e))))
   (define update
-    (count-to i2 (most-of 'n) (set-at! i2 `(,(if down? '- '+) ,(moved i2) ,(pick `(* ,change ,(x-at j i2)) `(* ,(x-at j i2) ,change))))))
+    (let ([x (along (x-at j i2) i2)])
+      (count-to i2 (most-of 'n) (set-at! i2 `(,(if (eq? down? missing?) '+ '-) ,(moved i2) ,(pick `(* ,change ,x) `(* ,x ,change)))))))
   `(let ((,rho ,(pick 0.0 0.0 0.0 `(vector-ref c ,j))) (,old ,old-value))
-     ,(count-to i (most-of 'n) `(set! ,rho (+ ,rho (* ,(x-at j i) ,(at i)))))
+     ,(count-to i (most-of 'n) `(set! ,rho (+ ,rho ,(term (x-at j i) (at i) i))))
      ,@(perhaps s1 0.25)
      ,(let ([moves `(let ((,new ,(pick `(soft ,step lam) step `(max 0.0 ,step) `(if (> ,rho lam) ,step ,old) `(soft (+ ,rho (* ,old 0.5)) lam))))
                       ,(set-value! new)
@@ -274,7 +305,7 @@
                      `(vector-set! c ,k (+ (* 0.5 (vector-ref c ,k))
                                            ,(pick acc `(* (vector-ref b ,k) ,acc) `(* (vector-ref g (+ (* ,j p) ,k)) ,acc))))))]
    [1 (sum 0.0 `(* ,(x-at (pick 0 j) i) ,(at i)) (count! acc))]
-   [2 (sum 0.0 (pick (at i) `(* ,(at i) ,(at i)) `(* (vector-ref y ,i) ,(at i))) (count! acc))]
+   [2 (sum 0.0 (pick (at i) `(* ,(at i) ,(at i)) `(* (vector-ref y ,i) ,(at i)) `(* (vector-ref w ,i) (* ,(at i) ,(at i)))) (count! acc))]
    [1 (count! (at (index 'n s)))]
    [1 (count-to i 'n `(vector-set! w ,i (+ (* 0.5 (vector-ref w ,i)) ,(at i))))]))
 
@@ -332,7 +363,7 @@
   (define-values (j a) (values (name 'j) (name 'a)))
   (define place `(+ (* ,a p) ,j))
   (define (e-at i) `(vector-ref e (+ (* ,a n) ,i)))
-  (define pass (step-of e-at (lambda (i e) `(vector-set! e (+ (* ,a n) ,i) ,e)) `(vector-ref xk ,place) (lambda (v) `(vector-set! xk ,place ,v)) j s d))
+  (define pass (step-of e-at (lambda (i e) `(vector-set! e (+ (* ,a n) ,i) ,e)) `(vector-ref xk ,place) (lambda (v) `(vector-set! xk ,place ,v)) j s d #:weights (weights-of a)))
   (define (perhaps p) (if (chance p) (list (choose [3 `(bump! ,(pick 'ts 'xk 'x 'e) ,(random 4) 1.0)] [2 (statement 0 s)] [1 (count! `(vector-ref e ,(random N)))])) '()))
   `((array-set! e ,(if (chance 0.95) 'ts 'e2)) ,@(perhaps 0.05) (,(pick 'array-dec! 'array-dec! 'array-dec! 'array-inc!) e (matmul xk (transpose x))) ,@(perhaps 0.15)
     ,(if (chance 0.5) (count-to j 'p (count-to a 2 pass)) (count-to a 2 (count-to j 'p pass)))
@@ -392,7 +423,7 @@
     `((x ,(if by-rows? '(p n) '(n p))) (r (n)) (y (n)) (w (n)) (b (p)) (c (p)) (g (p p))
       ,@(if own? '((s (n))) '())
       ,@(match kind
-          [(or 'rows 'rounds) `((xk ,(if xk-by-rows? '(2 n) '(n 2))))]
+          [(or 'rows 'rounds) `((xk ,(if xk-by-rows? '(2 n) '(n 2))) (ts (2 n)))]
           ['series '((ts ((* 2 n))) (d (p n)))]
           ['local '((u (p n)))]
           ['residual '((ts (2 n)) (xk (2 p)) (e (2 n)) (e2 (n 2)))]
@@ -404,7 +435,7 @@
     (match kind
       ['rounds (rounds r s1 d)]
       ['sweep (list (sweep r 'b s1 (- d 1)))]
-      ['rows (list (count-to (name 't) 'rounds (sweep-rows s1 (- d 1))))]
+      ['rows (list (sweep-rows s1 (- d 1)))]
       ['series (series s1)]
       ['local (let ([rows (row-by-row s1)] [pass (list (sweep r 'b s1 (- d 1)))]) (if (chance 0.7) (append rows pass) (append pass rows)))]
       ['residual (residual s1 (- d 1))]
@@ -461,7 +492,7 @@
              `(,@(for/list ([v '(r w y b c g xk)] [l '(n n n p p (* p p) (* 2 n))] [i '(3 4 6 1 8 2 5)]) `(start! ,v ,l ,(+ k i)))
                ,@(if (chance 0.1) '((vector-set! m 0 r)) '())
                (display ,(format "~a " f))
-               (display (,f x ,ys r b c w g m xk gk ts idx ,(pick 0.25 0.5 0.0) ,(+ 1 (random 2)) n p))
+               (display (,f x ,ys r b c w g m xk gk ts idx ,(pick 0.25 0.5 0.0) ,(choose [1 0] [3 1] [6 2] [3 3]) n p))
                (newline)
                ,@(for/list ([v '(r w y b c top)] [l '(n n n p p n)]) `(show ,v ,l))
                (show g (* p p)) (show gk 4) (show (vector-ref m 0) n) (show xk (* 2 n)) (show ts (* 2 n)))))

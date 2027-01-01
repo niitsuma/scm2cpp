@@ -78,7 +78,23 @@
            ((range-for (k p) (let ((c (array-sum (* (row x (- (- p 1) k)) y)))) (array-dec! y (scale c (row x (- (- p 1) k))))))
             ((range-for (k p) (let ((J (- (- p 1) k))) (let ((c (array-sum (* (row x J) y)))) (array-dec! y (scale c (row x J))))))))
            ((range-for (k p) (begin (set! q (+ q 1)) (array-dec! y (scale d (row x (- q k)))))) #f)
-           ((range-for (k p) (array-dec! y (scale d (row x (vector-ref s k)))))       #f))])
+           ((range-for (k p) (array-dec! y (scale d (row x (vector-ref s k)))))       #f)
+           ;; .. be it one of several vectors
+           ((range-for (k p) (array-dec! y (* (row x (- m k)) w d)))                  ((range-for (k p) (let ((J (- m k))) (array-dec! y (* (row x J) w d))))))
+           ;; R12: a name for an element is that in the form for a loop, as a number; it stays where something else
+           ;; asks for it, and as the number of a row
+           ((let ((m (vector-ref s j))) (range-for (i nobs) (vector-set! y i (- (vector-ref y i) (* d (- (array-ref x j i) m))))))
+            ((array-dec! y (scale d (- (row x j) (vector-ref s j))))))
+           ((let ((m (vector-ref s j)) (d (/ 1.0 (vector-ref y 0)))) (display d) (array-dec! r (scale (* m d) (row x j))))
+            ((let ((d (/ 1.0 (vector-ref y 0)))) (display d) (array-dec! r (scale (* (vector-ref s j) (/ 1.0 (vector-ref y 0))) (row x j))))))
+           ((let ((k (vector-ref s j))) (array-dec! r (scale 2.0 (row x k))) (array-dec! r k))
+            ((let ((k (vector-ref s j))) (array-dec! r (scale 2.0 (row x k))) (array-dec! r (vector-ref s j)))))
+           ;; .. not where it may be another element by then, or is computed from something else
+           ((let ((old (vector-ref s j))) (vector-set! s j 0.0) (array-dec! r (scale old (row x j)))) #f)
+           ((let ((old (vector-ref s j))) (set! j 0) (array-dec! r (scale old (row x j))))            #f)
+           ((let ((old (vector-ref s j))) (set! old 0.0) (array-dec! r (scale old (row x j))))        #f)
+           ((let ((old (vector-ref s j))) (range-for (j p) (array-dec! r (scale old (row x j)))))     #f)
+           ((let ((d (- (vector-ref s j) c))) (array-dec! r (scale d (row x j))))                     #f))])
   (define new (raise-loops (list (car c)) dims exts))
   (define J (match new [`((range-for ,_ (let ((,j ,_)) . ,_))) j] [_ 'J]))
   (unless (equal? new (let walk ([e (cadr c)]) (cond [(eq? e 'J) J] [(pair? e) (cons (walk (car e)) (walk (cdr e)))] [else e])))

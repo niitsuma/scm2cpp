@@ -330,9 +330,9 @@
 (define (sums of) `(range-for (t iters) (range-for (j ,(cadr of)) (vector-set! w j (+ (vector-ref w j) ,(car of))))))
 (for ([c `((((<= 0 (- (+ p q) 1)))           (range-for (j p) (range-for (k q) (array-set! g j k ,(lagged 'j 'k)))))
            (as-it-was                        (range-for (j p) (range-for (k q) (array-set! g j k (+ ,(lagged 'j '(+ k h)) ,(lagged 'j 'k))))))
-           (((<= 0 (- n 1)) (< 0 iters))     ,(sums '((/ 1.0 (+ 9.0 (vector-ref y j))) (- n 1))))
+           (((<= 0 (- n 1)) (< 0 iters))     ,(sums '((sqrt (+ 9.0 (vector-ref y j))) (- n 1))))
            (as-it-was                        ,(sums '((if (< j m) (/ 1.0 (vector-ref y j)) 1.0) (- n 1))))
-           (as-it-was                        (begin (set! n (- n 1)) ,(sums '((/ 1.0 (+ 9.0 (vector-ref y j))) (- n 1)))))
+           (as-it-was                        (begin (set! n (- n 1)) ,(sums '((sqrt (+ 9.0 (vector-ref y j))) (- n 1)))))
            (()                               (range-for (j p) (vector-set! c j (array-sum (slice y j (+ j m))))))
            ;; the coefficient is read before the sweeps where the memo is formed
            (((< 0 iters))                    (range-for (t iters)
@@ -457,7 +457,8 @@
 
 ;; What multiplies the rows of X in a sum of them is an operand of a contraction if
 ;; it is an array of the numbers of those rows; one number for all of them, or an
-;; element of a matrix that is read by one index, leaves the loop as it is.
+;; element of a matrix that is read by one index, leaves the loop as it is.  So is what
+;; else there is in the product, weights say, as one vector; not where the row is in a sum.
 (define sweeps
   '(range-for (t iters)
      (range-for (j p)
@@ -475,7 +476,10 @@
            (#t (array-inc! w (scale (+ s (vector-ref d k)) (row x k))))
            (#f (array-inc! w (scale 1.0 (row x k)))) (#f (array-inc! w (scale s (row x k)))) (#f (array-inc! w (scale (* 2.0 s) (row x k))))
            (#f (array-inc! w (scale (vector-ref g k) (row x k)))) (#f (array-inc! w (scale (vector-ref w k) (row x k))))
-           (#t (array-set! c k (array-sum (* y (row x k))))) (#f (array-set! c k (array-sum (* s (row x k))))))])
+           (#t (array-set! c k (array-sum (* y (row x k))))) (#f (array-set! c k (array-sum (* s (row x k)))))
+           (#t (array-set! c k (array-sum (* (* w (row x k)) y)))) (#t (array-set! c k (array-sum (* (row x k) (* w (row x 0))))))
+           (#t (array-set! c k (array-sum (/ (* (row x k) y) w)))) (#t (array-set! c k (array-sum (* w (row x k) (+ y 1.0)))))
+           (#f (array-set! c k (array-sum (* w (- (row x k) y))))) (#f (array-set! c k (array-sum (/ w (row x k))))))])
   (define s `(range-for (k p) ,(cadr c)))
   (unless (eq? (contracted? s) (car c))
     (printf "NG: ~s ~a a contraction\n" s (if (car c) "is not" "is")) (exit 1)))

@@ -643,12 +643,13 @@ kernel_shows() {   # what the translator's log and the C++ must show
             need "DRIFT derived" none '^derive: drift' "$f.log" || return
             [ $round = plain ] || need "MEMO-ROUNDS not memoised" grep -q '^derive: memo-rounds: memo$' "$f.log" || return;;
         derive-spellings)
-            [ $round = plain ] || need "a spelling is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 11 ] || return;;
+            [ $round = plain ] || need "a spelling is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 12 ] || return;;
         derive-sweeps)
             [ $round = plain ] || need "a sweep is not derived" [ "$(grep '^derive: ' "$f.log" | grep -o differencing | wc -l)" = 9 ] || return
             [ $round = plain ] || need "a table is made again" [ "$(grep -c '^derive: \(path\|halved\): .* precompute merge ' "$f.log")" = 2 ] || return;;
-        derive-steps)
-            [ $round = plain ] || need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 8 ] || return;;
+        derive-steps|derive-weights)
+            n=8; [ $probe = derive-steps ] || n=9
+            [ $round = plain ] || need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = $n ] || return;;
         changepoint)
             n=5; [ $round = tables ] || n=0
             need "the sums are not table reads under -I alone" [ "$(grep -c '^range-fold: ' "$f.log")" = $n ] || return;;
@@ -783,7 +784,7 @@ kernel derive-lag-gram "plain derive" 'lag-gram: prefix prefix lower cost-guard$
 # part of an axis, extents of 0.  Kernels to be derived in whole, in part or
 # not at all, all with the same results.
 kernel derive-traps "plain derive blas cublas" 'plain: differencing matmul guard$'
-# One descent in eleven spellings, each of which has to be derived.
+# One descent in twelve spellings, each of which has to be derived.
 kernel derive-spellings "plain derive blas cublas" 'with-do: raise differencing matmul guard$'
 # Two sweeps in a function, along one matrix or two, in the arms of a test and in a loop that starts the
 # descent again: nine of them in seven functions, and the tables of PATH and HALVED stand in front of
@@ -792,6 +793,9 @@ kernel derive-sweeps "plain derive blas cublas" 'path: raise differencing precom
 # Backwards, by numbers that are computed, with an intercept, a row or a vector that has a step of its own; the
 # squared norm that NORMED divides by comes from the diagonal of the table.
 kernel derive-steps "plain derive blas cublas" 'normed: raise differencing entry matmul guard$'
+# Weights of the elements: in what a step adds up, in the residual, divided by, around squares, made again
+# in every outer round; a residual formed where it is asked for; rows without their means.
+kernel derive-weights "plain derive blas cublas" 'in-product: raise differencing matmul guard$'
 
 # ---- the -M wrappers, from Python ----
 # The Python path runs where numpy is: the moving-average covariance

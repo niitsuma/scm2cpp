@@ -21,6 +21,8 @@
 ;;;;   calls      of a function that is given one of the arrays, or knows one, are opened;
 ;;;;   names      another name for a variable is that variable, one for a place in an array
 ;;;;              the place, and a place that is moved on in every round one reckoned from the index;
+;;;;   elements   of a vector are read by vector-ref and assigned by vector-set!, whatever its declaration
+;;;;              would allow, (array-ref r i) say;
 ;;;;   spellings  no name stands for two variables where both can be seen, nor, in a loop,
 ;;;;              for the indices of two that have different ends.
 ;;;;
@@ -28,8 +30,9 @@
 ;;;; was written (rewrite-derive.scm).
 ;;[ja] --derive が読む 1 通りの書き方に、プログラムをそろえる。
 ;;[ja] 導出の規則が知っているのは、添字で数えるループ、set! で足し込む和、本来の名前で呼ばれる配列だけ。名前付き let、
-;;[ja] for/fold、添字以外の変数を持つ do、行の先頭の位置に付けた名前、1 回ごとに進める位置、配列を渡す補助関数の呼び出しは、
-;;[ja] どれも同じことの別の書き方なので、先に直しておく。意味は変わらない。導出されなかった関数は、書かれたままの形で先へ進む。
+;;[ja] for/fold、添字以外の変数を持つ do、行の先頭の位置に付けた名前、1 回ごとに進める位置、配列を渡す補助関数の呼び出し、
+;;[ja] array-ref で読むベクトルの要素は、どれも同じことの別の書き方なので、先に直しておく。意味は変わらない。導出されなかった
+;;[ja] 関数は、書かれたままの形で先へ進む。
 
 (require (only-in "macro-expand.scm" expand-macros) (only-in "array-macros.scm" layer-macros)
          (only-in "rewrite-forms.scm" rewrite-named-let assigned-names) (only-in "counted-loops.scm" counted-loops in-closures)
@@ -55,7 +58,7 @@
       [`(define (,(? symbol? g) . ,_) . ,_) #:when (sexp-has? f '(with-arrays))
        (define f1 (if (memq g open) (with-calls-open f functions never) f))
        (define never1 (set-union never (list->seteq (assigned-names f1)))) ; those of the opened functions, too
-       (for/fold ([f f1] #:result (spelled-apart f)) ([rule (list loops-from-0 without-names reckoned-places without-names)]) (rule f never1))]
+       (for/fold ([f f1] #:result (spelled-apart f)) ([rule (list elements-of-vectors loops-from-0 without-names reckoned-places without-names)]) (rule f never1))]
       [_ f]))
   (cdr (unresolve-scopes (cons 'begin (map plain program)))))
 
@@ -159,6 +162,21 @@
       [(? list?) (for/list ([x e] #:unless (match x [`(define (,(? symbol? g) . ,_) . ,_) (and (hash-has-key? own g) (= 1 (length (walk-collect (lambda (y) (eq? y g)) new))))] [_ #f]))
                    (clean x))]
       [_ e])))
+
+;; ---- elements ----
+
+;; F with the elements of what is declared as a vector read by vector-ref, and assigned by vector-set!
+(define (elements-of-vectors f never)
+  (define vectors (for/seteq ([d (declarations f)] #:when (= 1 (length (cadr d)))) (car d)))
+  (define (one? a) (set-member? vectors a))
+  (tree-map (lambda (e)
+              (match e
+                [`(array-ref ,(? one? a) ,i) `(vector-ref ,a ,i)]
+                [`(array-set! ,(? one? a) ,i ,v) `(vector-set! ,a ,i ,v)]
+                [`(array-inc! ,(? one? a) ,(? pure? i) ,v) `(vector-set! ,a ,i (+ (vector-ref ,a ,i) ,v))]
+                [`(array-dec! ,(? one? a) ,(? pure? i) ,v) `(vector-set! ,a ,i (- (vector-ref ,a ,i) ,v))]
+                [_ e]))
+            f))
 
 ;; ---- loops ----
 
@@ -472,6 +490,12 @@
       [`((define ,_ (with-arrays ,_ ,es ...)) . ,_) es]))
   (define-syntax-rule (check-spelled e new ...) (check-equal? (spelled 'e '() '()) '(new ...)))
   (define-syntax-rule (check-stays e ...) (begin (check-equal? (spelled 'e '() '()) '(e)) ...))
+  ;; elements: a vector's by vector-ref and vector-set!; a matrix's, and the whole of an array, stay
+  (check-spelled (do ((i 0 (+ i 1))) ((= i n)) (array-set! r i (+ (array-ref r i) (array-ref x m i))) (array-dec! r i (array-ref b m)))
+                 (do ((i 0 (+ i 1))) ((= i n))
+                   (vector-set! r i (+ (vector-ref r i) (array-ref x m i)))
+                   (vector-set! r i (- (vector-ref r i) (vector-ref b m)))))
+  (check-stays (array-set! r (scale 2.0 r)) (array-inc! x 0 m 1.0))
   ;; loops: with another variable, which is a sum or a place; over a fold; from 1, to another end, downwards
   (check-spelled (range-for (j p) (vector-set! b j (let loop ((i 0) (k (* j n)) (s 0.0)) (if (= i n) s (loop (+ i 1) (+ k 1) (+ s (* (vector-ref x k) (vector-ref r i))))))))
                  (do ((j 0 (+ j 1))) ((= j p))

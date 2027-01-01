@@ -466,7 +466,6 @@
   ;; the loop bodies being emitted as their host fallback, by identity
   (define cuda-host-forced (make-hasheq))
   (define cuda-kernel-count 0)
-  (define cuda-device-ops '(blas-gemm! blas-gemv! blas-syrk! blas-gemm-batched!))
   (define cuda-scalar-ops
     '(+ - * / < > <= >= = not and or abs sqrt exp log sin cos tan atan floor expt
       exact->inexact inexact->exact remainder quotient modulo max min zero? negative?
@@ -614,7 +613,7 @@
         [_ #f]))
     (match e
       [`(,(? symbol? f) ,args ...)
-       (and (or (memq f cuda-device-ops) (memq f act)
+       (and (or (memq f product-ops) (memq f act)
                 (and values?
                      (not (hash-ref (cuda-fn-table) f #f))
                      (not (memq f '(quote let do if cond when unless begin define lambda set! and or not)))
@@ -688,7 +687,7 @@
       [`(define (,_ ...) ,_ ...) 0]
       [`(vector-length ,x) (array-itself x)]
       [`(,(? symbol? f) ,args ...)
-       #:when (or (memq f cuda-device-ops) (memq f (cuda-active-fns)))
+       #:when (or (memq f product-ops) (memq f (cuda-active-fns)))
        (cons 'begin
              (append (hash-ref boxes-by-call f '())
                      (for/list ([a args])
@@ -5303,7 +5302,7 @@
   (require (submod "scope.scm" test) (submod "array-macros.scm" test) (submod "macro-expand.scm" test) (submod "rewrite-cxx.scm" test)
 	   (submod "rewrite-forms.scm" test) (submod "held-vectors.scm" test) (submod "closure-boxes.scm" test) (submod "shape-templates.scm" test)
 	   (submod "let-floating.scm" test) (submod "counted-loops.scm" test) (submod "one-spelling.scm" test) (submod "write-analysis.scm" test) (submod "out-of-sight.scm" test) (submod "vector-flow.scm" test) (submod "loop-dependence.scm" test)
-	   (submod "integral-image.scm" test) (submod "rewrite-rangefold.scm" test) (submod "sexp-walk.scm" test) (submod "rewrite-blas.scm" test)))
+	   (submod "integral-image.scm" test) (submod "rewrite-rangefold.scm" test) (submod "sexp-walk.scm" test) (submod "array-terms.scm" test) (submod "rewrite-blas.scm" test)))
 (module+ test
   (require racket/runtime-path)
   (define (translate src types)

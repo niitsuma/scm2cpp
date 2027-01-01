@@ -414,6 +414,36 @@ inline void blas_syrk(Y& y, A& a, double alpha, double beta, int ta, int m, int 
   wrote_dev(y);
 }
 
+// y (m x n) = alpha op(a) diag(w) op(b) + beta y, w having one weight for each of
+// the k terms: dgemm with a copy of a that has them (ddgmm).  Where b is a itself
+// and nothing is added to y, it is dsyrkx, which is for the product of a matrix and
+// a scaled copy of it: one triangle, half the work.
+template <class Y, class A, class W, class B>
+inline void blas_gemm_weighted(Y& y, A& a, W& w, B& b, double alpha, double beta, int ta,
+                               int tb, int m, int n, int k) {
+  if (no_terms(y, beta, (size_t)m * n, k)) return;
+  const double *da = dev(a), *db = dev(b);
+  double* wa = nullptr;
+  check(cudaMalloc((void**)&wa, (size_t)m * k * sizeof(double)), "cudaMalloc");
+  check_blas(ta ? cublasDdgmm(handle(), CUBLAS_SIDE_RIGHT, m, k, da, m, dev(w), 1, wa, m)
+                : cublasDdgmm(handle(), CUBLAS_SIDE_LEFT, k, m, da, k, dev(w), 1, wa, k),
+             "cublasDdgmm");
+  double* dy = beta != 0.0 ? dev(y) : (wrote_dev(y), (double*)entry(y).d);
+  if (da == db && m == n && !ta == !!tb && beta == 0.0) {
+    check_blas(cublasDsyrkx(handle(), CUBLAS_FILL_MODE_UPPER, ta ? CUBLAS_OP_N : CUBLAS_OP_T, m, k, &alpha,
+                            wa, ta ? m : k, da, ta ? m : k, &beta, dy, m),
+               "cublasDsyrkx");
+    dim3 grid((m + 255) / 256, m);
+    mirror_upper<<<grid, 256>>>(dy, m);
+    launched("mirror_upper");
+  } else
+    check_blas(cublasDgemm(handle(), tb ? CUBLAS_OP_T : CUBLAS_OP_N, ta ? CUBLAS_OP_T : CUBLAS_OP_N, n, m, k,
+                           &alpha, db, tb ? k : n, wa, ta ? m : k, &beta, dy, n),
+               "cublasDgemm");
+  check(cudaFree(wa), "cudaFree");
+  wrote_dev(y);
+}
+
 }  // namespace cu
 
 // a box, or a node of a list, has just been given an array (scm2cpp.hpp)

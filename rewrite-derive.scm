@@ -16,7 +16,7 @@
 ;;;;               x[j*n+i] is a row of a p-by-n matrix.
 ;;;;   scratch     the vector an update site decrements (or increments)
 ;;;;               by a scaled row -- (array-dec! V (scale D (row X J)))
-;;;;               once the loops are raised -- and the coefficients the vector
+;;;;               once the loops are raised, or that row times weights -- and the coefficients the vector
 ;;;;               written at the same coordinate J.  All the scratches
 ;;;;               are offered at once, and if nothing comes of that each
 ;;;;               candidate pair; the first the driver differences is
@@ -47,7 +47,8 @@
 
 (require (only-in (file "rewrite-driver.scm") derive-fixpoint/log counts)
          (only-in (file "rewrite-lagsum.scm") never-negative?)
-         (only-in (file "rewrite-incremental.scm") free-symbols first-round update-in update-j)
+         (only-in (file "rewrite-incremental.scm") free-symbols first-round update-in update-direction)
+         (only-in (file "array-terms.scm") factors quotient-of extent-of)
          (only-in (file "rewrite-raise.scm") raise-loops range-fors)
          (only-in (file "out-of-sight.scm")
                   mentions binders names-apart? names-written in-function changed-out-of-sight? used-out-of-sight?
@@ -81,17 +82,17 @@
 
 ;; Candidate (v . beta) pairs, in order of appearance.  V is the target
 ;; of an update that the differencing knows (update-in), with the shapes DECLS;
-;; BETA is any vector written at the update's coordinate, or #f if there is none.
+;; BETA is any vector written at a coordinate of the update's direction, or #f if there is none.
 (define (scratch-candidates raised decls)
   (define updates
     (for*/list ([e (walk-collect pair? raised)] [found (in-value (update-in e decls))] #:when found)
-      (cons (car found) (update-j (cdr found)))))
+      (cons (car found) (indices (update-direction (cdr found))))))
   (define pairs
-    (for*/list ([u updates] #:when (symbol? (cdr u))
+    (for*/list ([u updates]
                [e (walk-collect pair? raised)]
                #:when (match e
-                        [`(,(or 'vector-set! 'array-set!) ,(? symbol? b) ,(== (cdr u)) ,_)
-                         (not (eq? b (car u)))]
+                        [`(,(or 'vector-set! 'array-set!) ,(? symbol? b) ,i ,_)
+                         (and (memq i (cdr u)) (not (eq? b (car u))))]
                         ;; the matrix or tensor coefficients of a row,
                         ;; column or fiber update, the direction's index
                         ;; at any axis (W[i,t] for the t-th column of
@@ -99,10 +100,13 @@
                         ;; coefficients themselves, so this pairing only
                         ;; picks the scratch out
                         [`(array-set! ,(? symbol? b) ,is ... ,_)
-                         (and (memq (cdr u) is) (not (eq? b (car u))))]
+                         (and (pair? (set-intersect (cdr u) is)) (not (eq? b (car u))))]
                         [_ #f]))
      (cons (car u) (cadr e))))
   (remove-duplicates (append pairs (for/list ([u updates] #:unless (assq (car u) pairs)) (cons (car u) #f)))))
+;; the names that the rows and columns in the direction U are numbered by
+(define (indices u)
+  (append-map (lambda (e) (match e [`(,(or 'row 'col) ,_ ,is ...) (filter symbol? is)] [_ '()])) (walk-collect pair? u)))
 
 ;; ---- one function ----
 
@@ -219,7 +223,8 @@
 ;; indices taken out -- (vector-ref V j) is V -- so it may name a
 ;; vector the scope did not declare (the saved coefficients, say);
 ;; those get a declaration on the nested with-arrays whose body they
-;; stand in.
+;; stand in.  What is in the product and has no index of the loops,
+;; weights say, is one operand: (contract (i) (j k) (X j i) (W i) (X k i)).
 ;;
 ;; A contraction is about whole arrays, all of them read before any is
 ;; written: a loop over a part of an axis is none, nor is one whose
@@ -240,7 +245,7 @@
        (set-box! used (cons v (unbox used))) v]
       [(? number?) e]
       [(? symbol?) (and (not (memq e ks)) e)]
-      [`(,(and op (or '+ '- '*)) ,args ...)
+      [`(,(and op (or '+ '- '* '/)) ,args ...)
        (let ([ds (map (lambda (a) (deindex a ks used dims)) args)])
          (and (andmap values ds) `(,op ,@ds)))]
       [_ #f]))
@@ -271,22 +276,36 @@
   ;; do the loops KS, of the extents ES, go over whole axes of these
   ;; operands, and is an index K that no loop has one extent long?
   (define (whole-axes? operands ks es k dims)
-    (define axes (append* (for/list ([o operands]) (match (assq (car o) dims) [(list _ ns) (map cons (cdr o) ns)] [_ '()]))))
+    (define (shape a) (match (assq a dims) [(list _ ns) ns] [_ (cond [(extent-of a dims) => list] [else #f])]))
+    (define axes (append* (for/list ([o operands]) (let ([ns (shape (car o))]) (if ns (map cons (cdr o) ns) '())))))
     (define (extents l) (remove-duplicates (for/list ([a axes] #:when (eq? (car a) l)) (cdr a))))
     (and (for/and ([i ks] [n es]) (equal? (extents i) (list n))) (<= (length (extents k)) 1)))
-  ;; g[ks..] = sum over the dot product's index of u * v: the memo
+  ;; g[ks..] = sum over the dot product's index of a product: the memo
   ;; build and the Gram, at any rank
   (define (memo-fold ks es stmt dims)
     (match stmt
-      [`(array-set! ,(? symbol? g) ,gks ... (array-sum (* ,u ,v)))
-       #:when (and (equal? gks ks) (equal? (rank-of g dims) (length ks)))
-       (let* ([k (gensym 'k)] [lu (labels u k dims)] [lv (labels v k dims)])
-         (and lu lv (not (memq g (list (car lu) (car lv))))
-              (whole-axes? (list (cons g ks) lu lv) ks es k dims)
-              (let ([free (filter (lambda (l) (not (eq? l k))) (append (cdr lu) (cdr lv)))])
-                (and (same-set? free ks)
-                     `(array-set! ,g (contract (,k) ,ks ,lu ,lv))))))]
+      [`(array-set! ,(? symbol? g) ,gks ... (array-sum ,product))
+       #:when (and (equal? gks ks) (equal? (rank-of g dims) (length ks)) (zero? (mentions g product)))
+       (let* ([k (gensym 'k)] [operands (operands-of product ks k dims)])
+         (and operands
+              (same-set? (remq* (list k) (append-map cdr operands)) ks)
+              (whole-axes? (cons (cons g ks) operands) ks es k dims)
+              `(array-set! ,g (contract (,k) ,ks ,@operands))))]
       [_ #f]))
+  ;; The PRODUCT of vectors as the operands of a contraction, or #f: each factor with an index of the loops KS, and
+  ;; the rest as one vector, in the place of its first factor.
+  ;;[ja] ベクトルの積を縮約の被演算子に分ける。ループの添字を持つ因子は 1 つずつ、残り(重みなど)はまとめて 1 本のベクトルとして。
+  (define (operands-of product ks k dims)
+    (match-define (cons over under) (factors product))
+    (define (rest? e) (andmap (lambda (i) (zero? (mentions i e))) ks))
+    (define others (filter rest? over))
+    (define rest (quotient-of others under))
+    (define-values (before after) (splitf-at over (negate rest?)))
+    (define operands
+      (append (for/list ([e before]) (labels e k dims))
+              (if (and (null? others) (null? under)) '() (list (and (andmap rest? under) (extent-of rest dims) (list rest k))))
+              (for/list ([e after] #:unless (rest? e)) (labels e k dims))))
+    (and (pair? (cdr operands)) (andmap values operands) operands))
   ;; the restore: the fibers of r at kts.. -= d[ks..] * (view x js..)
   ;; over the loops ks.., js.. being the summed indices; a d that is one
   ;; number for all of them is no operand

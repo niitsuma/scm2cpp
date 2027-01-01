@@ -56,6 +56,23 @@
     (array-dec! g (contract (k) (i j) (g i k) (g j k)))
     0))
 
+;; products whose terms have weights: a vector, no element of which is negative
+;; or some are, or what is made of vectors; a matrix with itself (the summed
+;; label in front or at the back), onto what is symmetric and what is not, and with
+;; another one.  Two vectors and a matrix are a matrix and one vector.
+;;[ja] 項に重みの付いた積。重みはベクトル(負の要素がないもの、あるもの)やベクトルから作ったもの。
+;;[ja] 同じ行列どうし(対称な行列に足す、対称でない行列に足す)と、別の行列との積。ベクトル 2 つと行列 1 つは、行列とベクトルの積になる。
+(define (weighted a b v z g h c t n p q)
+  (with-arrays ((a (p n)) (b (q n)) (v (n)) (z (n)) (g (p p)) (h (p q)) (c (p)) (t (n n)))
+    (array-inc! g (contract (k) (i j) (a i k) (z k) (a j k)))
+    (array-set! c (contract (k) (i) (z k) (a i k) (v k)))
+    (array-dec! h (contract (k) (i j) (a i k) (b j k) ((/ 1.0 z) k)))
+    (array-set! g (contract (k) (i j) (v k) (a i k) (a j k)))
+    (array-dec! g (contract (k) (i j) (a i k) (a j k) (z k)))
+    (array-set! t (contract (k) (i j) (a k i) (c k) (a k j)))
+    (array-inc! t (contract (k) (i j) ((* c c) k) (a k i) (a k j)))
+    0))
+
 ;; all again on arrays of N, P and Q that have values in them already: with no
 ;; terms to sum, or no elements to give, a product is what is left of its target
 (define (fill! v len k)
@@ -67,7 +84,8 @@
 (define (of-size n p q)
   (let ((a (make-vector (* p n) 0.0)) (b (make-vector (* q n) 0.0)) (v (make-vector n 0.0)) (e (make-vector (* q (* p n)) 0.0))
         (g (make-vector (* p p) 0.0)) (h (make-vector (* p q) 0.0)) (c (make-vector p 0.0)) (r (make-vector n 0.0)) (s (make-vector (* q n) 0.0))
-        (d (make-vector (* p q) 0.0)) (t (make-vector (* n n) 0.0)) (u (make-vector (* q p) 0.0)) (w (make-vector (* q (* p p)) 0.0)))
+        (d (make-vector (* p q) 0.0)) (t (make-vector (* n n) 0.0)) (u (make-vector (* q p) 0.0)) (w (make-vector (* q (* p p)) 0.0))
+        (z (make-vector n 1.0)))
     (fill! a (* p n) 2) (fill! b (* q n) 3) (fill! v n 4) (fill! e (* q (* p n)) 5)
     (fill! g (* p p) 6) (fill! h (* p q) 7) (fill! c p 8) (fill! r n 9) (fill! s (* q n) 1)
     (fill! d (* p q) 2) (fill! t (* n n) 3) (fill! u (* q p) 4) (fill! w (* q (* p p)) 5)
@@ -83,6 +101,11 @@
     (fill! g (* p p) 7)
     (onto-any g h p q)
     (digest g (* p p))
+    (fill! a (* p n) 3) (fill! g (* p p) 7)
+    (do ((i 0 (+ i 3))) ((>= i n)) (vector-set! z i 0.25))
+    (do ((i 1 (+ i 3))) ((>= i n)) (vector-set! z i 4.0))
+    (weighted a b v z g h c t n p q)
+    (digest g (* p p)) (digest h (* p q)) (digest c p) (digest t (* n n))
     (newline)))
 
 (define (main)

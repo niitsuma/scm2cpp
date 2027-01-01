@@ -12,8 +12,10 @@
 ;; G has the products of all the rows of X: one of two rows is read from it, whatever their numbers are, but for one
 ;; that is asked for twice and is another the second time.  Not if G is over some of the rows, or has those of one alone.
 ;;[ja] グラム行列 g があれば、2 つの行の積はそこから読む。添字の計算に副作用があるときや、g が一部の行しか持たないときは読まない。
-(define (entries e def) (read-entries e def '((x (p n)) (r (n)))))
+(define (entries e def) (read-entries e def '((x (p n)) (r (n)) (w (n)) (v (n)))))
 (define gram '(g (a b) (p p) (array-sum (* (row x a) (row x b)))))
+;; .. with weights: of a product that has the same ones, in whatever order; that has none or others is another one
+(define weighted '(g (a b) (p p) (array-sum (* (* w (row x a)) (row x b)))))
 (for ([c `(((array-sum (* (row x j) (row x j)))                      ,gram (array-ref g j j))
            ((+ 1.0 (array-sum (* (row x (- p k)) (row x 2))))        ,gram (+ 1.0 (array-ref g (- p k) 2)))
            ((array-sum (* (row x (next! s)) (row x j)))              ,gram #f)
@@ -21,7 +23,14 @@
            ((array-sum (row x j))                                    ,gram #f)
            ((array-sum (* (row x j) (row x j)))                      (g (a b) (q p) (array-sum (* (row x a) (row x b)))) #f)
            ((array-sum (* (row x 2) (row x 2)))                      (h (a) (p) (array-sum (* (row x a) (row x a))))     (array-ref h 2))
-           ((array-sum (* (row x 2) (row x 1)))                      (h (a) (p) (array-sum (* (row x a) (row x a))))     #f))])
+           ((array-sum (* (row x 2) (row x 1)))                      (h (a) (p) (array-sum (* (row x a) (row x a))))     #f)
+           ((array-sum (* (* (row x j) (row x j)) w))                ,weighted (array-ref g j j))
+           ((array-sum (* (row x j) (* (row x 2) w)))                ,weighted (array-ref g j 2))
+           ((array-sum (* (row x j) (row x j)))                      ,weighted #f)
+           ((array-sum (* (* (row x j) (row x j)) v))                ,weighted #f)
+           ((array-sum (/ (* (row x j) (row x j)) w))                ,weighted #f)
+           ((array-sum (/ (* (row x j) (row x k)) w))
+            (g (a b) (p p) (array-sum (* (row x a) (/ (row x b) w)))) (array-ref g j k)))])
   (define found (entries (car c) (cadr c)))
   (unless (equal? found (or (caddr c) (car c))) (printf "NG: ~s read from ~s: ~s\n" (car c) (cadr c) found) (exit 1)))
 
