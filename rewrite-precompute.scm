@@ -178,7 +178,9 @@
 ;; definition at restricted indices, the plan records which table
 ;; absorbs it and by which index map.  (xnorm (j) (p) x_j.x_j) against
 ;; (g (k1 k2) (p p) x_k1.x_k2) yields ((xnorm g ((k1 . j) (k2 . j)))).
-;; An axis of the larger one goes as far as the index that is read there.
+;; An axis of the larger one goes as far as the index that is read there.  A table
+;; that is the transpose of another is not in it: it has been made to be read along its rows.
+;;[ja] ほかの表の転置になっている表は併合しない。行に沿って(メモリの並びの順に)読むために作ったものだから。
 (define (table-subset-plan defs)
   (define absorbed
     (filter values
@@ -190,15 +192,18 @@
                      (>= (length bidx) (length sidx))
                      (for/or ([sig (index-maps bidx sidx)])
                        (and (for/and ([s sidx]) (memq s (map cdr sig)))
+                            (or (< (length sidx) (length bidx)) (equal? (map cdr sig) sidx))
                             (for/and ([p sig] [n bexts]) (equal? n (list-ref sexts (index-of sidx (cdr p)))))
                             (equal? sexpr
                                     (for/fold ([e bexpr]) ([p sig])
                                       (subst (car p) (cdr p) e)))
                             (list sn bn sig))))))))
   ;; a table that absorbs another may not itself be merged away: the
-  ;; read rewrite targets it by name
+  ;; read rewrite targets it by name.  Of two that are the same either may go, and who
+  ;; merges them takes the one that it can.
+  (define (same? m) (for/or ([m2 absorbed]) (and (eq? (car m2) (cadr m)) (eq? (cadr m2) (car m)))))
   (let ([bigs (map cadr absorbed)])
-    (filter (lambda (m) (not (memq (car m) bigs))) absorbed)))
+    (filter (lambda (m) (or (not (memq (car m) bigs)) (same? m))) absorbed)))
 
 ;; Rewrite every read of a merged table into the read of its absorber:
 ;; the index map, inverted positionally, says which of the small read's

@@ -37,7 +37,7 @@
          (only-in "rewrite-cxx.scm" sexp-has? with-names flatten-symbols)
          (only-in "sexp-walk.scm" walk-collect tree-map plus minus)
          (only-in "rewrite-raise.scm" by-themselves?) (only-in "rewrite-incremental.scm" pure?)
-         (only-in "out-of-sight.scm" binding-form heads-in names-written))
+         (only-in "out-of-sight.scm" binding-form heads-in names-written numbers-in))
 
 (provide in-one-spelling)
 
@@ -396,9 +396,11 @@
 
 ;; F with other spellings where one name would stand for two variables: of a variable that is bound where
 ;; one of the same name can be seen, and, in a loop, of two loops of which one goes over other numbers, or of
-;; a loop and a variable that is none.
+;; a loop and a variable that is none.  A variable that may be no number does not share its name with any other,
+;; nor with the index of a loop: what happens out of sight is asked by the name (out-of-sight.scm).
 ;;[ja] 同じ綴りが 2 つの変数を指すところの綴りを変える: 同じ名前の変数が見えている場所で束縛される変数と、1 つのループの中の、
 ;;[ja] 範囲の違うループの添字どうし、ループの添字とそうでない変数。範囲の同じ並んだループの添字は、同じ綴りのままにする。
+;;[ja] 数だと言い切れない変数は、ほかの変数ともループの添字とも名前を分ける(見えないところで変わるかどうかは、名前ごとに調べるため)。
 (define (spelled-apart f)
   (define used (list->mutable-seteq (map scope-spelling (flatten-symbols f))))
   (define globals (list->seteq (filter (lambda (x) (not (scope-local? x))) (flatten-symbols f))))
@@ -412,18 +414,27 @@
       [(or `(,(or 'for/sum 'for*/sum) ((i (in-range ,n))) . ,_) `(,(or 'range-for 'range-sum) (,_ ,n) . ,_)) (list 0 '(+ i 1) n)]
       [_ #f]))
   (define (loop? e) (match e [`(,(or 'do 'range-for 'for/sum 'for*/sum 'range-sum) . ,_) #t] [`(let ,(? symbol?) . ,_) #t] [_ #f]))
+  ;; may a variable S that is no loop's be something else than a number, and is the name bound again, or a loop's?
+  (define numbers (match (with-names (lambda (x) (and (scope-local? x) (scope-spelling x))) f) [`(define (,_ . ,ps) . ,body) (numbers-in body (flatten ps))]))
+  (define ranges			; a name -> what the variables that have it go over
+    (for*/fold ([h (hasheq)]) ([e (walk-collect pair? (cddr f))] [b (in-value (binding-form e))] #:when b [x (map car (car b))] #:when (scope-local? x))
+      (hash-update h (scope-spelling x) (lambda (l) (cons (range-of x e) l)) '())))
+  (define bound (mutable-seteq))	; the names that have been bound so far
+  (define (shared? s) (and (not (set-member? numbers s)) (or (set-member? bound s) (ormap values (hash-ref ranges s '())))))
   ;; X, which goes over OVER, is bound where VISIBLE are; IN-LOOP: the variables of the loop around it all so
   ;; far, spelling -> ((spelling now, what it goes over, variables) ..), or #f
   (define (bind! x over visible in-loop)
     (define s (scope-spelling x))
     (define (seen? y) (or (set-member? globals y) (ormap (lambda (v) (eq? (now v) y)) visible)))
     (define groups (if in-loop (hash-ref in-loop s '()) '()))
-    (define mine (findf (lambda (g) (and (equal? (cadr g) over) (not (seen? (car g))))) groups))
+    (define apart? (and (not over) (shared? s)))
+    (define mine (and (not apart?) (findf (lambda (g) (and (equal? (cadr g) over) (not (seen? (car g))))) groups)))
     (define y
       (cond [mine (car mine)]
-            [(and (null? groups) (not (seen? s))) s]
+            [(and (null? groups) (not (seen? s)) (not apart?)) s]
             [else (for*/first ([k (in-naturals 2)] [y (in-value (string->symbol (format "~a_~a" s k)))] #:unless (set-member? used y)) y)]))
     (set-add! used y)
+    (set-add! bound s)
     (unless (eq? y s) (hash-set! new x (scope-respell x (symbol->string y))))
     (when in-loop (hash-set! in-loop s (cons (list y over) (remq mine groups)))))
   (match-define `(define (,_ . ,ps) . ,body) f)
@@ -498,5 +509,13 @@
                    (do ((i 0 (+ i 1))) ((= i j)) (vector-set! b i 0.0))
                    (do ((i_2 0 (+ i_2 1))) ((= i_2 n)) (vector-set! r i_2 0.0))
                    (do ((i_2 0 (+ i_2 1))) ((= i_2 n)) (vector-set! r i_2 1.0))))
+  ;; ... and a name that is bound twice, to what may be no number
+  (check-spelled (begin (range-for (i n) (let ((k (g i))) (vector-set! b 0 k))) (range-for (k p) (vector-set! b k 0.0)))
+                 (begin (do ((i 0 (+ i 1))) ((= i n)) (let ((k_2 (g i))) (vector-set! b 0 k_2))) (do ((k 0 (+ k 1))) ((= k p)) (vector-set! b k 0.0))))
+  (check-spelled (begin (let ((d (g 1))) (vector-set! b 0 d)) (let ((d (g 2)) (e (g 3))) (vector-set! b 1 d) (vector-set! b 2 e)) (let ((k 2)) (set! k 3) (vector-set! b k 0.0)) (let ((k 3)) (set! k 4) (vector-set! b k 0.0)))
+                 (begin (let ((d (g 1))) (vector-set! b 0 d))
+                        (let ((d_2 (g 2)) (e (g 3))) (vector-set! b 1 d_2) (vector-set! b 2 e))
+                        (let ((k 2)) (set! k 3) (vector-set! b k 0.0))
+                        (let ((k 3)) (set! k 4) (vector-set! b k 0.0))))
   ;; a function that declares no shape is nobody's business
   (check-equal? (in-one-spelling '((define (g v n) (range-for (i n) (vector-set! v i 0.0))))) '((define (g v n) (range-for (i n) (vector-set! v i 0.0))))))

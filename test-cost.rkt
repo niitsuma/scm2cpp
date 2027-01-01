@@ -22,6 +22,19 @@
 (unless (poly<=? (expr->poly 'p) (expr->poly '(* p n)))
   (printf "NG: p <= pn under symbols >= 1\n") (exit 1))
 
+;; more for every size, and by something that grows: not by a factor, nor where nobody can say
+(for ([c '(((* p p n) (* p n) #t) ((+ (* p p n) (* 7 t)) (+ (* p n) 7) #t) ((* p p n) (* 4 (* p n)) #f) ((* 4 (* p n)) (* p n) #f) ((* p p) (* p n) #f) ((* p n) (* p p n) #f))])
+  (unless (eq? (and (outgrows? (expr->poly (car c)) (expr->poly (cadr c))) #t) (caddr c))
+    (printf "NG: ~s against ~s misjudged\n" (car c) (cadr c)) (exit 1)))
+;; a loop of which nobody can say how often it goes round: a statement, or as many rounds as it has
+(let* ([pass '(range-for (j p) (array-dec! r (scale (vector-ref d j) (row x j))))]
+       [until `(do ((t 0 (+ t 1))) ((< e 0.1)) ,pass)]
+       [cost (lambda (s loops?) (program-cost (list s) '((x (p n))) '((r . n) (d . p)) #:loops loops?))]
+       [gram '(range-for (j p) (range-for (k p) (array-set! g j k (array-sum (* (row x j) (row x k))))))])
+  (unless (and (equal? (cost until #f) (expr->poly 1)) (outgrows? (cost until #t) (cost pass #t))
+               (outgrows? (cost gram #t) (cost pass #t)) (not (outgrows? (cost gram #t) (cost until #t))))
+    (printf "NG: the rounds of a loop until something holds\n") (exit 1)))
+
 ;; counting: a fold inside a loop costs extent times length, and an
 ;; allocation costs its size
 (define prog
@@ -83,10 +96,10 @@
                                    #:extents bx
                                    #:dims dims #:sizes sizes)])
   (unless (equal? log2
-                  '(differencing merge lower precompute lower dead-fill))
+                  '(differencing merge lower precompute merge lower dead-fill (pays (< p nobs))))
     (printf "NG: sizes-decided firing order ~s\n" log2) (exit 1))
-  (unless (equal? (sort (map symbol->string log2) string<?)
-                  (sort (map symbol->string log) string<?))
+  (define (rules log) (sort (map symbol->string (filter symbol? log)) string<?))
+  (unless (equal? (rules log2) (rules log))
     (printf "NG: firing multisets differ: ~s vs ~s\n" log2 log) (exit 1))
   (unless (equal? (poly-eval (program-cost d2 dims bx) sizes) c1)
     (printf "NG: final costs differ: ~s vs ~s\n"

@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=509 FAIL=0 (437 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=513 FAIL=0 (439 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=509 FAIL=0 (437 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=513 FAIL=0 (439 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -525,15 +525,22 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    whose rows update the scratch, with the original sweep in the else
    branch -- scikit-learn's `precompute='auto'` rule, derived
    (`guard` in the log; `probe/derive-lasso-wide.scm` is the p > n
-   case).  The function's `with-arrays` may sit inside a `let` that
+   case).  A function may have several sweeps (`probe/derive-sweeps.scm`):
+   `incrementalize` takes one loop with all its updates of the scratch,
+   along as many matrices as there are (`design`), and the driver adds the
+   loops behind it along the same ones; `derived-in` derives each
+   `with-arrays` by itself, in an arm or a loop, too, and `derive-region`
+   cuts where two sweeps are to be faster under different tests.  The
+   log has the rules of every part in a row.  A sweep with a single round
+   is not differenced (`outgrows?`).  The function's `with-arrays` may sit inside a `let` that
    allocates the scratch locally; a scratch formed by whole-array
    assignments -- `(array-set! r x)` `(array-dec! r (matmul w (transpose
    ht)))` -- whose memo is the derivation's contraction over it has the
    fill distributed through the memo (`distribute` in the log:
    c = x ht - w g, g the Gram already built), and the local allocation
    then moves to the original branch (`probe/derive-nmf-half.scm`). The scratch may be decremented or incremented (`array-inc!`
-   / `row-inc!`, `probe/derive-lasso-inc.scm`), one direction per
-   sweep; it may be a vector, a matrix updated by rows or columns, or
+   / `row-inc!`, `probe/derive-lasso-inc.scm`), or both in turn;
+   it may be a vector, a matrix updated by rows or columns, or
    a tensor updated by fibers (`probe/derive-mt3.scm`: the fold writes
    its products under a nested `with-arrays` that redeclares the
    rank-3 names as the matrices their other axes flatten to). The
@@ -568,8 +575,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    with two shapes, and the function stays as it is.  A `with-arrays` further
    in goes to where its array is bound (`declared-where-bound`), so whoever
    sees an array sees its shape; one that a call may not come to, in an arm
-   of a test or in a loop, promises nothing, and again the function stays
-   as it is.  A rule may rely on what `with-arrays` promises, that an array
+   of a test or in a loop, promises nothing outside of that, and is derived
+   there by itself -- or with the loop, if each loop around it has a round
+   (`promised`, a test that is asked before all others).  A rule may rely on what `with-arrays` promises, that an array
    has that many elements and that an index written for an axis stays within
    it, and on nothing else: a loop may go over a part of an axis or
    have no round at all, a slice may be empty, and a number that is no

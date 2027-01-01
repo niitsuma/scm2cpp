@@ -21,7 +21,7 @@
 
 (require (only-in (file "sexp-walk.scm") walk-collect))
 
-(provide program-cost program-space poly-add poly<=? poly<? poly-eval expr->poly)
+(provide program-cost program-space poly-add poly<=? poly<? outgrows? poly-eval expr->poly)
 
 ;; a polynomial: alist of (monomial . coeff), monomial a sorted list
 ;; of symbols with repetition for powers, coeff a positive rational
@@ -130,10 +130,16 @@
                                         (poly-const (/ 1 (+ k 1)))))))))
 (define (count-of i m) (for/sum ([s m]) (if (eq? s i) 1 0)))
 
-(define (program-cost stmts dims base-exts)
+;; LOOPS?: a loop of which nobody can say how often it goes round has a number of rounds of its own; else it
+;; is one statement, with the folds that are in it.
+;;[ja] loops? なら、何回まわるか分からないループには固有の回数を割り当てる。そうでなければ、中の総和を 1 度ずつ数えるだけの
+;;[ja] 1 つの文とみなす。
+(define (program-cost stmts dims base-exts #:loops [loops? #f])
   (define (seq b) (apply poly-add (map go b)))
   (define (go e)
     (match e
+      [(and (or `(do ,_ ,_ ,b ...) `(let ,(? symbol?) ,_ ,b ...)) (? (lambda (_) loops?)))
+       (poly-mul (expr->poly (list 'rounds-of (cadr e) (caddr e))) (seq b))]
       [`(range-for (,i ,n) ,b ...)
        (sum-over i (expr->poly n) #f (seq b))]
       [`(range-for (,i ,lo ,hi) ,b ...)
@@ -153,7 +159,7 @@
                  (seq b))]
       [`(if ,c ,t ,f)
        (poly-add (poly-const 1) (go t) (go f))]
-      [`(,(or 'array-inc! 'array-dec! 'array-mul! 'array-div!) ,_ ,v)
+      [(or `(,(or 'array-inc! 'array-dec! 'array-mul! 'array-div!) ,_ ,v) `(,(or 'row-inc! 'row-dec! 'col-inc! 'col-dec!) ,_ ,_ ... ,v))
        (poly-add (poly-const 1) (vlen v dims base-exts)
                  (expr-cost v dims base-exts))]
       [(? pair?)
@@ -189,6 +195,13 @@
                    [else (scan (cdr b) (cons (car b) seen) c)]))])))
 
 (define (poly<? a b) (and (poly<=? a b) (not (poly<=? b a))))
+
+;; Is A more than B whatever the sizes are, and not by a factor alone: one of its terms is more
+;; than each of B's by something that grows?
+;;[ja] どんな大きさでも a が b より多く、しかも定数倍の差ではない(a のある項が、b のどの項に対しても、大きさとともに増える因子だけ多い)か。
+(define (outgrows? a b)
+  (and (poly<? b a)
+       (for/or ([m a]) (for/and ([m0 b]) (and (mono-dominates? (car m0) (car m)) (not (equal? (car m0) (car m))))))))
 
 ;; numeric evaluation; #f when a symbol is missing from the sizes
 (define (poly-eval p env)

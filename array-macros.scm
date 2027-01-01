@@ -190,13 +190,25 @@
     [_ #t]))
 (define (extent? n) (for/or ([a (declared)]) (and (member n (second a)) #t)))
 
+;; (LOOP N), a loop up to N that binds the names XS.  N is outside of it: a variable by one of these
+;; names there is another one, and N has a name of its own then.
+;;[ja] 名前 xs を束縛し、n まで回るループ。n はループの外の式なので、そこに xs と同じ名前があれば、それは外側の変数を指す。
+;;[ja] そのときは、n に別の名前を付けてループの前で読む。
+(define (up-to n xs loop)
+  (cond [(ormap (lambda (x) (memq x (flatten n))) xs)
+	 (define bound (gensym 'bound))
+	 `(let ((,bound ,n)) ,(loop bound))]
+	[else (loop n)]))
+(define (range-loop i lo hi body)
+  (up-to hi (list i) (lambda (hi) `(do ((,i ,lo (+ ,i 1))) ((= ,i ,hi)) ,@body))))
+
 (define-macro range-for
-  [`((,i ,n) ,body ...) `(do ((,i 0 (+ ,i 1))) ((= ,i ,n)) ,@body)]
-  [`((,i ,lo ,hi) ,body ...) `(do ((,i ,lo (+ ,i 1))) ((= ,i ,hi)) ,@body)])
+  [`((,i ,n) ,body ...) (range-loop i 0 n body)]
+  [`((,i ,lo ,hi) ,body ...) (range-loop i lo hi body)])
 (define-macro range-fold
-  [`(((,acc ,init) (,i ,n)) ,next) (fold 'fold i n acc init next `(= ,i ,n))])
+  [`(((,acc ,init) (,i ,n)) ,next) (up-to n (list i acc) (lambda (n) (fold 'fold i n acc init next `(= ,i ,n))))])
 (define-macro range-sum
-  [`((,i ,n) ,e) (sum-over i n e `(= ,i ,n))])
+  [`((,i ,n) ,e) (up-to n (list i) (lambda (n) (sum-over i n e `(= ,i ,n))))])
 
 ;;;; ---------------- Racket's for loops ----------------
 ;;;;
@@ -671,14 +683,14 @@
 
   ;; what a form is written as, the made names numbered: U and V are vectors of
   ;; n, W is one of p, X is an (n p) matrix
-  (define (written form)
+  (define (written form) (second (numbered (opened `(with-arrays ((u (n)) (v (n)) (w (p)) (x (n p))) ,form)))))
+  (define (numbered e)
     (define names (make-hasheq))
     (define counts (make-hash))
     (define (name-of s)
       (define stem (regexp-replace #px"[0-9]+$" (symbol->string s) ""))
       (hash-update! counts stem add1 0)
       (string->symbol (format "~a~a" stem (hash-ref counts stem))))
-    (match-define `(begin ,e) (opened `(with-arrays ((u (n)) (v (n)) (w (p)) (x (n p))) ,form)))
     (let walk ([e e])
       (cond [(pair? e) (let ([a (walk (car e))]) (cons a (walk (cdr e))))]
 	    [(and (symbol? e) (not (symbol-interned? e))) (hash-ref! names e (lambda () (name-of e)))]
@@ -742,8 +754,15 @@
    [(array-set! y (scale 2.0 u))
     (do ((i1 0 (+ i1 1))) ((= i1 n)) (vector-set! y i1 (* (vector-ref u i1) 2.0)))])
 
-  ;; a loop goes on to the end that is written
+  ;; a loop goes on to the end that is written, outside of it
   (check-equal? (opened '(range-for (k 1 (- j i)) (f k))) '(do ((k 1 (+ k 1))) ((= k (- j i))) (f k)))
+  (for ([(form loop) (in-parallel
+		      '((range-for (i i) (f i)) (range-for (i i (- n i)) (f i)) (range-sum (i i) (f i)) (range-fold ((s 1.0) (k s)) (+ s k)))
+		      '((let ((bound1 i)) (do ((i 0 (+ i 1))) ((= i bound1)) (f i)))
+			(let ((bound1 (- n i))) (do ((i i (+ i 1))) ((= i bound1)) (f i)))
+			(let ((bound1 i)) (let fold1 ((i 0) (sum1 0.0)) (if (= i bound1) sum1 (fold1 (+ i 1) (+ sum1 (f i))))))
+			(let ((bound1 s)) (let fold1 ((k 0) (s 1.0)) (if (= k bound1) s (fold1 (+ k 1) (+ s k)))))))])
+    (check-equal? (numbered (opened form)) loop))
 
   ;; What a form computes, beside a reading of it that knows no loops: an
   ;; array is a function of its indices, and the right side is all there

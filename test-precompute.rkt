@@ -5,7 +5,7 @@
 ;;;; the rewrite really happened; the oracle runs say it changed
 ;;;; nothing observable.
 
-(require (file "rewrite-precompute.scm"))
+(require (file "rewrite-precompute.scm") (only-in (file "rewrite-driver.scm") try-merge))
 
 ;; ---------------- rule 1: the hoist ----------------
 
@@ -101,15 +101,25 @@
                   (xnorm (j) (p) (array-sum (* (row x j) (row x j)))))))
   (printf "NG: merged into a smaller table\n") (exit 1))
 
-;; the absorber itself stays: no chain merges away the big table
+;; the absorber itself stays: no chain merges away the big table.  Of two that are the same
+;; either may go, and the driver takes one
 (define defs3
   '((g (k1 k2) (p p) (array-sum (* (row x k1) (row x k2))))
     (g2 (a b) (p p) (array-sum (* (row x a) (row x b))))
     (xnorm (j) (p) (array-sum (* (row x j) (row x j))))))
-(let ([p3 (table-subset-plan defs3)])
-  (for ([m p3])
-    (when (memq (car m) (map cadr p3))
-      (printf "NG: an absorber was merged away: ~s\n" p3) (exit 1))))
+(let ([p3 (map (lambda (m) (take m 2)) (table-subset-plan defs3))])
+  (unless (equal? p3 '((g g2) (g2 g) (xnorm g)))
+    (printf "NG: two tables that are the same: ~s\n" p3) (exit 1)))
+(let loop ([stmts (append (for/list ([d defs3]) (match d [(list a ks ns e) (foldr (lambda (k n s) `(range-for (,k ,n) ,s)) `(array-set! ,a ,@ks ,e) ks ns)]))
+                          '((range-for (j p) (vector-set! out j (+ (array-ref g j j) (array-ref g2 j j) (vector-ref xnorm j))))))]
+           [merges 0])
+  (match (try-merge stmts '(out) '((g (p p)) (g2 (p p)) (xnorm (p)) (x (p n))))
+    [#f (unless (and (= merges 2) (match (last stmts) [`(range-for ,_ (vector-set! out j (+ (array-ref ,a j j) (array-ref ,a j j) (array-ref ,a j j)))) #t] [_ #f]))
+          (printf "NG: three tables that one is enough for: ~s\n" stmts) (exit 1))]
+    [new (loop new (+ merges 1))]))
+;; a table and its transpose are two: each is read along its rows
+(unless (null? (table-subset-plan '((kx (j k) (p p) (array-sum (* (row x j) (row z k)))) (kz (j k) (p p) (array-sum (* (row x k) (row z j)))))))
+  (printf "NG: a table merged into its transpose\n") (exit 1))
 
 (define body
   '(range-for (j p)

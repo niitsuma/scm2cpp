@@ -8,7 +8,8 @@
 ;;;; The derived program must print the naive numbers -- through the
 ;;;; Racket oracle and through the actual C++ it translates to.
 
-(require (file "rewrite-driver.scm") (only-in (file "rewrite-derive.scm") derive-forms derive-log))
+(require (file "rewrite-driver.scm") (only-in (file "rewrite-derive.scm") derive-forms derive-log)
+         (only-in (file "sexp-walk.scm") walk-collect))
 
 ;; every rule of the driver is reachable: a program whose only
 ;; redundancy is a const fold re-evaluated across sweeps -- nothing to
@@ -65,7 +66,7 @@
 ;; the precompute firing is the inverse-factor hoist: the lowered
 ;; Gram element's divisions become two table reads
 (unless (equal? firing-log
-                '(differencing merge lower lower precompute dead-fill))
+                '(differencing merge lower lower precompute merge dead-fill (pays (< p nobs))))
   (printf "NG: firing log ~s\n" firing-log) (exit 1))
 
 ;; the three firings, visible in the result: no read of the small
@@ -96,7 +97,7 @@
                 (derive-fixpoint/log stmts2 'resid 'beta #:restore? #f
                                      #:extents exts #:dims dims)])
     (unless (equal? log2
-                    '(differencing merge lower lower precompute dead-fill))
+                    '(differencing merge lower lower precompute merge dead-fill (pays (< p nobs))))
       (printf "NG: dot-doorway firing log ~s\n" log2) (exit 1))
     (when (regexp-match #rx"vector-ref xnorm" (format "~s" out2))
       (printf "NG: dot-doorway norms not merged\n") (exit 1))))
@@ -167,7 +168,7 @@
                                            #:restore? 'auto
                                            #:extents exts #:dims dims)])
   (unless (equal? log
-                  '(differencing merge lower lower precompute dead-fill))
+                  '(differencing merge lower lower precompute merge dead-fill (pays (< p nobs))))
     (printf "NG: auto firing log ~s\n" log) (exit 1))
   (when (regexp-match #rx"array-dec! resid" (format "~s" d))
     (printf "NG: auto emitted a restoration for a dead scratch\n") (exit 1)))
@@ -182,7 +183,7 @@
 (define-values (d-obs log-obs)
   (derive-fixpoint/log stmts-observed 'resid 'beta
                        #:restore? 'auto #:extents exts #:dims dims))
-(unless (equal? log-obs '(differencing merge lower precompute))
+(unless (equal? log-obs '(differencing merge lower precompute merge (pays (< p nobs))))
   (printf "NG: observed firing log ~s\n" log-obs) (exit 1))
 (unless (member '(display (vector-ref resid 0)) d-obs)
   (printf "NG: observed read vanished\n") (exit 1))
@@ -206,14 +207,14 @@
 (let-values ([(d log) (derive-fixpoint/log (cdr stmts) 'resid 'beta
                                            #:restore? 'auto
                                            #:extents exts #:dims dims)])
-  (unless (equal? log '(differencing merge))
+  (unless (equal? log '(differencing merge (pays (< p nobs))))
     (printf "NG: boundary firing log ~s\n" log) (exit 1)))
 
 ;; the increment: the residual kept as X beta - y, updated by
 ;; (array-inc! resid ..) and read negated, differences the same way --
 ;; the memo moves by +G d -- and the observed residual is restored by
-;; adding X' times the summed update coefficients back.  An increment and a decrement of the same
-;; scratch in one sweep are refused: one direction per memo.
+;; adding X' times the summed update coefficients back.  With an increment and a decrement of the same
+;; scratch in one sweep the restoration goes the way of the first, and the sum has the other's with its sign turned.
 (define (inc-stmts update)
   `((range-for (j p)
       (vector-set! xnorm j (array-sum (* (row x j) (row x j)))))
@@ -242,8 +243,11 @@
                        (inc-stmts '((array-inc! resid (scale (- bnew old) (row x j)))
                                     (array-dec! resid (scale (* 0.5 (- bnew old)) (row x j)))))
                        'resid 'beta #:restore? 'auto #:dims dims)])
-  (when (memq 'differencing log)
-    (printf "NG: mixed increment and decrement differenced: ~s\n" log) (exit 1)))
+  (unless (memq 'differencing log)
+    (printf "NG: mixed increment and decrement did not difference: ~s\n" log) (exit 1))
+  (unless (and (regexp-match #rx"array-inc! c" (format "~s" d)) (regexp-match #rx"array-dec! c" (format "~s" d))
+               (regexp-match #rx"array-inc! resid" (format "~s" d)) (not (regexp-match #rx"array-dec! resid" (format "~s" d))))
+    (printf "NG: mixed increment and decrement: the wrong way\n~s\n" d) (exit 1)))
 
 ;; dead fills chain through the driver: the unread table goes first,
 ;; then the table only it was reading
@@ -363,12 +367,58 @@
   (unless (eq? (and (memq 'merge (apply rules-for '(b c) (cadr c))) #t) (car c))
     (printf "NG: the norms ~a the products' diagonal: ~s\n" (if (car c) "are not taken from" "are taken from") (cadr c)) (exit 1)))
 
+;; Where the statements are that are derived, each part under tests of its own.  The value is how many
+;; sweeps are differenced, and the tests that are asked: of each part, in the order of the text.
+(define (parts-of . body)
+  (define new (derive-forms `((define (f x z r b c w n p q m iters) ,@body)) (lambda (g ps) ps)))
+  (define (made? e) (pair? (walk-collect (lambda (e) (match e [`(make-vector . ,_) #t] [_ #f])) e)))
+  (define (asked e)
+    (match e
+      [`(if ,t ,(and derived `(begin . ,_)) ,(and original `(begin . ,_))) #:when (and (made? derived) (not (made? original)))
+       (list (match t [`(and ,ts ...) ts] [_ (list t)]))]
+      [(? list?) (append-map asked e)]
+      [_ '()]))
+  (unless (null? (walk-collect (lambda (e) (match e [`(if ,_ ,_ ,_ ,_ . ,_) #t] [_ #f])) new)) (printf "NG: an if with too many arms:\n~s\n" new) (exit 1))
+  (cons (count (lambda (x) (eq? x 'differencing)) (append-map cdr (derive-log))) (asked new)))
+(define ((shapes-of . ds) . ss) `(with-arrays ,(filter (lambda (d) (memq (car d) ds)) '((x (p n)) (z (q n)) (r (n)) (b (p)) (c (q)) (w (n)))) ,@ss))
+(define all-declared (shapes-of 'x 'z 'r 'b 'c 'w))
+(define (rounds . ss) `(range-for (t iters) ,@ss))
+(define (along x b p) `(range-for (j ,p) (let* ((old (vector-ref ,b j)) (new (+ old (* 0.1 (array-sum (* (row ,x j) r)))))) (vector-set! ,b j new) (array-dec! r (scale (- new old) (row ,x j))))))
+(let ([x (along 'x 'b 'p)] [z (along 'z 'c 'q)] [again '(range-for (i n) (vector-set! r i (vector-ref w i)))] [x-alone (shapes-of 'x 'r 'b)])
+  (for ([c `(;; one after the other in each round; in two loops, each to be faster by itself
+             ((1 ((< (+ p q) n)))                 ,(all-declared (rounds x z)))
+             ((1 ((< p n)))                       ,(all-declared (rounds x x)))
+             ((2 ((< p n)) ((< q n)))             ,(all-declared (rounds x) (rounds z)))
+             ((1 ((< p n)))                       ,(all-declared (rounds x) '(vector-set! w 0 1.0) (rounds x)))
+             ;; the arms of a test; what the test has said need not be asked, and may say that there is nothing to win
+             ((2 ((< p n)) ((< q n)))             ,(all-declared `(if (> m 0) ,(rounds x) ,(rounds z))))
+             ((2 ((< p n)) ((< q n)))             ,(all-declared '(vector-set! w 0 1.0) `(if (> m 0) ,(rounds x) ,(rounds z))))
+             ((2 ((< p n)) ((< q n)))             (if (> m 0) ,(all-declared (rounds x) (rounds z)) 0))
+             ((2 ((< p n)) ((< p n)))             (cond ((= m 0) ,(x-alone (rounds x))) ((= m 1) 0) (else ,(x-alone (rounds x)))))
+             ((0)                                 (cond ((g m) => (lambda (k) ,(x-alone (rounds x)))) (else 0)))
+             ((1)                                 (if (> n p) ,(x-alone (rounds x)) 0))
+             ((1)                                 (unless (or (= m 0) (>= p n)) ,(x-alone (rounds x))))
+             ((0)                                 (if (> n p) 0 ,(x-alone (rounds x))))
+             ((1 ((< p n)))                       (when (> n p) (set! p (+ p 1)) (let ((k p)) ,(x-alone (rounds x)))))
+             ;; declared in a loop, whose tables are made in front of it if it has a round
+             ((1 ((< 0 m) (< p n)))               (range-for (h m) ,(all-declared again (rounds x))))
+             ((1 ((< 0 m) (not (or (= 0 q) (< 1.0 m))) (< p n)))
+              (range-for (h m) (do ((k 0 (+ k 1)) (e 1.0 (* 0.5 e))) ((or (= k q) (< e m))) ,(all-declared again (rounds x)))))
+             ((1 ((< p n)))                       (range-for (h m) (if (> h 1) ,(all-declared again (rounds x)) 0)))
+             ((1 ((< p n)))                       (range-for (h m) (let ((x (f h))) ,(x-alone '(vector-set! r 0 1.0) (rounds x)))))
+             ;; a single round asks for nothing twice
+             ((0)                                 ,(all-declared x))
+             ((0)                                 ,(all-declared x '(vector-set! w 0 (vector-ref r 0)) z)))])
+    (define found (apply parts-of (cdr c)))
+    (unless (equal? found (car c))
+      (printf "NG: the parts of ~s:\n~s\n" (cadr c) found) (exit 1))))
+
 ;; An array may be declared further in than it is bound, by a with-arrays around
 ;; the loops that read it.  The declaration goes to where it is bound: to the
 ;; function's own if it is bound outside of that, right inside the let if not; and a
-;; table made of the array stands inside of that.  Nothing is derived where an array
-;; has two shapes, or one made of what is bound later, or changes; nor where a call
-;; may leave the declaration out, one that needs no such array say.
+;; table made of the array stands inside of that.  Where an array
+;; has two shapes, or one made of what is bound later, or changes, and where a call
+;; may leave the declaration out, one that needs no such array say, the statements under it are derived by themselves.
 (define (derived-from . body)
   (match (derive-forms `((define (f x y c b n p s) (with-arrays ((x (p n)) (c (p)) (b (p))) ,@body))) (lambda (g ps) '(b c)))
     [`((define ,_ (with-arrays ,decls (if ,_ (begin ,ds ...) ,_)))) (cons decls ds)]
@@ -379,19 +429,20 @@
 (for ([loops (list dots windows)])
   (for ([c `((#t ,(declaring '((y (n))) (loops 'y)))
              (#t ,(declaring '((y (n))) (loops 'y)) ,(declaring '((y (n))) (windows 'y)))
-             (#f ,(declaring '((y (n))) (loops 'y)) ,(declaring '((y (s))) (windows 'y)))
-             (#f (begin (set! n s) ,(declaring '((y (n))) (loops 'y))))
-             (#f (if (> s 0) ,(declaring '((y (n))) (loops 'y)) 0))
-             (#f (range-for (h s) ,(declaring '((y (n))) (loops 'y))))
-             (#f (let ((k (g n))) ,(declaring '((y (k))) (loops 'y)))))])
+             (further-in ,(declaring '((y (n))) (loops 'y)) ,(declaring '((y (s))) (windows 'y)))
+             (#f (begin (set! n s) ,(declaring '((y (n))) (loops 'y)))) ; the x of the other n
+             (further-in (if (> s 0) ,(declaring '((y (n))) (loops 'y)) 0))
+             (further-in (range-for (h s) ,(declaring '((y (n))) (loops 'y))))
+             (further-in (let ((k (g n))) ,(declaring '((y (k))) (loops 'y)))))])
     (define d (apply derived-from (cdr c)))
-    (unless (if (car c) (and d (assq 'y (car d))) (not d))
+    (define outside? (and d (assq 'y (car d)) #t))
+    (unless (match (car c) [#t outside?] ['further-in (and d (not outside?))] [#f (not outside?)])
       (printf "NG: a caller's array declared inside: ~s~n" (cdr c)) (exit 1)))
   (for ([c `((#t (let ((v (vector-copy y))) ,(declaring '((v (n))) (loops 'v))))
              (#t (let ((v (vector-copy y))) (let ((k 1)) ,(declaring '((v (n))) (loops 'v)))))
              (#t (let* ((k 1) (v (vector-copy y)) (z (vector-ref v 0))) ,(declaring '((v (n))) (loops 'v))))
-             (#f (let ((v (vector-copy y))) (let ((k n)) ,(declaring '((v (k))) (loops 'v)))))
-             (#f (let ((v (g y))) (if (> s 0) ,(declaring '((v (n))) (loops 'v)) 0)))
+             (further-in (let ((v (vector-copy y))) (let ((k n)) ,(declaring '((v (k))) (loops 'v)))))
+             (further-in (let ((v (g y))) (if (> s 0) ,(declaring '((v (n))) (loops 'v)) 0)))
              (#f (let ((h (lambda (v) ,(declaring '((v (n))) (loops 'v))))) (h y))))])
     (define d (derived-from (cadr c)))
     ;; the let of V, the shape of V, and all that is made of it in there
@@ -401,7 +452,7 @@
           [`(let ,(? list? bs) (with-arrays ((v ,_)) ,es ...)) #:when (assq 'v bs) (regexp-match? #rx"make-vector" (format "~s" es))]
           [(? pair?) (or (walk (car e)) (walk (cdr e)))]
           [_ #f])))
-    (unless (if (car c) (and d shape-first?) (not d))
+    (unless (match (car c) [#t (and d shape-first?)] ['further-in (and d (not shape-first?))] [#f (not d)])
       (printf "NG: an array of its own declared inside: ~s: ~s~n" (cadr c) d) (exit 1))))
 
 ;; What multiplies the rows of X in a sum of them is an operand of a contraction if

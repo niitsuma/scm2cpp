@@ -12,8 +12,10 @@
 ;;;;   linear     the block has degree exactly one in v, so it commutes
 ;;;;              with an affine update: C[v - d*u] = C[v] - d*C[u];
 ;;;;   invariant  every other free variable is either untouched by the
-;;;;              sweep, or is one loop coordinate -- which becomes the
-;;;;              memo's index.
+;;;;              sweep, or is one coordinate -- which becomes the
+;;;;              memo's index: the index of a loop, or a variable that
+;;;;              the block uses as an index along declared axes and for
+;;;;              nothing else, one read from a list of active ones say.
 ;;;;
 ;;;; Growth stops by itself exactly where it should. It cannot swallow
 ;;;; (* old (vector-ref xnorm j)) because old is rebound every
@@ -29,14 +31,18 @@
 ;;;; own memo vector c, initialised from the context itself, read where the
 ;;;; context stood, and maintained through each update by the
 ;;;; pushed-through kernel C_k[u_j] -- which is v-free, hoists out of the
-;;;; sweeps, and for the lasso context IS the Gram matrix. v is restored
+;;;; sweeps, and for the lasso context IS the Gram matrix. The updates may
+;;;; go along the rows of several matrices, the blocks of a model say, in
+;;;; as many loops as there are, up or down: each matrix has a kernel for
+;;;; each family, and of two that are each other's transpose the second is
+;;;; copied from the first. v is restored
 ;;;; once at the end from its total movement -- the update coefficients
 ;;;; summed per direction as the sweep goes (not the coefficients' change,
 ;;;; which equals it only when the update is by bnew - old exactly; the
 ;;;; SVM's is (anew - old) y_i) -- and under a scratch verdict from the
 ;;;; liveness pass the caller may drop that one loop.
 
-(require (only-in (file "sexp-walk.scm") walk-collect subst exchange)
+(require (only-in (file "sexp-walk.scm") walk-collect subst plus)
          (only-in (file "out-of-sight.scm") written-vars binders has-value?))
 (provide incrementalize degree
          ;; analysis helpers, shared with rewrite-precompute.scm
@@ -207,23 +213,31 @@
 ;; ---------------- updates ----------------
 
 ;; What the sweep may do to the scratch V: take a multiple of a row of a
-;; matrix X off V, or off one row of V, or add it, always in one way.  KIND is
-;; what the updates of a sweep have in common, (OP VIEW X), VIEW being row or
-;; col: which way the direction is cut from X (a design stored p rows of n
-;; updates by a row, one stored n rows of p by a column; the algebra is the
-;; same).  (OP V AT .. (scale AMOUNT (VIEW X J))) has no AT where V is a
-;; vector, one index where it is a matrix, the row or the column that changes,
-;; and more for a tensor updated one fiber at a time.
+;; matrix X off V, or off one row of V, or add it,
+;; (OP V AT .. (scale AMOUNT (VIEW X J))).  VIEW is row or col: which way the
+;; direction is cut from X (a design stored p rows of n updates by a row, one
+;; stored n rows of p by a column; the algebra is the same).  There is no AT
+;; where V is a vector, one index where it is a matrix, the row or the column
+;; that changes, and more for a tensor updated one fiber at a time.
 ;;[ja] ループが作業配列 V にしてよいこと。行列 X の行(列)の定数倍を、V(または V の 1 行、1 列、1 ファイバー)から
-;;[ja] 引く、または足す。1 つのループの中ではどれも同じ形でなければならない。
-(struct update (site kind at amount j))
+;;[ja] 引く、または足す。
+(struct update (op at amount view x j))
 (define (update-of e v)
   (match e
     [`(,(and op (or 'array-dec! 'array-inc! 'row-dec! 'row-inc! 'col-dec! 'col-inc!)) ,(== v) ,(? symbol? at) ...
        (scale ,d (,(and view (or 'row 'col)) ,(? symbol? x) ,(? symbol? j))))
      #:when (eq? (null? at) (and (memq op '(array-dec! array-inc!)) #t))
-     (update e (list op view x) at d j)]
+     (update op at d view x j)]
     [_ #f]))
+(define (adds? op) (and (memq op '(array-inc! row-inc! col-inc!)) #t))
+;; array, row or col: what of V an update changes
+(define (part-of-v op) (string->symbol (car (string-split (symbol->string op) "-"))))
+;; A matrix X that a sweep updates V along: it has COUNT directions, each of the length LENGTH.
+;; A sweep may have several, one block of coefficients for each.
+;;[ja] 更新の向きを与える行列 X。向きは COUNT 本、長さは LENGTH。1 つのループが複数の行列に沿って更新してもよい
+;;[ja] (係数のブロックごとに 1 つ)。
+(struct design (view x count length) #:transparent)
+(define (direction d j) `(,(design-view d) ,(design-x d) ,j))
 
 ;; ---------------- growth ----------------
 
@@ -247,10 +261,12 @@
             [else '()])))
   (match (remove-duplicates all) [(list r) r] [_ #f]))
 
-;; A context: the block E of the sweep, what it is a value of, FAMILY, which
-;; has %V for the reading of V and %K for the coordinate, and the index of that
-;; value in the family's memo: what the reading is indexed by, and the
-;; coordinate.
+;; What contexts that differ in their coordinate alone are values of: TERM has %V for the reading of V and
+;; %K for the coordinate, which goes from 0 to EXTENT - 1 (#f: there is none).
+(struct family (term extent) #:transparent)
+(define (value-of f k r) (subst '%V r (subst '%K k (family-term f)))) ; in this order: R may have %K in it
+;; A context: the block E of the sweep, its family, and the index of its value
+;; in the family's memo: what the reading is indexed by, and the coordinate.
 (struct context (e family index))
 
 ;; The maximal contexts in the sweep, in the order they stand in: those of no
@@ -258,18 +274,21 @@
 ;; block is one when it is
 ;;   pure,
 ;;   linear in V, which it reads in one way (READING?),
-;;   and made of nothing else that changes, but for one coordinate that goes
-;;   over the directions, 0 .. P-1: a let-bound scalar (old) is rebound each
-;;   iteration and stops the growth just below it.  The reading of V may have
-;;   coordinates of its own, over the extents FIXED.
-;;[ja] ループの中の極大な文脈。純粋で、V について一次で、V の読み方が 1 通りで、ほかに変わるものは
-;;[ja] 方向(0 .. P-1)を動く座標 1 つだけ、という式。V の読み方は、固定の軸の座標を別に持ってよい。
-(define (maximal-contexts sweep v reading? fixed P shapes changing)
+;;   and made of nothing else that changes, but for one coordinate: a
+;;   let-bound scalar (old) is rebound each iteration and stops the growth
+;;   just below it.
+;; A coordinate is the index of a loop, or one that came from anywhere, an active
+;; set say, if it is only used along axes that are declared, all of one length: who asks
+;; for the element has read it there, so it is an index of the memo, too.  The same
+;; goes for the indices of the reading of V, along the axes FIXED.
+;;[ja] ループの中の極大な文脈。純粋で、V について一次で、V の読み方が 1 通りで、ほかに変わるものは座標 1 つだけ、
+;;[ja] という式。座標はループの添字か、宣言された軸(長さはどれも同じ)の添字としてだけ使われる変数。後者は表から読んだ
+;;[ja] 添字などでもよい: 元のプログラムがそこで行列の要素を読むのだから、メモの添字としても範囲の中にある。
+(define (maximal-contexts sweep v reading? fixed shapes changing)
   (define tests '())
   (define coords (coordinates sweep))
   (define bound (binders sweep))
   (define written (written-vars sweep))
-  (define (over? i n) (equal? n (hash-ref coords i #f)))
   (define (context-of e)
     (and (pair? e) (pure? e) (eqv? 1 (degree e v))
          (let ([r (reading e v reading?)])
@@ -277,21 +296,44 @@
                 (let* ([at (if (pair? r) (cddr r) '())]
                        [e* (subst r '%V e)]
                        [others (free-symbols e*)])
-                  (match (set->list (set-intersect others bound))
-                    [(list k) (and (over? k P) (andmap over? at fixed)
-                                   (set-empty? (set-intersect others written))
-                                   (context e (subst k '%K e*) (append at (list k))))]
-                    [_ #f]))))))
+                  (and (set-empty? (set-intersect others written))
+                       (match (set->list (set-intersect others bound))
+                         ['() (context e (family e* #f) at)]
+                         [(list k)
+                          (define n (or (axis-length k e* shapes) (hash-ref coords k #f)))
+                          (and n (still? n (set-union written bound))
+                               (context e (family (subst k '%K e*) n) (append at (list k))))]
+                         [_ #f])))))))
   (define found
     (let go ([e sweep] [loops '()] [tested? #f])
       (define c (context-of e))
-      (define early (and c (tests-for-early e loops tested? (context-index c) coords shapes changing)))
+      (define early
+        (and c (tests-for-early e loops tested? (context-index c)
+                                (for/fold ([h coords]) ([i (context-index c)] [n (append fixed (axes (context-family c)))]) (hash-set h i n))
+                                shapes changing)))
       (cond [early (set! tests (append tests early)) (list c)]
-            [(or (not (list? e)) (null? e) (eq? (car e) 'quote) (update-of e v)) '()]
+            [(or (not (list? e)) (null? e) (eq? (car e) 'quote)) '()]
+            [(update-of e v) => (lambda (u) (go (update-amount u) loops tested?))]
             [else (match e
                     [`(range-for (,i ,ns ...) ,ss ...) (append-map (lambda (x) (go x (cons (cons i ns) loops) tested?)) (cons ns ss))]
                     [_ (append-map (lambda (x) (go x loops (or tested? (may-not-run? e)))) e)])])))
   (values found (remove-duplicates tests)))
+(define (axes f) (if (family-extent f) (list (family-extent f)) '()))
+;; The length of the axes that E uses K as an index of, if it does nothing else with it, or #f
+;;[ja] e が k を、宣言された配列の添字としてだけ使うとき、その軸の長さ(どれも同じとき)。ほかの使い方をしていれば #f。
+(define (axis-length k e shapes)
+  (define lengths
+    (let walk ([e e])
+      (define (all is ns) (append-map (lambda (i n) (if (eq? i k) (list n) (walk i))) is ns))
+      (define (shape a) (match (assq a shapes) [(list _ ns) ns] [_ #f]))
+      (match e
+        [(== k eq?) '(#f)]
+        [(list (or 'vector-ref 'array-ref) (? symbol? (app shape (? list? ns))) is ...) #:when (= (length is) (length ns)) (all is ns)]
+        [(list 'row (? symbol? (app shape (? list? ns))) is ...) #:when (= (+ 1 (length is)) (length ns)) (all is (drop-right ns 1))]
+        [(list 'col (? symbol? (app shape (? list? ns))) is ...) #:when (= (+ 1 (length is)) (length ns)) (all is (cdr ns))]
+        [(? list?) (append-map walk e)]
+        [_ '()])))
+  (match (remove-duplicates lengths) [(list n) n] [_ #f]))
 
 ;; ---------------- the homomorphism catalog ----------------
 ;;
@@ -337,153 +379,170 @@
   (foldr (lambda (i n b) `(range-for (,i ,n) ,b)) body is ns))
 
 ;; The sweep with its scratch V differenced away, or #f: every mention of V in
-;; it has to be an update, a context, or the squared norm of the catalog.  DIMS
-;; are the shapes that are declared, (NAME (EXTENT ..)), of vectors, too.  X's says how many
-;; directions there are, P, and V's how many rows a matrix scratch has: the
+;; it has to be an update, a context, or the squared norm of the catalog.  SHAPES
+;; are those that are declared, (NAME (EXTENT ..)), of vectors, too.  X's says how many
+;; directions there are, and V's how many rows a matrix scratch has: the
 ;; memos and the kernels are made in these sizes, so an index that is in X, or
 ;; in V, is in them.  RESTORE?: V is read when the sweep is over.  ONLY-IF is
-;; given the tests that the result needs (tests-for-early).
+;; given the tests that the result needs (tests-for-early), and PAYS-IF those under
+;; which it is likely to be faster: a memo has one element for each direction where V
+;; has one for each of its own.
 ;;[ja] ループ sweep から作業配列 V を差分化で除いたもの。できなければ #f。V の出てくる場所は、更新、文脈、カタログの
-;;[ja] 2 乗ノルムのどれかでなければならない。DIMS は宣言された形で、X の形が方向の数 P を、V の形が
+;;[ja] 2 乗ノルムのどれかでなければならない。SHAPES は宣言された形で、X の形が方向の数を、V の形が
 ;;[ja] (行列の作業配列の)行の数を決める。メモと核はこの大きさで作るので、X や V の中を指す添字は、メモの中も指す。
-(define (incrementalize sweep v dims #:restore? [restore? #t] #:changing [changing (seteq)] #:only-if [only-if void])
-  (define updates (filter-map (lambda (e) (update-of e v)) (walk-collect pair? sweep)))
-  (match (remove-duplicates (map update-kind updates))
-    [(list (list op view x))
-     (match* ((assq x dims) (assq v dims) (car (string-split (symbol->string op) "-")))
-       [((list _ (list d0 d1)) shape how)
-        (define P (if (eq? view 'row) d0 d1))
-        (define fixed
-          (match* (how shape)
-            [("array" (or #f (list _ (list _)))) '()]
-            [("row" (list _ ns)) (drop-right ns 1)]
-            [("col" (list _ ns)) (cdr ns)]
-            [(_ _) #f]))
-        (and fixed
-             (not (set-member? (written-vars sweep) x))
-             (still? (cons P fixed) (set-union (written-vars sweep) (binders sweep)))
-             (andmap (lambda (u) (= (length (update-at u)) (length fixed))) updates)
-             (difference sweep v updates how fixed P restore? dims changing only-if))]
-       [(_ _ _) #f])]
-    [_ #f]))
+;;[ja] 正しさに要る条件は ONLY-IF に、速くなる見込みの条件(方向の数 < 長さ)は PAYS-IF に渡す。
+(define (incrementalize sweep v shapes #:restore? [restore? #t] #:changing [changing (seteq)] #:only-if [only-if void] #:pays-if [pays-if void])
+  (define updates (updates-in sweep v))
+  (define designs
+    (for/list ([vx (remove-duplicates (map (lambda (u) (list (update-view u) (update-x u))) (map car updates)))])
+      (match (cons (car vx) (assq (cadr vx) shapes))
+        [(list 'row x (list d0 d1)) (design 'row x d0 d1)]
+        [(list 'col x (list d0 d1)) (design 'col x d1 d0)]
+        [_ #f])))
+  ;; the extents of V that an update leaves alone, and the one that it goes along
+  (define-values (fixed along)
+    (match* ((remove-duplicates (map (lambda (u) (part-of-v (update-op (car u)))) updates)) (assq v shapes))
+      [('(array) #f) (values '() #f)]
+      [('(array) (list _ (list n))) (values '() n)]
+      [('(row) (list _ ns)) (values (drop-right ns 1) (last ns))]
+      [('(col) (list _ ns)) (values (cdr ns) (car ns))]
+      [(_ _) (values #f #f)]))
+  (define written (written-vars sweep))
+  (and (pair? updates) fixed (andmap values designs)
+       (null? (cdr (remove-duplicates (append (if along (list along) '()) (map design-length designs)))))
+       (not (ormap (lambda (d) (set-member? written (design-x d))) designs))
+       (still? (append fixed (map design-count designs)) (set-union written (binders sweep)))
+       (andmap (lambda (u) (= (length (update-at (car u))) (length fixed))) updates)
+       ;; a kernel has all the directions in it, so a round has to go along them all
+       (for/and ([d designs]) (for/or ([u updates]) (and (eq? (update-x (car u)) (design-x d)) (member (design-count d) (cdr u)) #t)))
+       (difference sweep v (map car updates) designs fixed restore? shapes changing only-if pays-if)))
+;; the updates of V in E, each with the numbers of rounds of the loops around it
+(define (updates-in e v)
+  (let walk ([e e] [rounds '()])
+    (match e
+      [(app (lambda (e) (update-of e v)) (? values u)) (list (cons u rounds))]
+      [`(range-for (,_ ,n) ,ss ...) (append-map (lambda (s) (walk s (cons n rounds))) ss)]
+      [(? list?) (append-map (lambda (x) (walk x rounds)) e)]
+      [_ '()])))
 
-;; ... the updates being all of one kind, by the row, the column or the whole
-;; of V (HOW), whose other axes have the extents FIXED
-(define (difference sweep v updates how fixed P restore? shapes changing only-if)
-  (match-define (list op view x) (update-kind (car updates)))
-  (define adds? (and (memq op '(array-inc! row-inc! col-inc!)) #t))
-  (define reading?
-    (match how
-      ["array" (lambda (e) (eq? e v))]
-      [_ (define head (string->symbol how))
-         (lambda (e) (match e [`(,(== head) ,(== v) ,(? symbol? is) ...) (= (length is) (length fixed))] [_ #f]))]))
-  (define-values (ctxs tests) (maximal-contexts sweep v reading? fixed P shapes changing))
-  (define families (remove-duplicates (map context-family ctxs)))
-  ;; catalog sites: squared-norm reads of V, licensed by the identity's own
-  ;; self-test, for the vector shape only.  The norm rides on the dot family of
-  ;; the updates' own matrix: that one has to be there.
-  (define sq-sites
-    (if (force sq-norm-usable?)
-        (walk-collect (lambda (e) (equal? e `(array-sum (* ,v ,v)))) sweep)
-        '()))
-  (define dot-family `(array-sum (* (,view ,x %K) %V)))
+;; ... the updates being along DESIGNS, all by the row, the column or the whole
+;; of V, whose other axes have the extents FIXED
+(define (difference sweep v updates designs fixed restore? shapes changing only-if pays-if)
+  (define part (part-of-v (update-op (car updates))))
+  (define matrix? (pair? fixed))
+  (define (reading? e)
+    (if matrix?
+        (match e [`(,(== part) ,(== v) ,(? symbol? is) ...) (= (length is) (length fixed))] [_ #f])
+        (eq? e v)))
+  (define-values (ctxs tests) (maximal-contexts sweep v reading? fixed shapes changing))
+  ;; the squared norm of V, licensed by the identity's own self-test, for the
+  ;; vector shape only.  It rides on the dot products with the directions.
+  (define norm `(array-sum (* ,v ,v)))
+  (define norms (if (and (not matrix?) (force sq-norm-usable?)) (walk-collect (lambda (e) (equal? e norm)) sweep) '()))
+  (define (dots d) (family `(array-sum (* ,(direction d '%K) %V)) (design-count d)))
+  (define (same? f g) (and (equal? (family-extent f) (family-extent g)) (comm-equal? (family-term f) (family-term g))))
+  (define families (remove-duplicates (append (map context-family ctxs) (if (null? norms) '() (map dots designs))) same?))
   (define (mentions-v e) (length (walk-collect (lambda (y) (eq? y v)) e)))
-  (when (getenv "INC_DEBUG")
-    (eprintf "contexts=~s sq=~s upd=~a of ~a\n"
-             (map context-e ctxs) sq-sites (length updates) (mentions-v sweep)))
   (cond
     [(and (pair? ctxs)
           (= (mentions-v sweep)
-             (+ (for/sum ([c ctxs]) (mentions-v (context-e c))) (* 2 (length sq-sites)) (length updates)))
-          (or (null? sq-sites) (and (null? fixed) (member dot-family families))))
+             (+ (for/sum ([c ctxs]) (mentions-v (context-e c))) (* 2 (length norms)) (length updates))))
      (only-if tests)
-     (define cs (for/list ([_ families]) (gensym 'c)))
-     (define gs (for/list ([_ families]) (gensym 'g)))
+     (pays-if (for/list ([ds (group-by design-length designs)])
+                `(< ,(for/fold ([n (design-count (car ds))]) ([d (cdr ds)]) (plus n (design-count d))) ,(design-length (car ds)))))
+     ;; the memo of each family, and for each design a kernel: what the memo changes by for a step along
+     ;; a direction J, a row of the kernel.  A table without axes has one element.
+     (define memos (for/list ([f families]) (cons f (gensym 'c))))
+     (define (memo f) (cdr (assoc f memos same?)))
+     (define kernels (for*/list ([d designs] [f families]) (list d f (gensym 'g))))
+     (define (kernel d f) (for/first ([k kernels] #:when (and (equal? (car k) d) (same? (cadr k) f))) (caddr k)))
+     (define (cell is) (if (null? is) '(0) is))
+     (define (cells ns) (if (null? ns) '(1) ns))
+     (define (memo-shape f) (cells (append fixed (axes f))))
      ;; B0 accumulates the update coefficients per direction -- the scratch's
      ;; total movement -- and the restore replays that sum once.  A matrix
-     ;; scratch needs it P by FIXED.
-     (define b0 (gensym 'b0))
+     ;; scratch needs it COUNT by FIXED.
+     (define moved (if restore? (for/list ([d designs]) (cons d (gensym 'b0))) '()))
+     (define (restoring d) (for/first ([u updates] #:when (and (eq? (update-x u) (design-x d)) (eq? (update-view u) (design-view d)))) (update-op u)))
+     (define sq (and (pair? norms) (gensym 'sq)))
+     (define jj (gensym 'j))
      (define k1 (gensym 'k))
      (define k2 (gensym 'k))
-     (define jj (gensym 'j))
-     (define kts (for/list ([_ fixed]) (gensym 'k)))
-     (define sq (and (pair? sq-sites) (gensym 'sq)))
-     (define matrix? (pair? fixed))
-     ;; the family's value at K for the reading R of V
-     (define (at-k fam k r) (subst '%K k (subst '%V r fam)))
-     (define (whole ts) (if matrix? `(,(string->symbol how) ,v ,@ts) v))
-     ;; G_f[k1,k2] = G_f[k2,k1] whenever the emitted element is fixed by
-     ;; swapping its two coordinates, up to commutativity of the product --
-     ;; true for any dot-shaped context.  A symmetric kernel lets the memo
-     ;; update read the row instead of the column: the same values
-     ;; (multiplication commutes bitwise) laid out in the order they are read
-     ;; in, which is what keeps the sweep from thrashing once G outgrows cache.
-     (define (symmetric? fam)
-       (define e12 (at-k fam '%K1 `(,view ,x %K2)))
-       (comm-equal? e12 (exchange '%K1 '%K2 e12)))
-     ;; the sweep with its reads from the memos ..
-     (define reads
-       (for/fold ([e (if sq (subst (car sq-sites) `(vector-ref ,sq 0) sweep) sweep)]) ([c ctxs])
-         (subst (context-e c)
-                `(array-ref ,(list-ref cs (index-of families (context-family c))) ,@(context-index c))
-                e)))
-     ;; .. and its updates made to every family's memo
+     (define ts (for/list ([_ fixed]) (gensym 'k)))
+     ;; the sweep with its reads from the memos, and its updates made to every family's
+     (define (rewritten e)
+       (cond [(findf (lambda (c) (equal? (context-e c) e)) ctxs)
+              => (lambda (c) `(array-ref ,(memo (context-family c)) ,@(cell (context-index c))))]
+             [(and sq (equal? e norm)) `(vector-ref ,sq 0)]
+             [(update-of e v) => maintained]
+             [(and (list? e) (not (and (pair? e) (eq? (car e) 'quote)))) (map rewritten e)]
+             [else e]))
      (define (maintained u)
-       (match-define (update _ _ at amount j) u)
-       (define d (if (cheap? amount) amount (gensym 'd)))
+       (match-define (update op at amount0 view x j) u)
+       (define amount (rewritten amount0))
+       (define D (findf (lambda (d) (and (eq? (design-x d) x) (eq? (design-view d) view))) designs))
+       (define d (if (and (cheap? amount) (equal? amount amount0)) amount (gensym 'd)))
+       (define sign (if (adds? op) 'array-inc! 'array-dec!))
        (define steps
          `(;; the total movement along this direction, for the restore: the sum of
            ;; the update's own coefficients, whatever they are made of
-           ,@(cond [(not restore?) '()]
-                   [matrix? (list `(array-set! ,b0 ,j ,@at (+ (array-ref ,b0 ,j ,@at) ,d)))]
-                   [else (list `(vector-set! ,b0 ,j (+ (vector-ref ,b0 ,j) ,d)))])
+           ,@(for/list ([m moved] #:when (eq? (car m) D))
+               (define with (if (eq? (adds? op) (adds? (restoring D))) '+ '-))
+               (if matrix?
+                   `(array-set! ,(cdr m) ,j ,@at (,with (array-ref ,(cdr m) ,j ,@at) ,d))
+                   `(vector-set! ,(cdr m) ,j (,with (vector-ref ,(cdr m) ,j) ,d))))
            ;; the quadratic memo first: it reads the dot memo BEFORE its own update
            ,@(if sq
-                 (let* ([i (index-of families dot-family)] [cd (list-ref cs i)] [gd (list-ref gs i)])
-                   (list `(vector-set! ,sq 0
-                            (+ (vector-ref ,sq 0)
-                               (+ (* (* ,(if adds? 2.0 -2.0) ,d) (array-ref ,cd ,j))
-                                  (* (* ,d ,d) (array-ref ,gd ,j ,j)))))))
+                 (list `(vector-set! ,sq 0
+                          (+ (vector-ref ,sq 0)
+                             (+ (* (* ,(if (adds? op) 2.0 -2.0) ,d) (array-ref ,(memo (dots D)) ,j))
+                                (* (* ,d ,d) (array-ref ,(kernel D (dots D)) ,j ,j))))))
                  '())
-           ;; an update of one row changes that row of the memo, for every direction
-           ,@(for/list ([c cs] [g gs] [fam families])
-               `(range-for (,k2 ,P)
-                  (,(if adds? 'array-inc! 'array-dec!) ,c ,@at ,k2
-                    (* (array-ref ,g ,@(if (symmetric? fam) (list j k2) (list k2 j))) ,d))))))
+           ;; an update of one row changes that row of the memo, for every coordinate
+           ,@(for/list ([f families])
+               (define ks (map (lambda (_) k2) (axes f)))
+               (range-fors ks (axes f) `(,sign ,(memo f) ,@(cell (append at ks)) (* (array-ref ,(kernel D f) ,j ,@ks) ,d))))))
        (if (eq? d amount) `(begin ,@steps) `(let ((,d ,amount)) ,@steps)))
-     (define maintained-sweep
-       (for/fold ([e reads]) ([u updates]) (subst (update-site u) (maintained u) e)))
-     (define restore-op
-       (string->symbol (string-append how (if adds? "-inc!" "-dec!"))))
+     (define maintained-sweep (rewritten sweep))
+     ;; The kernel G[j, k] is the value at k of the family for the direction j: it has no V in it, and hoists
+     ;; out of the sweeps.  One that is another one's transpose is copied from that.
+     ;;[ja] 核 G[j, k] は、方向 j を V の代わりに入れたときの、族の座標 k での値。V を含まないので、ループの前で 1 度作ればよい。
+     ;;[ja] ほかの核の転置になっているもの(2 つの行列の行どうしの内積など)は、そこから写す。
+     (define (made d f g before)
+       (define (entry d f j k) (value-of f k (direction d j)))
+       (define ks (map (lambda (_) k2) (axes f)))
+       (define (transposed? other)
+         (match-define (list d2 f2 _) other)
+         (and (pair? ks) (equal? (axes f) (list (design-count d2))) (equal? (axes f2) (list (design-count d)))
+              (comm-equal? (entry d f '%J '%K) (entry d2 f2 '%K '%J))))
+       (range-fors (cons k1 ks) (cons (design-count d) (axes f))
+                   `(array-set! ,g ,k1 ,@ks
+                                ,(cond [(transposed? (list d f g)) (entry d f k2 k1)]
+                                       [(findf transposed? before) => (lambda (other) `(array-ref ,(caddr other) ,k2 ,k1))]
+                                       [else (entry d f k1 k2)]))))
      ;; restoration: emitted only when someone can see V afterwards
      (define restoration
-       (cond [(not restore?) '()]
-             [matrix?
-              (list (range-fors (cons jj kts) (cons P fixed)
-                                `(,restore-op ,v ,@kts (scale (array-ref ,b0 ,jj ,@kts) (,view ,x ,jj)))))]
-             [else
-              (list `(range-for (,jj ,P) (,restore-op ,v (scale (vector-ref ,b0 ,jj) (,view ,x ,jj)))))]))
+       (for/list ([m moved])
+         (define d (car m))
+         (define total (if matrix? `(array-ref ,(cdr m) ,jj ,@ts) `(vector-ref ,(cdr m) ,jj)))
+         (range-fors (cons jj ts) (cons (design-count d) fixed) `(,(restoring d) ,v ,@ts (scale ,total ,(direction d jj))))))
      ;; the value of the sweep is that of the block
      (define value (gensym 'value))
      `(let (,@(if sq `((,sq (make-vector 1 0.0))) '())
-            (,b0 (make-vector ,(if (and matrix? restore?) `(* ,P ,@fixed) P) 0.0))
-            ,@(for/list ([g gs]) `(,g (make-vector (* ,P ,P) 0.0)))
-            ,@(for/list ([c cs]) `(,c (make-vector (* ,@fixed ,P) 0.0))))
-        (with-arrays (,@(for/list ([g gs]) `(,g (,P ,P)))
-                      ,@(for/list ([c cs]) `(,c (,@fixed ,P)))
-                      ,@(if (and matrix? restore?) `((,b0 (,P ,@fixed))) '()))
-          ;; hoisted kernels: G_f[k1,k2] = C_f applied to the update's direction
-          ;; at k2, its coordinate at k1 -- so G never mentions V
-          ,@(for/list ([fam families] [g gs])
-              (range-fors (list k1 k2) (list P P)
-                          `(array-set! ,g ,k1 ,k2 ,(at-k fam k1 `(,view ,x ,k2)))))
+            ,@(for/list ([m moved]) `(,(cdr m) (make-vector (* ,(design-count (car m)) ,@fixed) 0.0)))
+            ,@(for/list ([k kernels]) `(,(caddr k) (make-vector (* ,(design-count (car k)) ,@(axes (cadr k))) 0.0)))
+            ,@(for/list ([m memos]) `(,(cdr m) (make-vector (* ,@(memo-shape (car m))) 0.0))))
+        (with-arrays (,@(for/list ([k kernels]) `(,(caddr k) (,(design-count (car k)) ,@(axes (cadr k)))))
+                      ,@(for/list ([m memos]) `(,(cdr m) ,(memo-shape (car m))))
+                      ,@(if matrix? (for/list ([m moved]) `(,(cdr m) (,(design-count (car m)) ,@fixed))) '()))
+          ,@(for/list ([k kernels] [i (in-naturals)]) (made (car k) (cadr k) (caddr k) (take kernels i)))
           ;; memos: c_f[t.., k] = C_f,k [V, or its row t..], one loop per axis
-          ,@(for/list ([fam families] [c cs])
-              (define ts (for/list ([_ fixed]) (gensym 'k)))
-              (define k (gensym 'k))
-              (range-fors (append ts (list k)) (append fixed (list P))
-                          `(array-set! ,c ,@ts ,k ,(at-k fam k (whole ts)))))
-          ,@(if sq (list `(vector-set! ,sq 0 (array-sum (* ,v ,v)))) '())
+          ,@(for/list ([m memos])
+              (define f (car m))
+              (define ks (map (lambda (_) k1) (axes f)))
+              (range-fors (append ts ks) (append fixed (axes f))
+                          `(array-set! ,(cdr m) ,@(cell (append ts ks)) ,(value-of f k1 (if matrix? `(,part ,v ,@ts) v)))))
+          ,@(if sq (list `(vector-set! ,sq 0 ,norm)) '())
           ,@(cond [(not (has-value? sweep)) `(,maintained-sweep ,@restoration 0)]
                   [(null? restoration) (list maintained-sweep)]
                   [else `((let ((,value ,maintained-sweep)) ,@restoration ,value))])))]

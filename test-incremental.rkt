@@ -105,24 +105,26 @@
 (define (derives? . how) (and (incrementalize (keyword-apply sweep-with (map car how) (map cadr how) '()) 'resid shapes) #t))
 (unless (derives?) (printf "NG: the plain sweep is refused\n") (exit 1))
 (for ([how '((#:more ((vector-set! resid 0 1.0)))                       ; resid is changed in another way
-             (#:more ((array-dec! resid (scale 0.5 (row a j)))))         ; .. along another matrix
-             (#:more ((array-inc! resid (scale 0.5 (row x j)))))         ; .. in the other direction
-             (#:more ((array-dec! resid (scale (array-sum (* (row x j) resid)) (row x j))))) ; by what it is itself
+             (#:more ((array-dec! resid (scale 0.5 (row g j)))))         ; .. along directions of another length
              (#:more ((array-set! x j 0 1.0)))                           ; the matrix changes
              (#:more ((set! p (- p 1))))                                 ; the number of directions does
              (#:over q)                                                  ; the sweep has another one than x
              (#:update (array-dec! resid (scale (- bnew old) (row unknown j)))) ; a matrix of no known shape
              (#:context (vector-ref resid j))                            ; one element: the memo would be resid
              (#:context (+ (vector-ref beta j) (array-sum (* (row x j) resid)) (vector-ref resid 0)))
-             (#:context (array-sum (* (row x j) (* resid resid))))       ; not linear
-             (#:context (* old (array-sum (* w resid)))))])              ; no coordinate in what is linear
+             (#:context (array-sum (* (row x j) (* resid resid)))))])    ; not linear
   (when (derives? how)
     (printf "NG: a sweep with ~s is derived\n" how) (exit 1)))
 ;; ... while these go through: the context is what is linear, however it is used
 (for ([how '((#:context (+ old (array-sum (* (row x j) resid))))
              (#:context (if (> j 0) (array-sum (* (row x j) resid)) 0.0))
              (#:context (- (array-sum (* (row a j) resid)) (array-sum (* (row x j) resid))))
-             (#:more ((display old))))])
+             (#:context (* old (array-sum (* w resid))))                 ; no coordinate in what is linear
+             (#:more ((display old)))
+             (#:more ((array-dec! resid (scale 0.5 (row a j)))))         ; along another matrix, too
+             (#:more ((array-inc! resid (scale 0.5 (row x j)))))         ; .. and there and back
+             (#:more ((array-dec! resid (scale (array-sum (* (row x j) resid)) (row x j))))) ; by what it is itself
+             (#:more ((let ((k (vector-ref w j))) (display (array-sum (* (row x k) resid)))))))]) ; an index from a table
   (unless (derives? how) (printf "NG: a sweep with ~s is refused\n" how) (exit 1)))
 ;; Under a test nothing says that the elements of the context are there for
 ;; every direction, unless the shapes do; elsewhere they are if a first round
@@ -248,14 +250,13 @@
 (define rss-naive (program (list sweep-rss)))
 (define rss-derived (program (list derived-rss)))
 
-;; the symmetry licence: a dot-shaped context reads its Gram by row
-;; (first index the update coordinate), an asymmetric one must keep
-;; the column read
+;; the kernel is read by row: its first index is the direction of the update, and the
+;; second the coordinate of the context, which is where a context along another matrix has its own
 (let ([d (format "~s" (incrementalize sweep 'resid dims))])
   (unless (regexp-match #rx"array-ref g[0-9]+ j k[0-9]+" d)
     (printf "NG: symmetric kernel not read by row\n") (exit 1))
   (when (regexp-match #rx"array-ref g[0-9]+ k[0-9]+ j\\)" d)
-    (printf "NG: symmetric kernel still read by column\n") (exit 1)))
+    (printf "NG: symmetric kernel read by column\n") (exit 1)))
 (define sweep-asym
   '(range-for (sweep iters)
      (range-for (j p)
@@ -268,8 +269,9 @@
              (array-dec! resid (scale (- bnew old) (row x j)))))))))
 (let ([da (incrementalize sweep-asym 'resid dims)])
   (unless da (printf "NG: asymmetric context refused\n") (exit 1))
-  (unless (regexp-match #rx"array-ref g[0-9]+ k[0-9]+ j\\)" (format "~s" da))
-    (printf "NG: asymmetric kernel must read by column\n") (exit 1)))
+  (unless (and (regexp-match #rx"array-ref g[0-9]+ j k[0-9]+" (format "~s" da))
+               (regexp-match #px"array-set! (g\\d+) (k\\d+) (k\\d+) \\(array-sum \\(\\* \\(row a \\3\\) \\(row x \\2\\)" (format "~s" da)))
+    (printf "NG: the kernel of a context along another matrix: ~s\n" da) (exit 1)))
 
 (define (run-oracle prog)
   (define f (make-temporary-file "inc~a.scm"))
