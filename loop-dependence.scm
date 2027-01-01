@@ -26,11 +26,11 @@
 ;;[ja] 表を見る。型を尋ねるのは、行を数と取り違えうる所だけ。分からないものはすべて依存と
 ;;[ja] 数えるので、並列にできるループを見逃すことはあっても、危ないループを通すことはない。
 
-(require (only-in "rewrite-cxx.scm" vref-root vref-depth sexp-has? flatten-symbols))
+(require (only-in "rewrite-cxx.scm" vref-root vref-depth sexp-has? flatten-symbols names-bound-in))
 (require (only-in "custom-binding.scm" binding-op?))
 (require "write-analysis.scm" "vector-flow.scm")
 
-(provide loop-independent? scalars-written loop-trip-count inner-work)
+(provide loop-independent? scalars-written loop-trip-count inner-work needs-a-round?)
 
 ;; the names a let or do binds: BS its list of bindings
 (define (names-bound bs) (filter-map (lambda (b) (and (pair? b) (car b))) bs))
@@ -90,7 +90,7 @@
 (define (inner-names e)
   (define (from-zero? s) (not (and (real? s) (negative? s))))
   (define (counter j start step test)
-    (match (list step test)
+    (match (list step (ends-at test))
       [`((+ ,(== j) ,(? exact-positive-integer?)) (,(or '= '>=) ,(== j) ,end)) #:when (from-zero? start) `(,j below ,end)]
       [`(,(or `(- ,(== j) 1) `(+ ,(== j) -1)) ,(or `(< ,(== j) 0) `(= ,(== j) -1)))
        (match start [`(- ,end 1) `(,j below ,end)] [_ `(,j any #f)])]
@@ -322,7 +322,7 @@
 ;;[ja] ループが変数を 0 から B まで 1 ずつ進めるとき、その式 B。それ以外は #f。
 (define (loop-bound bindings pred)
   (match (list bindings pred)
-    [(list (list* (list v 0 `(+ ,v2 1)) _) (cons `(,(or '= '>=) ,v3 ,b) _))
+    [(list (list* (list v 0 `(+ ,v2 1)) _) (cons (app ends-at `(,(or '= '>=) ,v3 ,b)) _))
      (and (eq? v v2) (eq? v v3) b)]
     [_ #f]))
 
@@ -336,7 +336,7 @@
 ;;[ja] 限られるとき、必要な縮約 (X . 演算子) のリスト(空もある)を返す。だめなら #f。
 (define (loop-independent? fn bindings pred body)
   (define var (caar bindings))
-  (define test (car pred))
+  (define head `(begin ,(cadar bindings) ,(car pred))) ; where the loop starts, and its test
   (define e `(begin ,@body))
   (define varying (varying-names e))
   (define (varies? t) (sexp-has? t varying))
@@ -357,14 +357,15 @@
   (define (every-write ok?) (andmap ok? vec-writes))
   (define written (remove-duplicates (append-map class-of vec-writes)))
 
-  ;; The iterations are counted before the first one runs, so the loop
-  ;; must not move its own end, or its variable: the test reads nothing the
-  ;; body writes.
-  (define (end-stays?)
-    (and (steady? (remq* (list var) (flatten-symbols test)))
+  ;; The iterations are counted before the first one runs, by every thread
+  ;; for itself, so the loop must not move its start, its end or its
+  ;; variable: the head writes nothing, and reads nothing the body writes.
+  (define (head-stays?)
+    (and (null? (loop-writes head))
+         (steady? (remq* (list var) (flatten-symbols head)))
          (not (memq var (scalars-in writes)))
-         (not (hidden-access? test written (scalars-in writes) fn))
-         (andmap (lambda (r) (not (memq (root-name (car r)) written))) (loop-reads test))))
+         (not (hidden-access? head written (scalars-in writes) fn))
+         (andmap (lambda (r) (not (memq (root-name (car r)) written))) (loop-reads head))))
 
   ;; Where (+ (* VAR STRIDE) T) lies: `one' for one value of T for the
   ;; whole loop, the same place of every row; 0 for a place in VAR's row; C
@@ -453,10 +454,10 @@
            (if (eq? (vref-root v) (vref-root u)) (= (vref-depth v) (vref-depth u)) (and (number? v) (number? u)))))
     (every-write (lambda (w) (or (other-vector? w) (same-element? w)))))
 
-  (and (not (does-io? (cons test e)))
-       (not (calls-mutating-function? (cons test e)))
+  (and (not (does-io? (cons head e)))
+       (not (calls-mutating-function? (cons head e)))
        (not (hidden-access? e written (scalars-in writes) fn))
-       (end-stays?)
+       (head-stays?)
        (every-write one-offset?)
        (every-write apart-from-others?)
        (rows-by-name-untouched?)
@@ -478,7 +479,7 @@
 (define (loop-trip-count bindings pred)
   (define (from start bound)
     (if (equal? start 0) bound `(- ,bound ,start)))
-  (match (list bindings (car pred))
+  (match (list bindings (ends-at (car pred)))
     [(list (list (list v start `(+ ,v2 1))) `(,(or '= '>=) ,v3 ,bound))
      (and (eq? v v2) (eq? v v3) (from start bound))]
     ;; (> k l): the last iteration is k = l
@@ -491,15 +492,10 @@
 ;; before the loop (it mentions neither VAR nor a name bound inside
 ;; the body), else 1.  Without it a loop over the rows of a p x p
 ;; matrix counts as p, not p*p, and stays serial at p = 500.
+;; (A loop that has no round need not have such a count: needs-a-round?)
 ;;[ja] 1 反復の仕事量の見積り: 本体の直下の計数ループの反復回数(ループの前で
 ;;[ja] 評価できる、つまり var も本体内で束縛された名前も含まないとき)、なければ 1。
 (define (inner-work var body)
-  (define (binders e)
-    (match e
-      [`(,(or 'let 'do) ,(? list? bs) ,rest ...)
-       (append (names-bound bs) (append-map binders rest))]
-      [(? list?) (append-map binders e)]
-      [_ '()]))
   (define (first-loop e)
     (match e
       [`(do ,(? list? bs) ,(? pair? pred) ,_ ...) (loop-trip-count bs pred)]
@@ -507,7 +503,19 @@
       [`(begin ,rest ...) (ormap first-loop rest)]
       [_ #f]))
   (let ([w (ormap first-loop body)])
-    (if (and w (not (sexp-has? w (cons var (binders body))))) w 1)))
+    (if (and w (not (sexp-has? w (cons var (names-bound-in `(begin ,@body)))))) w 1)))
+
+;; May E fail where the loop that it is asked for in would not have come to
+;; it?  An element need not be there, a divisor may be 0, a function may
+;; want what is not so.
+;;[ja] 式 e は、それを求めるはずのループが 1 度も回らないとき、計算できないことがあるか(範囲の外の要素、0 での割り算、関数)。
+(define (needs-a-round? e)
+  (match e
+    [(? (lambda (e) (not (pair? e)))) #f]
+    [`(vector-length ,(? symbol?)) #f]
+    [`(quotient ,a ,(? exact-positive-integer?)) (needs-a-round? a)]
+    [`(,(or '+ '- '* 'max 'min) ,as ...) (ormap needs-a-round? as)]
+    [_ #t]))
 
 (module+ test
   (require rackunit)
@@ -527,14 +535,15 @@
   ;; the loop over i from 0 up to END with this body, in a program with
   ;; a function that writes its vector, one that does not, and one that
   ;; reads a global vector
-  (define (over-i-to end . body)
+  (define (over-i-to end . body) (apply over-i-from-to 0 end body))
+  (define (over-i-from-to start end . body)
     (verdict `(begin
                 (define tab (make-vector 9 0.0))
                 (define (put! v k) (vector-set! v k 1.0))
                 (define (get v k) (* 2.0 (vector-ref v k)))
                 (define (look k) (vector-ref tab k))
                 (define (f x y a n m g)
-                  (let ((s 0.0) (p 1.0)) (do ((i 0 (+ i 1))) ((= i ,end)) ,@body))))
+                  (let ((s 0.0) (p 1.0)) (do ((i ,start (+ i 1))) ((= i ,end)) ,@body))))
              'f))
   (define (over-i . body) (apply over-i-to 'n body))
   (define x_i '(vector-ref x i))
@@ -663,6 +672,12 @@
   (check-false (over-i-to '(get y 0) `(vector-set! y i ,x_i)))
   (check-false (over-i-to 'm '(set! m (+ m -1))))
   (check-equal? (over-i-to '(vector-length y) `(vector-set! y i ,x_i)) '())
+  ;; ... and so is where it starts, by every thread for itself
+  (define (from start [body `(vector-set! y i ,x_i)]) (over-i-from-to start 'n body))
+  (check-equal? (from '(vector-ref x (look 0))) '())
+  (check-equal? (from 's `(set! p (+ p ,x_i))) '((p . +)))
+  (for ([start '((vector-ref y 0) (get y 0) (begin (put! a 0) 0) (begin (set! m 2) 0) (begin (display m) 0) (g 1))]) (check-false (from start)))
+  (check-false (from 's `(set! s (+ s ,x_i))))
   (check-false (over-i '(set! i (+ i 1)) '(set! s (+ s 1.0))))
   ;; reductions, and a scan, which reads the running value
   (check-equal? (over-i `(set! s (+ s ,x_i)) `(set! p (* p ,x_i))) '((s . +) (p . *)))
@@ -771,4 +786,6 @@
   (check-equal? (loop-trip-count '((i 0 (+ i 1))) '((> i n))) '(+ n 1))
   (check-false (loop-trip-count '((i 0 (+ i 2))) '((= i n))))
   (check-equal? (inner-work 'i '((do ((j 0 (+ j 1))) ((= j m)) (vector-set! a j 0.0)))) 'm)
-  (check-equal? (inner-work 'i '((do ((j 0 (+ j 1))) ((= j i)) (vector-set! a j 0.0)))) 1))
+  (check-equal? (inner-work 'i '((do ((j 0 (+ j 1))) ((= j i)) (vector-set! a j 0.0)))) 1)
+  (check-equal? (inner-work 'i '((define k (* 2 n)) (do ((j 0 (+ j 1))) ((= j k)) (vector-set! a j 0.0)))) 1)
+  (check-equal? (map needs-a-round? '(m (- (* 2 m) (vector-length a)) (quotient m 2) (quotient 20 m) (+ 1 (vector-ref a 0)) (look 1))) '(#f #f #f #t #t #t)))

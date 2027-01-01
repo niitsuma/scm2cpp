@@ -11,10 +11,10 @@
 ;;;; translator in mind.  These put together what nobody thought of: a
 ;;;; device call between two reads of the array it writes, a double among
 ;;;; the integers of a vector literal, a definition after an assignment.
-;;;; CHANGES.ja.md, sections 221 to 235, 244, 251 and 267 to 270, is what they
+;;;; CHANGES.ja.md, sections 221 to 235, 244, 251 and 267 to 271, is what they
 ;;;; found.  Run some after a change to the translator.
 ;;;;
-;;;; There are eleven kinds of program.
+;;;; There are twelve kinds of program.
 ;;;;   expressions  functions of two integers and two doubles, each one
 ;;;;                expression: arithmetic, let, set!, cond, case, loops,
 ;;;;                short vectors, calls of one another
@@ -41,10 +41,13 @@
 ;;;;   nested       functions whose values need something done before them, a
 ;;;;                let, a begin or a loop, wherever a value can be, and whose
 ;;;;                variables share ten names (random-nested.rkt)
+;;;;   ranges       functions that add up windows, boxes and rows of arrays in
+;;;;                loops, which may become tables (random-ranges.rkt)
 ;;;;   kernels      functions that declare the shapes of their arrays, sweep
 ;;;;                over them and make tables of them (random-kernels.rkt)
-;;;; and five ways to run one: plain; omp, translated with -P omp, every
-;;;; loop parallel whatever its size; cuda, translated with --cuda, every
+;;;; and eight ways to run one: plain; omp, translated with -P omp, every
+;;;; loop parallel whatever its size; gpu, acc and thrust, with -P, for the
+;;;; device back ends, built for the host; cuda, translated with --cuda, every
 ;;;; loop on the device; derive, with --derive; blas, with --derive --blas.
 ;;;; The last two are there for the kernels: they leave the others alone.
 ;;;;
@@ -63,10 +66,12 @@
 ;;[ja] rounds は名前付き let でできていて、いろいろなものを次の回へ渡す関数、
 ;;[ja] functions は関数を値として使うもの(let や define で名前を付け、渡す、選ぶ、合成する、返す、代入する、入れ物に入れる)、
 ;;[ja] nested は値の置き場所に let・begin・ループを書き、変数の名前が 10 個しかない関数、
+;;[ja] ranges は配列の窓・箱・行をループの中で足す関数(累積和の表になることがある)、
 ;;[ja] kernels は配列の形を宣言し、掃引や表作りをする関数(--mode derive と blas は、主にこれのためのもの)。
+;;[ja] 動かし方は 8 通り(--mode)。gpu・acc・thrust は、デバイス用の指示を付けて翻訳し、ホスト用にコンパイルする。
 ;;[ja] 手書きの試験が思い付かない組み合わせを作るためのもので、翻訳器を変えたら各種類を何本か走らせる。
 
-(require "random-choice.rkt" "random-functions.rkt" "random-kernels.rkt" "random-nested.rkt" "random-rounds.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell scope-spelling))
+(require "random-choice.rkt" "random-functions.rkt" "random-kernels.rkt" "random-nested.rkt" "random-ranges.rkt" "random-rounds.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell scope-spelling))
 
 ;;;; ---- expressions ----
 
@@ -1266,7 +1271,7 @@
 ;;;; ---- one program from the kind and the seed ----
 
 (define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed "lengths" several-lengths "lists" lists
-                    "kernels" kernels "rounds" rounds "functions" local-functions "nested" nested-values))
+                    "kernels" kernels "rounds" rounds "functions" local-functions "nested" nested-values "ranges" sums-of-ranges))
 (define (program kind seed count depth)
   (start-with! seed)
   (let* ([p ((hash-ref kinds kind) count depth)]
@@ -1311,9 +1316,16 @@
 (define openblas
   (let ([found (with-output-to-string (lambda () (parameterize ([current-error-port (open-output-nowhere)]) (system "pkg-config --cflags --libs openblas"))))])
     (if (string=? found "") '("-lopenblas") (string-split found))))
+;; Thrust's headers come with the CUDA toolkit
+(define thrust
+  (cons "-DTHRUST_DEVICE_SYSTEM=THRUST_DEVICE_SYSTEM_CPP"
+        (for/list ([d '("/opt/cuda/include" "/usr/local/cuda/include")] #:when (directory-exists? (string-append d "/thrust"))) (string-append "-I" d))))
 (define modes
   (hash "plain" (cons '() g++)
         "omp"   (cons '("-P" "omp") `(,@g++ "-fopenmp"))
+        "gpu"   (cons '("-P" "gpu") `(,@g++ "-fopenmp"))
+        "acc"   (cons '("-P" "acc") `(,@g++ "-O2" "-fopenacc")) ; at -O1 g++ 14 makes an endless loop of a std::array's fill
+        "thrust" (cons '("-P" "thrust") `(,@g++ ,@thrust))
         "cuda"  (cons '("--cuda") nvcc)
         "derive" (cons '("--derive") g++)
         "blas"   (cons '("--derive" "--blas") `(,@g++ "-Wl,--no-as-needed" ,@openblas))))
@@ -1354,6 +1366,8 @@
     (putenv "PLTCOLLECTS" (format "~a:" (build-path root "vendor"))))
   ;; every loop is parallel, or on the device, whatever its size
   (for ([v '("SCM2CPP_OMP_MIN" "SCM2CPP_CUDA_MIN")]) (putenv v "1"))
+  (putenv "OMP_TARGET_OFFLOAD" "DISABLED")
+  (putenv "ACC_DEVICE_TYPE" "host")
   (unless (getenv "OMP_NUM_THREADS") (putenv "OMP_NUM_THREADS" "4"))
   (putenv "LC_ALL" "C")                 ; the compiler complains in English
   (parameterize ([current-directory root])
@@ -1398,8 +1412,8 @@
   (command-line
    #:program "random-programs.rkt"
    #:once-each
-   [("--kind") k "expressions, arrays, toplevel, tables, handed, lengths, lists, rounds, functions or kernels; else all ten" (set! chosen (list (known k kinds)))]
-   [("--mode") m "plain (the default), omp, cuda, derive or blas" (set! mode (known m modes))]
+   [("--kind") k "expressions, arrays, toplevel, tables, handed, lengths, lists, rounds, functions, nested, ranges or kernels; else all twelve" (set! chosen (list (known k kinds)))]
+   [("--mode") m "plain (the default), omp, gpu, acc, thrust, cuda, derive or blas" (set! mode (known m modes))]
    [("--print") "write the programs and stop" (set! only-print? #t)]
    [("--count") n "functions, or pairs of top-level forms, in a program (8)" (set! count (natural n))]
    [("--depth") n "how deep they nest (3)" (set! depth (natural n))]

@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=501 FAIL=0 (431 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=504 FAIL=0 (434 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -74,17 +74,19 @@ $ ./sample
 |---|---|
 | `-t FILE` | type annotation file (see `scm2c.typ`). Without `-t`: `scm2c.typ` of the current directory if there is one, otherwise the one beside `scm2cpp-file.scm` |
 | `-P omp` | emit `#pragma omp parallel for` on the outermost loop whose iterations are shown to be independent (see "Where the directive goes") |
-| `-P gpu` | emit OpenMP target-offload directives; fixed-length arrays that stay in their function become plain arrays |
+| `-P gpu` | emit OpenMP target-offload directives; a fixed-length array that a `let` makes and that is only read and written element by element, not handed on or kept by a closure, becomes a plain array |
 | `-P acc` | emit OpenACC directives |
-| `-P thrust` | rewrite recognised loops (a sum, a running sum) as Thrust algorithms; fixed-length arrays that stay in their function become `thrust::device_vector` |
+| `-P thrust` | rewrite recognised loops (a sum, a running sum) as Thrust algorithms; a fixed-length array of numbers becomes a `thrust::device_vector` where `-P gpu` makes it a plain array |
 | `-I NAMES` | rewrite box-sum-from-origin loop nests over the named arrays as summed-area-table queries. NAMES is tokens separated by spaces or commas (`-I "v w"`, `-I v,w`), each `NAME` or `NAME:RANK`, or `auto`. The rank (1 for a running total, 2 for an image, and so on) is discovered from the nest itself; `:RANK` only asserts what it should be and rejects the rewrite if it disagrees |
 | `--cost OBJ` | what the derivation drivers optimise for: `speed` (default) or `memory`.  Under `memory` the allocated cells decide first and the time cost only breaks ties -- a candidate that trades a table for a loop, profitable to the clock, is then a loss and is left alone |
 | `--blas` | emit the contractions (`contract`, numpy's einsum: the Gram the derivation hoists, the memo, the restore, and whatever a hand-written kernel spells as `matmul`) as CBLAS calls -- one `dgemm`, `dgemv` or `dsyrk` each, the transposition flags read off where the summed index sits in each operand, a batch of slabs as a loop of `dgemm` (one `cublasDgemmStridedBatched` under `--cublas`) -- through the binding `bindings/cblas-binding.scm`, the same custom-binding mechanism a user's own C++ goes through, so the three ops are declared, modelled and checked like any other.  The generated header includes `scm2cpp-blas.hpp`; link with `-lopenblas` (or your CBLAS).  Off, each product is the loop nest it always was, so a program never depends on BLAS unless asked; an operand that is an expression is materialised first, and a contraction whose summed index sits in the middle of an operand is left to expand.  A call of `sym-eigen`, `sym-eigen-top`, `sym-eigen-gen`, `sym-svd`, `spd-solve` or `spd-solve-rcond` of `examples/kernel-only/` becomes one of LAPACK (`dsyevd`, `dsyevr`, `dsygvd`, `dgesdd`, `dposv`); a function of your own under such a name, with parameters of other names than those, is called as it is |
 | `--cublas` | the same products as cuBLAS calls through `bindings/cublas-binding.scm`: a matrix the function only reads is uploaded once at the head of its `with-arrays` scope (`dmat-upload`), one it writes is copied at each call, and each op runs on the device and copies its result back.  The header includes `scm2cpp-cublas.hpp`; compile with the CUDA include path and link `-lcublas -lcudart` (a plain host compiler suffices; nothing is a kernel).  Worth it only when the product dominates -- the copies are the price |
-| `--cuda` | emit every loop the dependence test accepts as parallel (each iteration writes its own elements, a carried scalar is a sum) and whose body computes only on scalars and array elements as a CUDA kernel, one thread per iteration, a sum by an atomic add, launched when the trip count reaches `SCM2CPP_CUDA_MIN` (default 4096) with the host loop below it; the products go to cuBLAS on device arrays (`bindings/cuda-binding.scm`).  Arrays stay on the device across statements: a device statement uploads what the device does not have, a host statement first downloads what the host does not have and then marks what it wrote (`scm2cpp-cuda.hpp`), so an iteration whose host part touches only small arrays never moves the large ones.  This holds wherever the device statement stands: in a function called in the middle of an expression, in a closure or a promise, in the value of a top-level variable.  (Rows that Scheme shares are copies here, with a warning.)  Compile with `nvcc -x cu`, link `-lcublas`; `-M` wrappers take each view's length and bring the caller's arrays, and the top-level ones, back before they return |
+| `--cuda` | emit every loop the dependence test accepts as parallel (each iteration writes its own elements, a carried scalar is a sum) and whose body computes only on scalars and array elements as a CUDA kernel, one thread per iteration (a sum is added up in each block of 256 threads, and the blocks' sums on the host, in the same order at every run), launched when the trip count reaches `SCM2CPP_CUDA_MIN` (default 4096) with the host loop below it; the products go to cuBLAS on device arrays (`bindings/cuda-binding.scm`).  Arrays stay on the device across statements: a device statement uploads what the device does not have, a host statement first downloads what the host does not have and then marks what it wrote (`scm2cpp-cuda.hpp`), so an iteration whose host part touches only small arrays never moves the large ones.  This holds wherever the device statement stands: in a function called in the middle of an expression, in a closure or a promise, in the value of a top-level variable.  (Rows that Scheme shares are copies here, with a warning.)  Compile with `nvcc -x cu`, link `-lcublas`; `-M` wrappers take each view's length and bring the caller's arrays, and the top-level ones, back before they return |
 | `--derive` | derive the covariance form of a coordinate descent from the array shapes its function declares (`with-arrays` at the head of the body: rank two are matrices, rank one are vectors). The residual sweeps are raised to the array algebra, the scratch vector's update (a decrement or an increment) is differenced into a memo maintained by a hoisted Gram matrix, and the residual is restored at the end when the caller reads it (the liveness pass decides). The derived body runs under `(if (< p n) ..)`, p and n read off the declared shape of the matrix whose rows (or columns) update the scratch, with the sweep as written in the else branch: scikit-learn's `precompute='auto'` rule. The scratch may be a vector, a matrix updated a row or a column at a time, or a tensor updated a fiber at a time (its products are written over the matrices the other axes flatten to). The design may be stored either way: p rows of n (`x[j*n+i]`, the sweep walks a row) or n rows of p (`x[i*p+j]`, numpy's C order, the sweep walks a column, `(col x j)`); the products come out with the transposes on the other side (`x' x`, `x' r`, `r -= x d`) and lower to the same BLAS calls. Before that, a product of arrays a loop never writes -- `(matmul (transpose xk) xk)` over columns the loop gathers from such an X, `xk[i,c] = x[i, idx[c]]` -- is formed once as X'X and gathered by the indices instead (`invariant` in the log; see below). The declared shapes are taken at their word: the array has that many elements, and an index written for an axis stays within it. A `with-arrays` further in, around the loops that use a work array say, counts from where the array is bound; one in an arm of an `if` or in a loop says nothing about a call that does not come there, and such a function is left as it is. What the text of the function does not show -- the matrix or the scratch goes by a second name, a closure or a function called there changes it or reads it -- is looked up in the whole program, and such a function is left as it is. The derived body also gives way to the original in a call in which one of its tables would have a size below 0, or in which it would compute before the loops what the original, whose loops have no round there, never does. The program's own macros are opened first, so that nothing is hidden in them; a program that has one under a name that `with-arrays` reads itself (`row`, `scale`, ..) is not derived, and a note on stderr says so. A function without a declaration is left alone; a program without one translates byte-identically. `derive: NAME: raise differencing` on stderr reports what fired; `-S` saves the derived program as Scheme |
 | `--binding FILE` | map declared operations onto a user-supplied C++ header per FILE; see `examples/custom-template/` |
 | `-M` | besides the executable sources, emit `NAME_capi.cpp` (extern "C" wrappers) and `NAME.py` (a ctypes loader), so the translated functions can be called from Python on numpy arrays |
+| `-N`, `--plain` | translate only: no rewriting, no directives, no hints, whatever else is given. Without it one rewriting is on from the start: a sum over a range (`for/sum`, or a loop that adds up) that a loop around it asks for again and again is read from a table of running sums, where that pays. The additions are made in another order then, so the last digit of a sum of reals may differ |
+| `-S`, `--save-scm` | also write the program as it is after the rewriting, in `NAME.expanded.scm` |
 | `--llm-hints CMD` | run CMD with the source on stdin; its stdout is taken as space-separated array names for `-I`. Off unless given -- CMD is not part of Scm2Cpp, typically a wrapper around a locally hosted model |
 
 Environment variables:
@@ -120,6 +122,8 @@ What counts as provable:
 - the functions the loop calls do nothing that the loop does not show: one
   that prints, forces a promise, counts in a top-level variable, or calls
   a function it was given and that may be any, keeps the loop serial;
+- where the loop starts and ends, which every thread works out for itself,
+  nothing of this kind is done, and nothing is read that the loop writes;
 - a scalar assigned in the loop is either bound inside it, and so private, or
   is only ever updated as `(set! acc (+ acc E))`, in which case the directive
   carries `reduction(+:acc)` instead of the loop being rejected.
@@ -133,18 +137,21 @@ and writes `cs[i+1]`, is rejected at every level and stays serial.
 Threads are not free, so an annotated loop also carries a guard on its
 work: `#pragma omp parallel for if((p*p) > 65536)` for a loop over p rows
 each running an inner loop of p, `if(n > 65536)` for a flat one (the
-inner count is used when it can be evaluated before the loop). A loop
+inner count is used when it can be evaluated before the loop; one that
+divides or reads an element comes after `n > 0 &&`, since a loop without a
+round may have neither the divisor nor the element). A loop
 whose work is a literal below the threshold is left unannotated, and so
 is a loop whose trip count cannot be read from its test (`=`, `>=` or `>`
-on a variable stepped by one): without a count there is no guard, and an
-unguarded directive forks threads on every call however short the loop.
+on a variable stepped by one, the other side an integer): without a count
+there is no guard, and an unguarded directive forks threads on every call
+however short the loop.
 The threshold is `SCM2CPP_OMP_MIN` (default 65536, the work of a 256 x 256
 nest; at 1024 a loop of 5000 run every SMO iteration took a fit from
 0.4 s to 43 s on a loaded machine); the point of deciding at runtime is
 that one translated kernel may be called with a hundred columns and with
 a hundred thousand. Under a directive the loop test is written in
-OpenMP's canonical form (`i < n`, `k <= l`), which MSVC requires, and
-the step as `i += 1` (g++ refuses `i = (i+1)` under a directive inside a
+OpenMP's canonical form (`i < n`, `k <= l`), which MSVC and OpenACC
+require, and the step as `i += 1` (g++ refuses `i = (i+1)` under a directive inside a
 function template, `probe/omp-template.scm`). A
 guard that is decided at runtime is not an `if` clause: the loop is
 written twice, `if (work > min) { #pragma omp parallel for .. } else
@@ -409,9 +416,33 @@ the list, not a copy of it.  `cons`, `cdr` and `length` take no longer where
 the list is longer, and `append` copies all but its last list
 (`probe/patterns-lists-3.scm`).
 
-A `do` is a `for` in C++, and a named `let` that asks for its next round only at
-the end of one -- in an arm of an `if` or a `cond`, last in a `when`, a `let` or a
-`begin`, or from another loop that stands there -- is a `while`:
+A `do` is a loop in C++, and so is a named `let` that asks for its next round only
+at the end of one -- in an arm of an `if` or a `cond`, last in a `when`, a `let` or
+a `begin`, or from another loop that stands there.  It is a `for` if one of its
+variables counts:
+
+```scheme
+(define (dot a b n)
+  (let loop ((i 0) (s 0.0))
+    (if (= i n) s (loop (+ i 1) (+ s (* (vector-ref a i) (vector-ref b i)))))))
+```
+
+```cpp
+double s = 0.0;
+for( std::int64_t i = 0 ; i < n ; i += 1 ) {
+    s = (s+(a[i]*b[i]));
+}
+return s ;
+```
+
+The text is the same for a `do` with two variables, and for a `do` over `i` with
+`(set! s ..)` in it: a loop with one end, an index, and numbers that change from
+round to round has one shape inside the translator (`counted-loops.scm`), so all of
+them get the directives of `-P` and the tables of range folds
+(`probe/patterns-counted.scm`).  `(= i n)` is written `i < n` where `i` goes there by
+ones and `n` stays the same; from above `n`, the loop would not end in Scheme.
+
+Where no variable counts, the loop is a `while`:
 
 ```scheme
 (let loop ((l l) (few '()) (many '()))
@@ -440,11 +471,9 @@ that the value is for:
 ```
 
 ```cpp
-std::int64_t i = 0;
 double s = 0.0;
-while (!(i == n)) {
+for( std::int64_t i = 0 ; i < n ; i += 1 ) {
     double d = (a[i]-b[i]);
-    i = (i+1);
     s = (s+(d*d));
 }
 std::int64_t m = (n-1);
@@ -801,7 +830,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=501 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=504 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

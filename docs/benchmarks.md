@@ -501,8 +501,9 @@ annotation: every element a loop writes belongs to one iteration, and
 a scalar carried across iterations is a sum. So the source needs no
 annotation. Each such loop whose body computes only on scalars and
 array elements becomes a `__global__` function, one thread per
-iteration, with the sum reduced by an atomic add. Below
-`SCM2CPP_CUDA_MIN` iterations the host loop runs instead.
+iteration. A sum is added up in each block of 256 threads, and the
+blocks' sums on the host. Below `SCM2CPP_CUDA_MIN` iterations the host
+loop runs instead.
 
 What makes this pay is that the arrays stay on the device. The
 runtime (`scm2cpp-cuda.hpp`) keeps, for every array a device statement

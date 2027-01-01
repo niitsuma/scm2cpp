@@ -43,6 +43,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace scm2cpp {
 template <class T> struct box;	// scm2cpp.hpp
@@ -241,8 +242,43 @@ inline void end_call() {
   r.clear();
 }
 
-// The sums the kernels' reductions add into: K doubles on the device,
-// zeroed before a launch and read back after it.
+// The K sums of a kernel that runs in COUNT threads: of each, a double on the
+// device for every block of 256 of them.  The threads of a block add up what
+// they have (sum_block), and the host adds up the blocks (sum_of), always in
+// the same order.
+inline long blocks(long count) { return (count + 255) / 256; }
+inline double* sum_slots(int k, long count) {
+  static double* d = nullptr;
+  static long cap = 0;
+  if (k * blocks(count) > cap) {
+    if (d) cudaFree(d);
+    cap = k * blocks(count);
+    check(cudaMalloc(&d, cap * sizeof(double)), "cudaMalloc sums");
+  }
+  return d;
+}
+__device__ inline void sum_block(double* sums, int k, double v) {
+  __shared__ double part[256];
+  __syncthreads();  // what the sum before this one left there has been read
+  part[threadIdx.x] = v;
+  for (unsigned half = blockDim.x / 2; half > 0; half /= 2) {
+    __syncthreads();
+    if (threadIdx.x < half) part[threadIdx.x] += part[threadIdx.x + half];
+  }
+  if (threadIdx.x == 0) sums[k * (long)gridDim.x + blockIdx.x] = part[0];
+}
+inline double sum_of(const double* sums, int k, long count) {
+  static std::vector<double> parts;
+  const long n = blocks(count);
+  parts.resize(n);
+  check(cudaMemcpy(parts.data(), sums + k * n, n * sizeof(double), cudaMemcpyDeviceToHost), "sums read");
+  double s = 0.0;
+  for (double x : parts) s += x;
+  return s;
+}
+
+// The same with K doubles, zeroed before a launch, to which each thread adds
+// with atomic_add: what kernels translated before sum_slots call.
 inline double* reduction_slots(int k) {
   static double* d = nullptr;
   static int cap = 0;
@@ -260,7 +296,7 @@ inline double reduction_value(const double* d, int i) {
   return v;
 }
 
-// The reductions' atomic sum: the hardware's on sm_60 and later, a
+// The atomic sum: the hardware's on sm_60 and later, a
 // compare-and-swap loop before that (nvcc's default target is older).
 __device__ inline double atomic_add(double* a, double v) {
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 600

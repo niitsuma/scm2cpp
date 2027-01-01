@@ -54,18 +54,21 @@
 ;;;; table costs.  The folds of one array under one add before one loop share
 ;;;; a table.
 ;;;;
-;;;; How often: by default a fold is rewritten only when every loop from
-;;;; it out to the table's counts -- a do over K from LO by 1 until K + D
-;;;; reaches HI, no bound seeing a name bound inside the table's loop --
-;;;; and the table is formed only when, there, the product of the counts
-;;;; is 5 or more and, if the box's size (its bounds' differences, as
-;;;; linear forms) does not change inside the loop, that many boxes cover
-;;;; at least the array's elements.  Otherwise the table's extents are 0,
-;;;; so every non-empty box falls back on the loops: one code path, no
-;;;; slower than the loops but for the guard.  An array named in -I is
-;;;; rewritten even where its loops do not count.  A table of integers
-;;;; under + is int64 (int64-elements): its prefix sums outgrow the
-;;;; elements.
+;;;; How often: forming a table costs as much as adding each of the
+;;;; array's elements up several times (pays).  By default a fold is
+;;;; rewritten only when every loop from it out to the table's counts -- a
+;;;; do over K from LO by 1 until K + D reaches HI, no bound seeing a name
+;;;; bound inside the table's loop -- and it is known there, too, how much
+;;;; a box holds: its bounds' differences, as linear forms, where a name
+;;;; bound inside the loop is what it is half way through (typical).  The
+;;;; rows of a matrix are left alone, boxes side by side whose elements are
+;;;; added once (side-by-side?), and those of a sparse one, from one row
+;;;; pointer to the next.  The table is formed only when the product of
+;;;; the counts and the size is large enough; otherwise it has no elements,
+;;;; so every box falls back on the loops: one code path, no slower than
+;;;; the loops but for the guard.  An array named in -I is rewritten even
+;;;; where its loops do not count.  A table of integers under + is int64
+;;;; (int64-elements): its prefix sums outgrow the elements.
 ;;;;
 ;;;; The read is guarded: a box outside the table (or a range with lo >
 ;;;; hi, which the loops fold to Z) takes the loops as written, so the
@@ -74,8 +77,10 @@
 ;;;; of the additions: exact for integers, rounding-level for doubles.
 
 (require racket/match
-         (only-in (file "sexp-walk.scm") plus minus unit-offset)
-         (only-in (file "write-analysis.scm") compute-param-liveness!)
+         (only-in (file "sexp-walk.scm") plus minus subst unit-offset)
+         (only-in (file "rewrite-cost.scm") expr->poly)
+         (only-in (file "scope.scm") defined-names)
+         (only-in (file "write-analysis.scm") compute-param-liveness! ends-at)
          (only-in (file "vector-flow.scm") follow-vectors! may-change?))
 
 (provide lower-range-folds)
@@ -148,7 +153,7 @@
     (or (inner-sum E ADD z loops binds acc)
         (list loops binds E ADD (list acc))))
   (match e
-    [`(do ((,K ,LO (+ ,K2 1))) ((,(and T (or '>= '= '>)) ,K3 ,HI0)) ,BODY)
+    [`(do ((,K ,LO (+ ,K2 1))) (,(app ends-at `(,(and T (or '>= '= '>)) ,K3 ,HI0))) ,BODY)
      #:when (and (symbol? K) (eq? K K2) (eq? K K3) (not (eq? K acc)))
      (collect-nest BODY acc
                    (append loops (list (list K LO (if (eq? T '>) (plus HI0 1) HI0))))
@@ -361,13 +366,13 @@
       (loops is (make-list k 1) (map (lambda (n) `(+ ,n 1)) ns)
              (vset* tab is `(,add ,(vref* tab (list-set is d `(- ,(list-ref is d) 1)))
                                   ,(vref* tab is))))))
-  ;; GUARD (of the extents) false: every extent 0, a table of one
-  ;; element; then only an empty box fits, and it reads Z
+  ;; GUARD (of the extents) false: every extent -1, a table without
+  ;; an element (nothing is allocated for it), which no box fits
   (define body
     (let ([b `(let ((,tab ,(proto 0))) ,@fresh-rows ,copy ,@passes ,inner)])
       (if guard
           `(let ((,on ,(guard ns)))
-             ,@(for/list ([n ns]) `(set! ,n (if ,on ,n 0)))
+             ,@(for/list ([n ns]) `(set! ,n (if ,on ,n -1)))
              ,b)
           b)))
   ;; n1 = (vector-length v); each deeper extent the minimum over the
@@ -432,30 +437,76 @@
                       (if (< k 0) (list (- k)) '())))
   (if (null? neg) (sum pos) `(- ,(sum pos) ,@neg)))
 
-;; (* e ..) and (and e ..) without the one-operand forms
-(define (product es) (cond [(null? es) 1] [(null? (cdr es)) (car es)] [else `(* ,@es)]))
-(define (conj es) (cond [(null? es) #t] [(null? (cdr es)) (car es)] [else `(and ,@es)]))
+;; (* e ..), its numbers in one and without the one-operand form; (max 0 e),
+;; but for a number, and what has no minus in it: as a size that is not below 0
+(define (product es)
+  (match (apply * (filter number? es))
+    [1 (match (filter-not number? es) ['() 1] [(list e) e] [es `(* ,@es)])]
+    [k (match (filter-not number? es) ['() k] [es `(* ,k ,@es)])]))
+(define (at-least-0 e) (cond [(number? e) (max 0 e)] [(mentions? e '(-)) `(max 0 ,e)] [else e]))
 
 ;; The number of times the counting loop FORM runs, or #f: a do over K
 ;; from LO by 1 while not K + D >= HI (or = HI, or > HI).
 (define (loop-count form)
   (match form
-    [`(do ((,K ,LO (+ ,K2 1))) ((,(and T (or '>= '= '>)) ,E ,HI) ,_ ...) ,_ ...)
+    [`(do ((,K ,LO (+ ,K2 1))) (,(app ends-at `(,(and T (or '>= '= '>)) ,E ,HI)) ,_ ...) ,_ ...)
      #:when (and (symbol? K) (eq? K K2) (not (mentions? HI (list K))))
      (match (unit-offset E K)
        [(cons 1 d)
-        `(max 0 ,(difference (minus (if (eq? T '>) (plus HI 1) HI) d) LO))]
+        (at-least-0 (difference (minus (if (eq? T '>) (plus HI 1) HI) d) LO))]
        [_ #f])]
     [_ #f]))
+
+;; What E is half way through the loops of PATH, the frames from E out to
+;; the loop that its table stands before: an index is in the middle of its
+;; range, a let's variable its value.  #f where it takes more than sums and
+;; products to know, like the ends of a sparse matrix's rows: it is worked
+;; out before the loop, which may have no round, and then there need be no
+;; such element, nothing to divide by; and a call may do something.
+(define (typical e path)
+  (let/ec return
+    (let at ([e e] [path path])
+      (match e
+        [(? number?) e]
+        [`(vector-length ,(? symbol? x)) #:when (not (memq x (bound-in path))) e]
+        [`(quotient ,a ,(? exact-positive-integer? k)) `(quotient ,(at a path) ,k)]
+        [`(,(and h (or '+ '- '* 'max 'min)) ,as ...) `(,h ,@(map (lambda (a) (at a path)) as))]
+        [(? symbol? x)
+         (match (memf (lambda (f) (and (eq? (car f) 'bind) (memq x (cadr f)))) path)
+           [#f x]
+           [(cons `(bind ,_ ,(and form (app loop-count (? values n)))) outer)
+            (plus (at (cadr (caadr form)) outer) (half (at n outer)))]
+           [(cons `(bind ,_ (,(and h (or 'let 'let*)) ,(? list? bs) ,_ ...)) outer) #:when (assq x bs)
+            (define before (takef bs (lambda (b) (not (eq? (car b) x)))))
+            (at (cadr (assq x bs)) (if (eq? h 'let*) (cons `(bind ,(map car before) (let* ,before)) outer) outer))]
+           [_ (return #f)])]
+        [_ (return #f)]))))
+(define (half e) (if (number? e) (quotient e 2) `(quotient ,e 2)))
+(define (bound-in path) (append-map (lambda (f) (if (eq? (car f) 'bind) (cadr f) '())) path))
+
+;; Do the boxes AXES of one round of the counting loop FORM and of the next
+;; lie side by side, like the rows of a matrix?
+(define (side-by-side? form axes)
+  (match-define `(do ((,k ,_ ,_)) ,_ ...) form)
+  (for/or ([a axes])			; up to (cadr a), and then from there on, or later
+    (for/and ([m (expr->poly `(- ,(cadr a) ,(subst k `(+ ,k 1) (car a))))])
+      (or (zero? (cdr m)) (and (null? (car m)) (negative? (cdr m)))))))
+
+;; How many additions for each element of an array make a table of rank K
+;; pay.  (Measured, doubles at -O3, boxes that overlap against a table made
+;; for them: even at 2 to 5 additions for a vector in the caches and at 6 to
+;; 11 for one of 40 MB; with two axes at 9 to 20.  At one, the sums of a
+;; matrix's rows, the table is 1.3 to 7 times slower.)
+(define (pays k) (* 6 k))
 
 ;; ---- the pass ----
 
 (define (bound-by e)                    ; names a form binds for its body
   (match e
     [`(do ((,xs ,_ ...) ...) ,_ ...) xs]
-    [`(let ,(? symbol? n) ((,xs ,_) ...) ,_ ...) (cons n xs)]
-    [`(,(or 'let 'let* 'letrec) ((,xs ,_) ...) ,_ ...) xs]
-    [`(lambda ,ps ,_ ...) (if (list? ps) ps '())]
+    [`(let ,(? symbol? n) ((,xs ,_) ...) ,es ...) (append (cons n xs) (defined-names es))]
+    [`(,(or 'let 'let* 'letrec) ((,xs ,_) ...) ,es ...) (append xs (defined-names es))]
+    [`(lambda ,ps ,es ...) (append (if (list? ps) ps '()) (defined-names es))]
     [_ '()]))
 
 (define (loop-form? e)
@@ -467,12 +518,12 @@
 ;; PROG is (begin form ..).  HINTED? takes an array name and a rank.
 ;; COUNTED?: a fold is rewritten only where the loops between it and its
 ;; table count -- each a do over K from LO by 1 to a bound, none of the
-;; bounds seeing a name bound inside the table's loop -- and then the
-;; table is formed only when, before the loop, those loops are seen to
-;; run the fold 5 times or more and, if the box's size does not change
-;; inside the loop, the folds to cover at least the array's elements.
+;; bounds seeing a name bound inside the table's loop -- and the size of
+;; the fold's box is known (typical); then the table is formed only when,
+;; before the loop, the folds are seen to add enough for it (pays).
 ;; Otherwise (names given) a fold whose loops do not count is rewritten
-;; without that check.  Returns the program, the folds rewritten and the
+;; without that check, and one whose box is not known with no more than 5
+;; folds asked for.  Returns the program, the folds rewritten and the
 ;; names of the tables under +.
 (define (lower-range-folds prog hinted? [counted? #f])
   (define forms (map raise-range-folds
@@ -511,7 +562,7 @@
 
   ;; A site: the array V, axes, add, zero, and the expression to fall
   ;; back on; returns the guarded read or #f.  PATH: frames from the
-  ;; site outwards, each (bind names) or (loop form tables-box).
+  ;; site outwards, each (bind names form) or (loop form tables-box).
   (define (site->read v axes add z fallback path wrap)
     (define k (length axes))
     (define-values (sub extra) (group-sub add z defs))
@@ -520,37 +571,32 @@
            (let scan ([path path] [best #f])
              (match path
                ['() best]
-               [(cons `(bind ,names) rest)
+               [(cons `(bind ,names ,_) rest)
                 (if (memq v names) best (scan rest best))]
                [(cons `(loop ,form ,box) rest)
                 (if (may-change? (strip-range-folds form) v current-fn) best (scan rest (car path)))]))))
-    ;; the names bound inside the target's loop, and its loops' counts
-    (define-values (inside counts)
-      (if target
-          (let scan ([path path] [names '()] [counts '()])
-            (match path
-              [(cons `(bind ,ns) rest) (scan rest (append ns names) counts)]
-              [(cons (and f `(loop ,form ,_)) rest)
-               (if (eq? f target)
-                   (values names (cons (loop-count form) counts))
-                   (scan rest names (cons (loop-count form) counts)))]
-              [(cons _ rest) (scan rest names counts)]))
-          (values '() '())))
-    (define trips
-      (and (andmap values counts)
-           (not (ormap (lambda (c) (mentions? c inside)) counts))
-           (product counts)))
-    (define size                        ; the box's, when the loops keep it
-      (let ([ds (map (lambda (a) (difference (cadr a) (car a))) axes)])
-        (and (not (ormap (lambda (d) (mentions? d inside)) ds))
-             (product (map (lambda (d) (if (number? d) (max 0 d) `(max 0 ,d))) ds)))))
+    ;; the frames from the fold out to the target's loop, the names bound
+    ;; there, and each loop with the number of times it runs
+    (define between (if target (append (takef path (lambda (f) (not (eq? f target)))) (list target)) '()))
+    (define inside (bound-in between))
+    (define rounds
+      (for/list ([f (reverse between)] #:when (eq? (car f) 'loop))
+        (define n (loop-count (cadr f)))
+        (cons (cadr f) (and n (not (mentions? n inside)) (typical n '())))))
+    (define trips (and (andmap cdr rounds) (product (map cdr rounds))))
+    (define size                        ; how much a box holds
+      (let ([ds (map (lambda (a) (typical (difference (cadr a) (car a)) between)) axes)])
+        (and (andmap values ds) (product (map at-least-0 ds)))))
+    ;; the most times that an element is added, as far as that is a number
+    (define again
+      (and trips (product (for/list ([r rounds]) (if (side-by-side? (car r) axes) 1 (cdr r))))))
     (define guard
-      (and trips
-           (lambda (ns)
-             (conj (cons `(>= ,trips 5)
-                         (if size (list `(>= (* ,trips ,size) ,(product ns))) '()))))))
+      (cond [(and trips size) (lambda (ns) `(>= ,(product (list trips size)) ,(product (cons (pays k) ns))))]
+            [trips (lambda (ns) `(>= ,trips 5))]
+            [else #f]))
     (and target
-         (or trips (not counted?))
+         (or (not counted?)
+             (and trips size (not (and (number? again) (< again (pays k))))))
          (let* ([box (caddr target)]
                 [key (list v k add z)]
                 [tab (cond [(assoc key (unbox box)) => cadr]
@@ -599,7 +645,7 @@
                 (cons (car e) args)))]
       [(loop-form? e)
        (let* ([box (box '())]
-              [inner (cons `(bind ,(bound-by e)) (cons `(loop ,e ,box) path))]
+              [inner (cons `(bind ,(bound-by e) ,e) (cons `(loop ,e ,box) path))]
               [e2 (rewrite-children e inner)])
          (for/foldr ([inner e2]) ([t (unbox box)])
            (match-define (list (list v k add z) tab guards) t)
@@ -610,7 +656,7 @@
                                 (if (null? (cdr gs)) (car gs) `(or ,@gs))))))))]
       [else
        (let ([b (bound-by e)])
-         (rewrite-children e (if (null? b) path (cons `(bind ,b) path))))]))
+         (rewrite-children e (if (null? b) path (cons `(bind ,b ,e) path))))]))
 
   ;; the loop's own frame sits outside its bindings: a do's init
   ;; expressions are inside the loop form but evaluated once; they are
@@ -626,7 +672,7 @@
         [`(define (,name ,ps ...) ,body ...)
          (set! current-fn name)
          `(define (,name ,@ps)
-            ,@(map (lambda (b) (rewrite b (list `(bind ,ps)))) body))]
+            ,@(map (lambda (b) (rewrite b (list `(bind ,ps #f)))) body))]
         [_ f])))
   ;; nothing rewritten: the program as written, but for sums of sums,
   ;; which are put back as statements either way (--plain does not get here)
@@ -637,3 +683,42 @@
               (strip-range-folds `(begin ,@helper-order ,@out)))
           (reverse rewritten)
           (remove-duplicates tables)))
+
+(module+ test
+  (require rackunit)
+  ;; the folds of (define (f PARAMS) BODY) that become table reads by default, and the guard of the first table
+  (define (tables body)
+    (define-values (out done tabs) (lower-range-folds `(begin (define (f v m ptr n w p q) ,body)) (lambda (v k) #t) #t))
+    (define guards (let walk ([e out]) (match e [`(let ((,_ (>= ,a ,b))) (set! ,_ (if ,_ ,_ -1)) ,_ ...) (list `(>= ,a ,b))] [(cons a b) (append (walk a) (walk b))] [_ '()])))
+    (cons (map car done) (if (pair? guards) (car guards) '())))
+  (define-syntax-rule (check-tables body names guard) (check-equal? (tables 'body) (cons 'names 'guard)))
+  (define-syntax-rule (check-loops body ...) (begin (check-equal? (tables 'body) '(())) ...))
+  ;; windows of one length, w; boxes; a clipped window, as long as it is in the middle; the sums of all beginnings
+  (check-tables (do ((i 0 (+ i 1))) ((> (+ i w) n)) (display (let ((s 0.0)) (do ((k i (+ k 1))) ((>= k (+ i w))) (set! s (+ s (vector-ref v k)))) s)))
+		(v) (>= (* (max 0 (- (+ n 1) w)) w) (* 6 rangefold-n2)))
+  (check-tables (do ((i 0 (+ i 1))) ((= i p))
+		  (do ((j 0 (+ j 1))) ((= j q))
+		    (display (let ((s 0.0)) (do ((r i (+ r 1))) ((>= r (+ i w))) (do ((c j (+ c 1))) ((>= c (+ j w))) (set! s (+ s (vector-ref (vector-ref m r) c))))) s))))
+		(m) (>= (* (* p q) (* w w)) (* 12 rangefold-n2 rangefold-n3)))
+  (check-tables (do ((i 0 (+ i 1))) ((= i n))
+		  (let* ((lo (max 0 (- i w))) (hi (min n (+ i w))))
+		    (display (let ((s 0.0)) (do ((k lo (+ k 1))) ((>= k hi)) (set! s (+ s (vector-ref v k)))) s))))
+		(v) (>= (* n (max 0 (- (min n (+ (quotient n 2) w)) (max 0 (- (quotient n 2) w))))) (* 6 rangefold-n2)))
+  (check-tables (do ((i 0 (+ i 1))) ((= i n)) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k i)) (set! s (+ s (vector-ref v k)))) s)))
+		(v) (>= (* n (quotient n 2)) (* 6 rangefold-n2)))
+  ;; the rows of a matrix again and again; a table is none for them one time
+  (check-tables (do ((k 0 (+ k 1))) ((= k q)) (do ((i 0 (+ i 1))) ((= i p)) (display (let ((s 0.0)) (do ((j 0 (+ j 1))) ((= j w)) (set! s (+ s (vector-ref v (+ (* i w) j))))) s))))
+		(v) (>= (* (* q p) w) (* 6 rangefold-n2)))
+  ;; Loops: the rows of a matrix, in one array or in many, and of a sparse one, each number added once; five sums at most; a window
+  ;; of a length that is looked up; the inner loop goes on for as long as the outer one says; the loop around does not count, or its
+  ;; end is a call, which may do something; the length is defined in the loop, or has to be divided for
+  (check-loops (do ((i 0 (+ i 1))) ((= i p)) (display (let ((s 0.0)) (do ((j 0 (+ j 1))) ((= j w)) (set! s (+ s (vector-ref v (+ (* i w) j))))) s)))
+	       (do ((i 0 (+ i 1))) ((= i p)) (display (let ((s 0.0)) (do ((j 0 (+ j 1))) ((= j w)) (set! s (+ s (vector-ref (vector-ref m i) j)))) s)))
+	       (do ((i 0 (+ i 1))) ((= i n)) (display (let ((s 0.0)) (do ((k (vector-ref ptr i) (+ k 1))) ((= k (vector-ref ptr (+ i 1)))) (set! s (+ s (vector-ref v k)))) s)))
+	       (do ((i 0 (+ i 1))) ((= i 5)) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k n)) (set! s (+ s (vector-ref v k)))) s)))
+	       (do ((i 0 (+ i 1))) ((= i n)) (let ((h (vector-ref ptr i))) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k h)) (set! s (+ s (vector-ref v k)))) s))))
+	       (do ((i 0 (+ i 1))) ((= i n)) (do ((j 0 (+ j 1))) ((= j i)) (display (let ((s 0.0)) (do ((k j (+ k 1))) ((= k i)) (set! s (+ s (vector-ref v k)))) s))))
+	       (do ((i 0 (* 2 (+ i 1)))) ((> i n)) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k i)) (set! s (+ s (vector-ref v k)))) s)))
+	       (do ((i 0 (+ i 1))) ((= i (rounds))) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k i)) (set! s (+ s (vector-ref v k)))) s)))
+	       (do ((i 0 (+ i 1))) ((= i n)) (let () (define h (+ i 3)) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k h)) (set! s (+ s (vector-ref v k)))) s))))
+	       (do ((i 0 (+ i 1))) ((= i n)) (display (let ((s 0.0)) (do ((k i (+ k 1))) ((= k (+ i (quotient p q)))) (set! s (+ s (vector-ref v k)))) s)))))

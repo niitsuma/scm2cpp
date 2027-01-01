@@ -401,6 +401,16 @@
 (define (qg-written-in-what-a-function-gives-m) (qg-written-in-what-a-function-gives-scale! qg-written-in-what-a-function-gives-q 3.0) (let ((k (qg-written-in-what-a-function-gives-pick 1))) (vector-set! k 1 6.0)) (qg-written-in-what-a-function-gives-scale! qg-written-in-what-a-function-gives-q 0.5) (qg-written-in-what-a-function-gives-say (qg-written-in-what-a-function-gives-total qg-written-in-what-a-function-gives-q)))
 (define (qg-written-in-what-a-function-gives-main) (qg-written-in-what-a-function-gives-f (make-vector 40 1.5) (make-vector 40 0.5)) (qg-written-in-what-a-function-gives-g (make-vector 40 1.5) (make-vector 40 0.5)) (qg-written-in-what-a-function-gives-h (make-vector 40 1.5) (make-vector 40 0.5)) (qg-written-in-what-a-function-gives-k) (qg-written-in-what-a-function-gives-m) (newline) 0)
 
+;; qg-written-by-a-name-for-it: ... a name for what is taken right out of an array made there, of vectors of the function or of the top level
+(define (qg-written-by-a-name-for-it-scale! v c) (do ((i 0 (+ i 1))) ((= i (vector-length v))) (vector-set! v i (* c (vector-ref v i)))))
+(define (qg-written-by-a-name-for-it-total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
+(define (qg-written-by-a-name-for-it-say x) (display x) (display " "))
+(define qg-written-by-a-name-for-it-p (make-vector 40 1.5))
+(define (qg-written-by-a-name-for-it-f a b) (qg-written-by-a-name-for-it-scale! b 3.0) (let ((q (vector-ref (vector a b) 1))) (vector-set! q 0 6.0)) (qg-written-by-a-name-for-it-scale! b 0.5) (qg-written-by-a-name-for-it-say (qg-written-by-a-name-for-it-total a)) (qg-written-by-a-name-for-it-say (qg-written-by-a-name-for-it-total b)))
+(define (qg-written-by-a-name-for-it-g b) (qg-written-by-a-name-for-it-say (qg-written-by-a-name-for-it-total qg-written-by-a-name-for-it-p)) (let ((q (vector-ref (vector qg-written-by-a-name-for-it-p b) 0))) (vector-set! q 0 6.0)) (qg-written-by-a-name-for-it-say (qg-written-by-a-name-for-it-total qg-written-by-a-name-for-it-p)) (qg-written-by-a-name-for-it-say (qg-written-by-a-name-for-it-total b)))
+(define (qg-written-by-a-name-for-it-h b) (qg-written-by-a-name-for-it-say (qg-written-by-a-name-for-it-total qg-written-by-a-name-for-it-p)) (let* ((k 1) (q (vector-ref (vector b qg-written-by-a-name-for-it-p) k))) (do ((i 0 (+ i 1))) ((= i 3)) (vector-set! q i (+ i 0.25)) (display i))) (qg-written-by-a-name-for-it-say (qg-written-by-a-name-for-it-total qg-written-by-a-name-for-it-p)) (qg-written-by-a-name-for-it-say (qg-written-by-a-name-for-it-total b)))
+(define (qg-written-by-a-name-for-it-main) (qg-written-by-a-name-for-it-f (make-vector 40 1.5) (make-vector 40 0.5)) (qg-written-by-a-name-for-it-g (make-vector 40 0.5)) (qg-written-by-a-name-for-it-h (make-vector 40 0.5)) (newline) 0)
+
 ;; qg-new-in-an-expression: a row, a table's entry or a top-level vector is given another vector in the middle of a value, of a test, of a loop's step, by a call that is the function's value, where a vector that the device had is gone right before: the new one may have its address; what the device computed in an argument of a call that writes something else is kept
 (define qg-new-in-an-expression-g (make-vector 40 2.0))
 (define (qg-new-in-an-expression-add! v n x) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (+ x (vector-ref v i)))))
@@ -566,6 +576,8 @@
   (qg-written-in-an-array-main)
   (display "qg-written-in-what-a-function-gives") (newline)
   (qg-written-in-what-a-function-gives-main)
+  (display "qg-written-by-a-name-for-it") (newline)
+  (qg-written-by-a-name-for-it-main)
   (display "qg-new-in-an-expression") (newline)
   (qg-new-in-an-expression-main)
   (display "qg-hidden-in-a-block") (newline)

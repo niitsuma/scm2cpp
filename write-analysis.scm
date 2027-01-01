@@ -34,6 +34,8 @@
  top-function-forms top-other-forms
  ;; filling them
  compute-param-liveness! compute-mutation-summaries! compute-vector-params! types-by! note-loop!
+ ;; the test that ends a loop
+ ends-at
  ;; which names are one vector's
  alias-roots row-roots row-arrays value-names value-roots kind-by-type boxes-named boxes-by-call
  ;; the questions
@@ -69,7 +71,7 @@
 ;;[ja] 抜けがあっても解析が保守的になるだけで間違いにはならない。
 (define non-mutating-heads
   '(let let* letrec letrec* lambda define if cond when unless begin do else
-    quote and or not delay make-promise
+    quote and or not void delay make-promise
     make-hash hash-ref hash-has-key? hash-count memo-range
     vector-ref list-ref vector-length length car cdr cons list append reverse list-tail make-list
     make-vector vector display newline string-append number->string
@@ -81,6 +83,16 @@
     sqrt sin cos tan exp log atan asin acos floor inexact->exact exact->inexact vector-copy
     zero? even? odd? negative? positive? null? pair?
     < > <= >= = eq? eqv? equal?))
+
+;; The test that ends a do, as those read it that count the rounds: (not (< V B)) and
+;; (not (<= V B)) are (>= V B) and (> V B).  In the program they stay what they are, for
+;; where B is a NaN the loop is over by the first two and is not by the others.
+;;[ja] do を終える条件を、回数を数える側が読む形にする。プログラムの中では元の形のまま(上限が NaN のとき意味が違う)。
+(define (ends-at test)
+  (match test
+    [`(not (< ,v ,b)) `(>= ,v ,b)]
+    [`(not (<= ,v ,b)) `(> ,v ,b)]
+    [_ test]))
 
 ;; Forcing a promise writes it: the runtime's promise memoises into
 ;; itself, so (force p) mutates p, and (force (vector-ref tab i)) mutates
@@ -249,7 +261,9 @@
                 ;; a row that is no reference is a second name all the same
                 (cond [(row-alias? x init scope) (add-roots! row-alias-root fn x (list (vref-root init)))]
                       [(match init [`(vector-ref ,_ ,_) #t] [_ #f])
-                       (when (vector-use? scope x) (add-roots! second-names fn x (value-roots init)))]
+                       (when (vector-use? scope x)
+                         (add-roots! second-names fn x (value-roots init))
+                         (boxes-in! x (list init)))] ; (vector-ref (vector a-box b-box) i) names no array
                       [else (also! x (list init) scope)]))]
              [_ (void)])
            (loop (cdr bs))))
@@ -964,6 +978,10 @@
   (check-equal? (hash-ref boxes-by-call 'pair) '(g-box))
   (check-not-false (stmt-writes? '(vector-set! (scm2cpp-unbox (list-ref l 0)) 0 3) 'g-box 'by-call))
   (check-false (stmt-writes? '(vector-set! (scm2cpp-unbox (list-ref l 0)) 0 3) 'g-box 'in-list))
+  ;; ... so a name for what is taken right out of an array that no name stands for
+  (compute-param-liveness! '(begin (define (out-of-it a-box b-box) (let ((k-box (vector-ref (vector a-box b-box) 1))) (let ((k (scm2cpp-unbox k-box))) (vector-set! k 0 6))))))
+  (check-equal? (alias-roots 'k 'out-of-it) '(k k-box a-box b-box))
+  (check-equal? (function-written-params 'out-of-it) '(0 1))
   (types-by! (lambda (e) #f))
   (compute-param-liveness! prog)
   (check-equal? (function-output-params 'scratch!) '(0))

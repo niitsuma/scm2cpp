@@ -507,11 +507,12 @@ if [ "$PART" != 2 ]; then
     # a componentwise add, a rank-3 fold in place, a kernel called from a
     # loop, a moving average whose window bounds are expressions and one
     # over (in-range w) at an offset minus the counter -- become reads of
-    # tables formed before their loops, guarded by the loops' counts (two
-    # calls of BOXES fail the guard).  The default run above must name each
-    # array ("range-fold: NAME rank K"), --plain none, and both outputs must
-    # be the oracle's.  DRIFT writes its array in the loop and must not be
-    # named.
+    # tables formed before their loops, where those are seen to add enough
+    # (two calls of BOXES, and one each of the next three, do not).  The
+    # default run above must name each array ("range-fold: NAME rank K"),
+    # --plain none, and both outputs must be the oracle's.  DRIFT writes its
+    # array in the loop, and ROWS and SPARSE-ROWS add each element once:
+    # these must not be named.
     programs "-plain" "--plain" "" probe/range-fold.scm
     late range-fold-tables range_folds range-fold-tables range-fold 6
     # probe/range-fold-spellings.scm: the same folds spelled other ways --

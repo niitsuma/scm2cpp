@@ -13,7 +13,7 @@
 ;;;; not terminate on several similarly shaped recursive functions. This one
 ;;;; performs no search, only unification, and is near linear in practice.
 
-(provide derive-type-hm derive-call-shapes)
+(provide derive-type-hm derive-call-shapes whole-indexes?)
 
 (require srfi/1)
 (require "type-symbols.scm")
@@ -1421,6 +1421,14 @@
       (and (andmap values ss) (ormap pair? ss) ss)))
   (begin0 (values (for*/list ([(f e) first-calls] [s (in-value (shape e))] #:when s) (cons f s))
                   (for*/list ([(e c) call-types] [s (in-value (shape e))] #:when s) (cons (cons (car c) s) e)))
+    (set! call-types #f)))
+;; Is every index and every length in the program EXPR an integer, as far as the inference sees?
+;; A program it stops on is none such.
+;;[ja] プログラム expr の添字と長さが、型推論で見てどれも整数か(途中で止まるプログラムは #f)。
+(define (whole-indexes? expr)
+  (set! call-types (make-hasheq))	; for this, too, it says nothing
+  (set! first-calls (make-hasheq))
+  (begin0 (with-handlers ([exn:fail? (lambda (e) #f)]) (derive-type-hm expr '()) #t)
     (set! call-types #f)))
 
 ;;;; ---------------- entry point ----------------

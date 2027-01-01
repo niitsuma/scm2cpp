@@ -25,6 +25,7 @@ most of them lost for a reason that has not changed.
 | `std::tanh` in the translator | `std::tanh` does not vectorise: FastICA 0.6x of scikit-learn | Library call in the hot loop | Reverted; `1 - 2/(e^2x + 1)` in the source | sec. 118 (l.3092), fastica.scm |
 | `(* 1.0 n)` to make a double | n itself became double: the minimal runtime and the `-P omp` loop bounds broke | Inference unifies n with the product | `(exact->inexact n)` where n is also an index | sec. 117 (l.3060), sec. 156 |
 | Memo tables through a `--binding` to `std::map` | Rejected | Needs the user to write a C++ header | `make-hash` / `hash-ref` in the subset | sec. 75 (l.1682) |
+| The end of a loop that goes on by `(< i x)` taken as `(>= i x)` | A loop up to a NaN does not end | Neither comparison is true for a NaN | `(not (< i x))` stays in the program; the passes that count rounds read it through `ends-at` | sec. 271 |
 | Five ways to write memoisation after the tabulate rule went | The promise vector first did not compile | alpha-conversion, element type, `force` as a write | Promise vector and hash table kept | sec. 74 (l.1648) |
 
 ## Derivation and rewriting
@@ -35,6 +36,7 @@ most of them lost for a reason that has not changed.
 | PLT Redex as the rewrite engine | Not adopted | An engine on the type inference's own unification can take side conditions as constraints | Own engine (later deleted with route A) | sec. 33 (l.353) |
 | Local LLM proposing closed-form rules | A wrong sum of squares, n(n-1)(n+1)/6; with 3 retries it kept the same wrong formula | The model's mathematics | Dropped with route A; the LLM only supplies `-I` hints | sec. 34 (l.385), sec. 35 (l.402), sec. 29 |
 | Local LLM proposing what to store for naive TFS lasso (3 prompt styles) | "Nothing to share", a wrong O(n) claim, or w+1 expanded instead of beta[j] | The model did not produce the proposal at all | Nothing (a stronger model untried) | sec. 43 (l.614) |
+| A table of running sums as soon as the boxes of 5 rounds cover the array once (the test of sec. 164) | The sums of the rows of a 2,000 x 1,000 matrix 2.7x slower than the loops, of a sparse matrix's rows 5x, of boxes of 1 to 9 numbers up to 3.8x | Forming the table costs as much as adding every element up several times | The table for 6 additions an element and an axis; the size of a box that the loop changes is taken half way through it; rows side by side stay loops | sec. 271 |
 | Repeated-subexpression scan plus LLM choice of tables | No candidate for the naive O(n^2) prefix sum | Textual matching cannot see overlapping sums or recurrences | Nothing (CSE level only) | sec. 45 (l.664) |
 | Static cost hill-climb firing `cd-covariance-update` | Cost rose 19008 to 23359 | A one-off Gram build weighed like work inside the sweep | `--apply-rule`, later route B | sec. 47 (l.709) |
 | Timing gate v1 (threshold 0.7, one shot, sizes substituted by `eq?`) | `eq?` never matched literals, so all sizes ran one program; noise once accepted a do-nothing rewrite | `eq?` on numbers; single timing | `equal?`, best of 3, threshold 0.33 | sec. 43 (l.587) |
@@ -76,6 +78,7 @@ most of them lost for a reason that has not changed.
 | HMM (device reading host memory) | 0.4-2 GB/s against 7-12 GB/s for copies | Page migration | An explicit mirror registry | sec. 123 (l.3224) |
 | Grams over 2e9 flops on the device | 200,000 x 200: 0.096 s against 0.044 s on 20 cores | Transfer | Device only for p >= 4000 | sec. 144 (l.3633) |
 | CovPCA on cuBLAS with the Scheme eigensolver | 0.30 s against CPU LAPACK 0.251 s | No device eigensolver | Device only without CPU LAPACK | sec. 142 (l.3608) |
+| One atomic add per iteration for the sum of a kernel | 65,536 doubles: 172 ms with the compare-and-swap of nvcc's default target (sm_52), 0.22 ms with the device's own; the host 0.06 ms | Every thread waits for the one place | The threads of a block add up first, each block has a place of its own, the host adds those: 0.018 ms with either, and the same sum at every run | sec. 271 |
 | A local-LLM binding to `boost::container::vector` | Passed g++, failed nvcc | nvcc | std:: types preferred | sec. 63 (l.1237) |
 
 ## OpenMP (`-P omp`)
@@ -88,6 +91,9 @@ most of them lost for a reason that has not changed.
 | `!(i == n)` and `i = (i+1)` loop forms | MSVC rejects the first; g++ 14 rejects the second in templates (broke a 0.16.0 wheel) | Not canonical OpenMP | `i < n` and `i += s` | sec. 140 (l.3560), sec. 149 (l.3740) |
 | The runtime guard as an OpenMP `if` clause | 1-thread CovPCA 0.454 s to 0.557 s | The loop still runs in the outlined function, reductions through memory | Two copies of the loop, `if (work > T) {pragma loop} else {loop}` | sec. 141 (l.3579) |
 | Column-wise csr-gram, so that `-P omp` could take the outer loop | The pragma landed on the zero fill; 0.31 s against scipy's 0.26 s | Injectivity not provable (the written column is data; two index forms of one array) | Row-wise outer products, blocks of rows on Python threads (0.025 s) | sec. 156 |
+| `#pragma omp target` in the body of a closure (`-P gpu`) | g++ 14 stops with an internal error where a member is a reference; in a `[=]` lambda the sum comes out wrong | The region reaches the members through `this` | No target directive inside an object that holds what it reads (`closures-around`) | sec. 271 |
+| `#pragma acc parallel loop` in a lambda that captured a `std::vector` (`-P acc`): one called on the spot for a value in the middle of an expression | g++ 14 stops with an internal error (`create_tmp_var`), whatever the clauses | The region would need a copy of the vector object; a view, a pointer or a `std::array` is taken | No OpenACC directive there; OpenMP's is fine, and so is OpenACC's in a struct | sec. 271 |
+| A directive on a loop up to a real number, `i < x` | "invalid controlling predicate" | OpenMP wants an integer there | No directive, no kernel (`whole-rounds?`) | sec. 271 |
 
 ## Python package
 
