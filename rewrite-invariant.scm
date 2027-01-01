@@ -120,6 +120,7 @@
          (and b
               (or (pair? (walk-collect (lambda (e) (match e [`(do ,(? list?) ,_ ...) #t]
                                                          [`(let ,(? symbol?) ,_ ...) #t]
+                                                         [`(,(or 'range-for 'range-sum 'for/sum 'for*/sum) . ,_) #t]
                                                          [_ #f]))
                                        b))
                   (for/or ([g (user-calls b)]) (costly? g)))))

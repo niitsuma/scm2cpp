@@ -4740,8 +4740,8 @@
 
 ;; With --derive the source is read before macro expansion -- that is
 ;; where the with-arrays declarations still stand -- and each function
-;; that declares its shapes is offered to the derivation.  Which of its
-;; parameters are outputs comes from the liveness pass over the
+;; that declares its shapes is offered to the derivation, in one spelling.
+;; Which of its parameters are outputs comes from the liveness pass over the
 ;; program as it is, so a residual the caller reads is restored and one
 ;; nobody reads is not.  The derived program then takes the ordinary
 ;; road: expansion lowers the array forms the derivation wrote.
@@ -4752,12 +4752,13 @@
   (cond
     [(not opened) forms]
     [else
-     (follow-as-is! opened)
-     (define (outputs g ps)
-       (if (hash-has-key? top-function-forms g)
-	   (for/list ([i (function-output-params g)] #:when (< i (length ps))) (list-ref ps i))
-	   ps))
-     (define derived (derive-forms opened outputs #t))
+     (define (followed program)
+       (follow-as-is! program)
+       (lambda (g ps)
+	 (if (hash-has-key? top-function-forms g)
+	     (for/list ([i (function-output-params g)] #:when (< i (length ps))) (list-ref ps i))
+	     ps)))
+     (define derived (derive-program opened followed))
      (for ([entry (derive-log)])
        (eprintf "derive: ~a: ~a\n" (car entry)
                 (string-join (map symbol->string (cdr entry)) " ")))
@@ -4918,7 +4919,7 @@
   ;; the tests of the modules this file is built on run with its own
   (require (submod "scope.scm" test) (submod "array-macros.scm" test) (submod "macro-expand.scm" test) (submod "rewrite-cxx.scm" test)
 	   (submod "rewrite-forms.scm" test) (submod "held-vectors.scm" test) (submod "closure-boxes.scm" test) (submod "shape-templates.scm" test)
-	   (submod "let-floating.scm" test) (submod "counted-loops.scm" test) (submod "write-analysis.scm" test) (submod "out-of-sight.scm" test) (submod "vector-flow.scm" test) (submod "loop-dependence.scm" test)
+	   (submod "let-floating.scm" test) (submod "counted-loops.scm" test) (submod "one-spelling.scm" test) (submod "write-analysis.scm" test) (submod "out-of-sight.scm" test) (submod "vector-flow.scm" test) (submod "loop-dependence.scm" test)
 	   (submod "integral-image.scm" test) (submod "rewrite-rangefold.scm" test) (submod "sexp-walk.scm" test) (submod "rewrite-blas.scm" test)))
 (module+ test
   (require racket/runtime-path)

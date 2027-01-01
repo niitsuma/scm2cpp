@@ -30,7 +30,7 @@
 
 (require (only-in (file "rewrite-incremental.scm")
                   coordinates free-symbols pure? pure-heads may-not-run? tests-for-early)
-         (only-in (file "out-of-sight.scm") written-vars binders)
+         (only-in (file "out-of-sight.scm") written-vars binders has-value?)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
 (provide precompute-const const-candidates
@@ -155,7 +155,7 @@
                               (list (cadr i) (cadddr i)))
                            ,@builds
                            ,loop2
-                           0)))])
+                           ,@(if (has-value? loop2) '() '(0)))))])
          `(let (,@(for/list ([i scalars]) (list (cadr i) (car i)))
                 ,@(for/list ([i tables])
                     (match-define (list _ t _ exts) i)

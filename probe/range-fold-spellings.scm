@@ -7,8 +7,9 @@
 ;; m[c][c], one counter for two axes: not a box, and must stay a loop.
 ;; Sums of sums are one sum: nested do loops each with its own
 ;; accumulator, and BOX-SUM, a macro of any rank that expands to nested
-;; for/sum, used at rank 2 and 3.  TRIANGLE's inner range depends on the
-;; outer counter: not a box, and it stays loops.
+;; for/sum, used at rank 2 and 3.  BOXES-OF-ONE-NAME calls a row, and an
+;; element of it, what the matrix is called.  TRIANGLE's inner range depends
+;; on the outer counter: not a box, and it stays loops.
 (define-macro (box-sum v . ranges)
   (if (null? ranges)
       v
@@ -56,6 +57,17 @@
                          (do ((k i (+ k 1))) ((>= k (+ i w)))
                            (set! s (+ (vector-ref v k) s)))
                          s))))
+    tot))
+(define (boxes-of-one-name m nr nc w)
+  (let ((tot 0))
+    (do ((i 0 (+ i 1))) ((> (+ i w) nr))
+      (do ((j 0 (+ j 1))) ((> (+ j w) nc))
+        (set! tot (+ tot (let ((s 0))
+                           (do ((r i (+ r 1))) ((>= r (+ i w)))
+                             (let ((m (vector-ref m r)))
+                               (do ((c j (+ c 1))) ((>= c (+ j w)))
+                                 (let ((m (vector-ref m c))) (set! s (+ s m))))))
+                           s)))))
     tot))
 (define (rect-nested-do m r0 r1 c0 c1)
   (let ((s 0))
@@ -126,6 +138,7 @@
     (display (boxes-by-columns m 24 18 5)) (newline)
     (display (boxes-by-macro m 24 18 5)) (newline)
     (display (windows-by-hand v 40 10)) (newline)
+    (display (boxes-of-one-name m 24 18 5)) (newline)
     (display (boxes-nested-do m 24 18 5)) (newline)
     (display (boxes-by-box-sum m 24 18 5)) (newline)
     (display (cubes-by-box-sum c 5 3 60)) (newline)

@@ -62,8 +62,8 @@
 ;; interprocedural liveness is involved.  The parameter-liveness pass
 ;; remains the licence for kernels that do expose the scratch in
 ;; their signature.
-;; Only sweep-shaped statements are offered: a range-for or a do loop at
-;; the head.  A let or a begin in statement position is entered and its
+;; Only sweep-shaped statements are offered: a range-for, a do loop or a
+;; named let.  A let or a begin in statement position is entered and its
 ;; statements offered in turn, so a kernel whose sweep sits under a
 ;; (let ((stop 0)) ..) derives too, with the tables built in front of
 ;; the sweep loop, not in front of the let.  The derived block is a
@@ -80,7 +80,7 @@
        (first-rewritten
         stmts
         (lambda (s after)
-          (and (memq (car s) '(range-for do))
+          (and (match s [`(,(or 'range-for 'do) . ,_) #t] [`(let ,(? symbol?) . ,_) #t] [_ #f])
                (incrementalize s v shapes
                                #:restore? (if (eq? restore? 'auto) (positive? (mentions v after)) restore?)
                                #:changing changing #:only-if only-if))))))

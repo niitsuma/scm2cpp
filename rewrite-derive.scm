@@ -33,28 +33,30 @@
 ;;;; because that is where with-arrays still stands: the derived body
 ;;;; goes back under the same declaration, and the tables the driver
 ;;;; introduces carry their own nested with-arrays, so the ordinary
-;;;; expansion that follows lowers both.  A function whose loops are
-;;;; named lets rather than do forms is not raised; the pre-pass that
-;;;; turns those into loops runs after expansion, past this point.
+;;;; expansion that follows lowers both.  The rules know one spelling of
+;;;; a loop, a sum and an index.  derive-program gives them the program
+;;;; in that one (one-spelling.scm), and a function that they have no
+;;;; use for goes on as it was written.
 
 (require (only-in (file "rewrite-driver.scm") derive-fixpoint/log counts)
          (only-in (file "rewrite-lagsum.scm") never-negative?)
          (only-in (file "rewrite-incremental.scm") free-symbols)
-         (only-in (file "rewrite-raise.scm") raise-loops)
+         (only-in (file "rewrite-raise.scm") raise-loops range-fors)
          (only-in (file "out-of-sight.scm")
                   mentions binders names-apart? names-written in-function changed-out-of-sight? used-out-of-sight?
                   written-vars written-in?)
          (only-in (file "sexp-walk.scm") walk-collect)
          (only-in (file "array-macros.scm") layer-macros)
          (only-in (file "rewrite-invariant.scm") hoist-invariant-products memo-invariant-calls)
+         (only-in (file "one-spelling.scm") in-one-spelling)
          (only-in (file "rewrite-cost.scm") program-cost poly<?))
 
-(provide derive-enabled? derive-forms derive-log)
+(provide derive-enabled? derive-program derive-forms derive-log)
 
 (define (derive-enabled?)
   (equal? (getenv "SCM2CPP_DERIVE") "1"))
 
-;; What fired, per function, on the last derive-forms call: an alist
+;; What fired, per function, in the last program derived: an alist
 ;; (fname . log) for the report on stderr and for tests.
 (define derive-log (make-parameter '()))
 
@@ -594,58 +596,79 @@
 
 ;; ---- the file ----
 
-;; FORMS is the program as read; OUTPUT-PARAMS maps a function name and
+;; The program FORMS, whose own macros are open, with every function derived
+;; that can be.  (FOLLOWED PROGRAM) fills the tables that out-of-sight.scm asks
+;; with what PROGRAM does, and gives what derive-forms takes as OUTPUT-PARAMS.
+;; A function is read in the one spelling of the rules; if no sweep of it is
+;; differenced, with the calls opened, too, that it gives its arrays to: not
+;; before, for what a pure function gives may be kept as it is (rewrite-invariant.scm).
+;; One that no rule has a use for stays as it was written.
+(define (derive-program forms followed)
+  (define taken (list->mutable-seteq (walk-collect symbol? forms)))
+  (define (attempt program [which (lambda (f) #t)]) (derive-each program (followed program) #t taken which))
+  (define (differenced? new) (and (memq 'differencing (car new)) #t))
+  (define (declares? f) (match f [`(define (,(? symbol?) . ,_) . ,_) (pair? (walk-collect (lambda (x) (eq? x 'with-arrays)) f))] [_ #f]))
+  (cond
+    [(names-of-rules? forms) (derive-log '()) forms]
+    [else
+     (define plain (in-one-spelling forms))
+     (define first-try (attempt plain))
+     (define left (for/list ([f forms] [new first-try] #:when (and (declares? f) (not (differenced? new)))) (caadr f)))
+     (define opened (if (null? left) plain (in-one-spelling forms left)))
+     (define second-try
+       (if (equal? opened plain)
+           first-try
+           (for/list ([new (attempt opened (lambda (f) (memq (caadr f) left)))])
+             (if (pair? (car new)) (cons (cons 'calls (car new)) (cdr new)) new))))
+     (together (for/list ([f forms] [a first-try] [b second-try])
+                 (or (findf differenced? (list a b)) (findf (lambda (new) (pair? (car new))) (list a b)) (list '() f))))]))
+;; FORMS is the program as the rules read it; OUTPUT-PARAMS maps a function name and
 ;; its parameter list to the parameters that are outputs.  Functions
-;; that do not derive are returned as they were.  FOLLOWED?: the tables
-;; that out-of-sight.scm asks are FORMS' (the translator has made them);
-;; otherwise the text is all there is.
-(define (derive-forms forms output-params [followed? #f])
-  (cond [(for/or ([x (binders forms)]) (rules-name? x)) (derive-log '()) forms]
-        [else (derive-each forms output-params followed?)]))
+;; that do not derive are returned as they were.  The text is all there is.
+(define (derive-forms forms output-params)
+  (cond [(names-of-rules? forms) (derive-log '()) forms]
+        [else (together (derive-each forms output-params #f (list->mutable-seteq (walk-collect symbol? forms))))]))
+;; The program of which NEWS has, for each form, (LOG FORM ..)
+(define (together news)
+  (derive-log (for/list ([new news] #:when (pair? (car new))) (cons (caadr (last new)) (car new))))
+  (append-map cdr news))
 ;; What the rules write has the forms of the array layer in it, and a few
 ;; others: where one of the names is the program's own, it means that.
-(define (rules-name? x) (or (hash-has-key? layer-macros x) (memq x '(memo-call memo-range make-vector vector-length max))))
+(define (names-of-rules? forms)
+  (for/or ([x (binders forms)]) (or (hash-has-key? layer-macros x) (memq x '(memo-call memo-range make-vector vector-length max)))))
 
-(define (derive-each forms output-params followed?)
-  (define logs '())
+;; For each of FORMS what has fired, and the forms in its place, (LOG FORM ..),
+;; the function itself the last.  FOLLOWED?: the tables that out-of-sight.scm
+;; asks are of these FORMS.  TAKEN: the names that no new function may have.
+;; (WHICH F): is the function F to be derived?
+(define (derive-each forms output-params followed? taken [which (lambda (f) #t)])
   (define defs
     (for/hasheq ([f forms]
                  #:when (match f [`(define (,(? symbol?) ,_ ...) ,_ ...) #t] [_ #f]))
       (values (caadr f) f)))
   ;; STEM and the first number that make a name nobody in the program has, nor a
   ;; function made before
-  (define taken (list->mutable-seteq (walk-collect symbol? forms)))
   (define (new-name stem)
     (define name (for*/first ([i (in-naturals)] [x (in-value (string->symbol (format "~a~a" stem i)))] #:unless (set-member? taken x)) x))
     (set-add! taken name)
     name)
-  (define out
-    (append*
-     (for/list ([f forms])
-       (match f
-         [`(define (,(? symbol? g) ,(? symbol? ps) ...) ,body0 ...)
-          (define outputs (output-params g ps))
-          (define own (set-union (list->seteq ps) (binders body0)))
-          ;; an output, or a variable of the top level
-          (define (callers? x) (and (or (memq x outputs) (not (set-member? own x))) #t))
-          (define (derived)
-            ;; work on loop-invariant data first (rewrite-invariant.scm):
-            ;; products tabulated, then pure costly calls memoised; the
-            ;; differencing then runs on what is left
-            (define-values (body1 inv?) (hoist-invariant-products body0 defs callers?))
-            (define-values (body memo? helpers) (memo-invariant-calls body1 defs g new-name))
-            (define pre (append (if inv? '(invariant) '()) (if memo? '(memo) '())))
-            (append
-             helpers
-             (list
-              (match (derive-body body callers? ps)
-                [(cons new-body log)
-                 (set! logs (cons (cons g (append pre log)) logs))
-                 `(define (,g ,@ps) ,@new-body)]
-                [_ (cond [(pair? pre) (set! logs (cons (cons g pre) logs))
-                                      `(define (,g ,@ps) ,@body)]
-                         [else f])]))))
-          (if followed? (in-function g ps body0 forms derived) (derived))]
-         [_ (list f)]))))
-  (derive-log (reverse logs))
-  out)
+  (for/list ([f forms])
+    (match f
+      [`(define (,(? symbol? g) ,(? symbol? ps) ...) ,body0 ...)
+       #:when (which f)
+       (define outputs (output-params g ps))
+       (define own (set-union (list->seteq ps) (binders body0)))
+       ;; an output, or a variable of the top level
+       (define (callers? x) (and (or (memq x outputs) (not (set-member? own x))) #t))
+       (define (derived)
+         ;; work on loop-invariant data first (rewrite-invariant.scm):
+         ;; products tabulated, then pure costly calls memoised; the
+         ;; differencing then runs on what is left
+         (define-values (body1 inv?) (hoist-invariant-products body0 defs callers?))
+         (define-values (body memo? helpers) (memo-invariant-calls body1 defs g new-name))
+         (define pre (append (if inv? '(invariant) '()) (if memo? '(memo) '())))
+         (match (derive-body (range-fors body) callers? ps)
+           [(cons new-body log) `(,(append pre log) ,@helpers (define (,g ,@ps) ,@new-body))]
+           [_ (if (pair? pre) `(,pre ,@helpers (define (,g ,@ps) ,@body)) (list '() f))]))
+       (if followed? (in-function g ps body0 forms derived) (derived))]
+      [_ (list '() f)])))

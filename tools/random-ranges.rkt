@@ -101,6 +101,10 @@
          (a-range length s
            (lambda (lo hi ordered? s)
              (choose [3 (a-sum lo hi ordered? (lambda (k) `(vector-ref ,v ,k)) (zero type))]
+                     [1 (let ([a (name 's)] [k (name 'k)] [x (if (chance 0.5) v (name 'x))]) ; a name for the element, that of the vector in some
+                          `(let ((,a ,(zero type)))
+                             (do ((,k ,lo (+ ,k 1))) ((,(if ordered? '= '>=) ,k ,hi)) (let ((,x (vector-ref ,v ,k))) (set! ,a (+ ,a ,x))))
+                             ,a))]
                      [1 `(,(if (eq? type 'int) 'sum-i 'sum-r) ,v ,lo ,hi)]
                      [1 (let ([d (num-e (an-integer s 1))]) ; the subscript K + D, or D - K
                           (if (chance 0.5)

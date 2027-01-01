@@ -164,7 +164,7 @@
     [`(let ((,X ,R)) ,INNER)
      #:when (and (symbol? X) (not (eq? X acc)) (pair? loops)
                  (ref-chain (resolve R binds)))
-     (collect-nest INNER acc loops (cons (cons X R) binds) z)]
+     (collect-nest INNER acc loops (cons (cons X (resolve R binds)) binds) z)]
     [`(set! ,A (,ADD ,A2 ,E))
      #:when (and (pair? loops) (eq? A acc) (eq? A2 acc) (symbol? ADD)
                  (not (mentions? E (list acc))))
@@ -197,11 +197,11 @@
        [_ #f])]
     [_ #f]))
 
-;; E with the row bindings put back in
+;; E with the row bindings put back in, each in the names from around the nest: a name may be given to an
+;; element of an array of that name, (let ((v (vector-ref v i))) ..)
 (define (resolve e binds)
   (match e
-    [(? symbol?) (cond [(assq e binds) => (lambda (b) (resolve (cdr b) binds))]
-                       [else e])]
+    [(? symbol?) (cond [(assq e binds) => cdr] [else e])]
     [`(vector-ref ,s ,ix) `(vector-ref ,(resolve s binds) ,ix)]
     [_ e]))
 
@@ -218,7 +218,7 @@
         (and chain
              (let ([v (car chain)] [ixs (cdr chain)])
                (and (= (length ixs) (length loops))
-                    (not (memq v inner))
+                    (not (memq v (append accs ks)))
                     (not (memq ADD (cons v inner)))
                     (not (mentions? Z inner))
                     (andmap (lambda (l) (and (simple? (cadr l)) (simple? (caddr l))
@@ -709,6 +709,16 @@
   ;; the rows of a matrix again and again; a table is none for them one time
   (check-tables (do ((k 0 (+ k 1))) ((= k q)) (do ((i 0 (+ i 1))) ((= i p)) (display (let ((s 0.0)) (do ((j 0 (+ j 1))) ((= j w)) (set! s (+ s (vector-ref v (+ (* i w) j))))) s))))
 		(v) (>= (* (* q p) w) (* 6 rangefold-n2)))
+  ;; a name for the element, which may be that of the array; each name of a row stands for what it was where it was given
+  (check-tables (do ((i 0 (+ i 1))) ((> (+ i w) n))
+		  (display (let ((s 0.0)) (do ((k i (+ k 1))) ((>= k (+ i w))) (let ((v (vector-ref v k))) (set! s (+ s v)))) s)))
+		(v) (>= (* (max 0 (- (+ n 1) w)) w) (* 6 rangefold-n2)))
+  (define-syntax-rule (check-fold (sum within) ...)
+    (check-equal? (list (match (raise-fold '(let ((s 0.0)) (do ((r 0 (+ r 1))) ((= r p)) within) s)) [(list v axes add z _) (list v axes add z)] [_ #f]) ...)
+                  '(sum ...)))
+  (check-fold ((m ((0 p) (0 q)) + 0.0) (let ((v (vector-ref m r))) (do ((c 0 (+ c 1))) ((= c q)) (set! s (+ s (vector-ref v c))))))
+              ((m ((0 p) (0 q)) + 0.0) (let ((t (vector-ref m r))) (let ((m t)) (do ((c 0 (+ c 1))) ((= c q)) (let ((t (vector-ref m c))) (set! s (+ s t)))))))
+              (#f (let ((r (vector-ref m r))) (do ((c 0 (+ c 1))) ((= c q)) (set! s (+ s (vector-ref r c)))))))
   ;; Loops: the rows of a matrix, in one array or in many, and of a sparse one, each number added once; five sums at most; a window
   ;; of a length that is looked up; the inner loop goes on for as long as the outer one says; the loop around does not count, or its
   ;; end is a call, which may do something; the length is defined in the loop, or has to be divided for

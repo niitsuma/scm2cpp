@@ -45,6 +45,7 @@ most of them lost for a reason that has not changed.
 | `(array-gram! g x)` plus an emitter matching the C++ loop to dsyrk | 1.16 s where the later form gives 0.577 s | Only the Gram; the emitter knew loop shapes; cuBLAS needed its own path | `matmul` plus bindings/ (rewrite-blas.scm) | sec. 79 (l.1882) |
 | A catalogue of nine BLAS ops, one per product shape | Mixed row/column operands could not be folded | One op per shape | `contract` (einsum) plus gemm/gemv/syrk and one fold rule | sec. 100 (l.2651) |
 | Always taking the derived Gram form | Pays O(np^2) when p >= n | No guard | `(if (< p n) derived original)`, as `precompute='auto'` | sec. 92 (l.2372) |
+| Opening the name of every value in a loop before the derivation | The C++ of ard.scm lost the names that its author gave, and nothing more was derived | A computed value stands again wherever the name did | The names of elements, of places and of arrays; that of a computed value only where it is read once | sec. 272 |
 | Differencing `x *= a` with an elementwise a | Rejected | X diag(a) r is not determined by c = X r | Not done (open) | sec. 92 (l.2399) |
 
 ## BLAS and LAPACK

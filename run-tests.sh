@@ -232,6 +232,8 @@ if [ "$PART" != 2 ]; then
     [ -n "$QUICK" ] || job random-programs at_random random-programs random-programs -j 2 --dir "$work/random" 1-2
     [ -n "$QUICK" ] || job random-kernels at_random random-kernels random-programs -j 2 --dir "$work/random-kernels" \
                            --kind kernels --mode derive 1-6
+    [ -n "$QUICK" ] || job random-spellings at_random random-spellings random-programs -j 2 --dir "$work/random-spellings" \
+                           --kind spellings --mode derive 1-6
     [ -n "$QUICK" ] || job doc-unit doc_unit
 fi
 
@@ -518,9 +520,9 @@ if [ "$PART" != 2 ]; then
     # probe/range-fold-spellings.scm: the same folds spelled other ways --
     # rows read in place, the loops in the other order with the add's
     # operands swapped, a program's own macro over for*/sum, a hand-written
-    # do over a window, sums of sums (nested do loops each with its own
+    # do over a window, names for rows and elements, sums of sums (nested do loops each with its own
     # accumulator, and a macro of any rank over nested for/sum at rank 2 and
-    # 3) -- are raised to the one sum form and become table reads (seven
+    # 3) -- are raised to the one sum form and become table reads (eight
     # "range-fold: " lines), none under --plain; DIAGONAL, one counter for
     # two axes, and TRIANGLE, an inner range that depends on the outer
     # counter, stay loops.  Both outputs must be the oracle's.
@@ -545,7 +547,7 @@ if [ "$PART" != 2 ]; then
         job device-modes-thrust skipped "device-modes-thrust (the compiler has no such back end)"
     fi
     programs "-omp" "-P omp" "" probe/range-fold-spellings.scm
-    late range-fold-spellings range_folds range-fold-spellings range-fold-spellings 7
+    late range-fold-spellings range_folds range-fold-spellings range-fold-spellings 8
     job expansion-error expansion_error
 fi
 [ "$PART" != 1 ] || finish
@@ -640,6 +642,8 @@ kernel_shows() {   # what the translator's log and the C++ must show
         derive-invariant)
             need "DRIFT derived" none '^derive: drift' "$f.log" || return
             [ $round = plain ] || need "MEMO-ROUNDS not memoised" grep -q '^derive: memo-rounds: memo$' "$f.log" || return;;
+        derive-spellings)
+            [ $round = plain ] || need "a spelling is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 11 ] || return;;
         changepoint)
             n=5; [ $round = tables ] || n=0
             need "the sums are not table reads under -I alone" [ "$(grep -c '^range-fold: ' "$f.log")" = $n ] || return;;
@@ -774,6 +778,8 @@ kernel derive-lag-gram "plain derive" 'lag-gram: prefix prefix lower cost-guard$
 # part of an axis, extents of 0.  Kernels to be derived in whole, in part or
 # not at all, all with the same results.
 kernel derive-traps "plain derive blas cublas" 'plain: differencing matmul guard$'
+# One descent in eleven spellings, each of which has to be derived.
+kernel derive-spellings "plain derive blas cublas" 'with-do: raise differencing matmul guard$'
 
 # ---- the -M wrappers, from Python ----
 # The Python path runs where numpy is: the moving-average covariance

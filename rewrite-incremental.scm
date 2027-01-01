@@ -37,7 +37,7 @@
 ;;;; liveness pass the caller may drop that one loop.
 
 (require (only-in (file "sexp-walk.scm") walk-collect subst exchange)
-         (only-in (file "out-of-sight.scm") written-vars binders))
+         (only-in (file "out-of-sight.scm") written-vars binders has-value?))
 (provide incrementalize degree
          ;; analysis helpers, shared with rewrite-precompute.scm
          coordinates free-symbols pure? pure-heads may-not-run? tests-for-early)
@@ -437,6 +437,16 @@
        (for/fold ([e reads]) ([u updates]) (subst (update-site u) (maintained u) e)))
      (define restore-op
        (string->symbol (string-append how (if adds? "-inc!" "-dec!"))))
+     ;; restoration: emitted only when someone can see V afterwards
+     (define restoration
+       (cond [(not restore?) '()]
+             [matrix?
+              (list (range-fors (cons jj kts) (cons P fixed)
+                                `(,restore-op ,v ,@kts (scale (array-ref ,b0 ,jj ,@kts) (,view ,x ,jj)))))]
+             [else
+              (list `(range-for (,jj ,P) (,restore-op ,v (scale (vector-ref ,b0 ,jj) (,view ,x ,jj)))))]))
+     ;; the value of the sweep is that of the block
+     (define value (gensym 'value))
      `(let (,@(if sq `((,sq (make-vector 1 0.0))) '())
             (,b0 (make-vector ,(if (and matrix? restore?) `(* ,P ,@fixed) P) 0.0))
             ,@(for/list ([g gs]) `(,g (make-vector (* ,P ,P) 0.0)))
@@ -456,15 +466,9 @@
               (range-fors (append ts (list k)) (append fixed (list P))
                           `(array-set! ,c ,@ts ,k ,(at-k fam k (whole ts)))))
           ,@(if sq (list `(vector-set! ,sq 0 (array-sum (* ,v ,v)))) '())
-          ,maintained-sweep
-          ;; restoration: emitted only when someone can see V afterwards
-          ,@(cond [(not restore?) '()]
-                  [matrix?
-                   (list (range-fors (cons jj kts) (cons P fixed)
-                                     `(,restore-op ,v ,@kts (scale (array-ref ,b0 ,jj ,@kts) (,view ,x ,jj)))))]
-                  [else
-                   (list `(range-for (,jj ,P) (,restore-op ,v (scale (vector-ref ,b0 ,jj) (,view ,x ,jj)))))])
-          0))]
+          ,@(cond [(not (has-value? sweep)) `(,maintained-sweep ,@restoration 0)]
+                  [(null? restoration) (list maintained-sweep)]
+                  [else `((let ((,value ,maintained-sweep)) ,@restoration ,value))])))]
     [else #f]))
 
 ;; May AMOUNT be written several times?  Arithmetic may; a call of a function
