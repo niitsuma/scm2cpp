@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=501 FAIL=0 (431 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=504 FAIL=0 (434 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=501 FAIL=0 (431 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=504 FAIL=0 (434 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -492,7 +492,10 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    where each C entry calls the template) -- rewrites
    forms so later stages never see them: a named let that calls itself in
    one place, the last thing of a round, becomes a `do` (one that does so at
-   several ends is a loop in the emitter, step 5), `letrec` of one lambda becomes a named let and one of
+   several ends is a loop in the emitter, step 5), a loop of one end whose
+   variables are an index and numbers becomes a `do` over the index alone with
+   the others assigned in its body (`counted-loops.scm`), which is what the
+   directives, the kernels and the range folds read, `letrec` of one lambda becomes a named let and one of
    several the definitions of a body, `(delay E)`
    becomes `(make-promise (lambda () E))`, `let*` becomes nested `let`s.
    When a shape misbehaves in inference or emission, first check whether
@@ -706,10 +709,13 @@ call (`gram-ridge-solve`); the
    text does (`cfunction`).  A named
    let that asks for its next round only at the end of one (`next-rounds` in
    `rewrite-cxx.scm`) is a loop (`cloop`): its variables are declared before a
-   `while`, and where it goes on they get their next values, in an order, or
+   `while`, the one that counts in the head of a `for` (`index-in-head`), and
+   where it goes on they get their next values, in an order, or
    through a temporary, in which each reads what it should (`round-steps`);
    where it ends there is a `return`, a `break`, or nothing, where its one end
-   is the test of the `while`.  A loop at the
+   is the test of the loop.  (`going-on` writes the test; the passes read one
+   through `ends-at`, `write-analysis.scm`: a round goes on `(< i x)`, so the end is
+   `(not (< i x))`, which is not `(>= i x)` for a NaN.)  A loop at the
    end of a round may go on with the one around it, by a `break`.  Any other
    named let is a functor struct that calls itself, and so is one that
    `loop-to-be?` gives up: a table changes from round to round, or two variables
@@ -902,12 +908,13 @@ array names.
 
 Two tools look for what nobody thought of.  `racket
 tools/random-programs.rkt 1-100` makes a hundred small programs of each
-of eleven kinds, half of them with a few letters for the names of their
+of twelve kinds, half of them with a few letters for the names of their
 local variables, translates, compiles and runs them, and compares them
-with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
-on the device; `--kind kernels --mode derive`, or `blas`: the kernels
-of `tools/random-kernels.rkt`, derived; `--print --kind arrays 7`: one
-program, to look at);
+with Racket (`--mode omp`: every loop parallel; `--mode gpu`, `acc` or
+`thrust`: with the directives of that back end, built for the host;
+`--mode cuda`: every loop on the device; `--kind kernels --mode derive`,
+or `blas`: the kernels of `tools/random-kernels.rkt`, derived;
+`--print --kind arrays 7`: one program, to look at);
 `racket tools/random-loops.rkt 1-9000` gives the dependence test random
 loops -- over vectors, over the rows of a flat matrix, over vectors of
 rows, and in whole programs whose vectors go by several names -- and runs

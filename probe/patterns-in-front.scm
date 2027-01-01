@@ -138,6 +138,33 @@
 (define (fr-kept-run) (display (fr-kept-rows 3)) (display " ") (display (fr-kept-table 3)) (display " ") (display (fr-kept-later (vector 1.0 2.0))) (display " ") (display (car (force (cdr (force (cdr (fr-kept-stream 2))))))) (newline) 0)
 (fr-kept-run)
 
+;; fr-after: what follows a definition whose value a loop makes, for a variable called like one around it; and such a loop that uses the one around, in a block
+(display "fr-after") (newline)
+(define (fr-after-do v x n) (define y x) (define t (let ((y (do ((i 0 (+ i 1)) (j 1 (* 2 j))) ((= i n) (vector-set! v 0 9.0) (- j i)) (vector-set! v i (* 0.5 j))))) (* 2 y))) (set! y (+ y 1.0)) (vector-set! v 1 y) (+ y t))
+(define (fr-after-rounds v x n) (define y x) (define t (let ((y (let next ((i 0)) (if (or (= i n) (> (vector-ref v i) 2.0)) (begin (vector-set! v i 0.5) i) (next (+ i 1)))))) (* 2 y))) (set! y (+ y 1.0)) (vector-set! v 1 y) (+ y t))
+(define (fr-after-used v y n) (define z 0.5) (vector-set! v 0 (let ((z 1.5) (y (do ((k 0 (+ k 1)) (x (vector-ref v 1) (+ x 0.5))) ((= k n) x) (vector-set! y k x)))) (* z y))) (+ z (vector-ref v 0)))
+(define (fr-after-run)
+  (let ((v (vector 0.5 1.0 1.5 2.0)) (w (make-vector 4 0.0)))
+    (display (fr-after-do v 10.5 4)) (display " ") (display (vector-ref v 1)) (display " ") (display (fr-after-rounds v 8.5 3)) (display " ") (display (vector-ref v 1)) (display " ") (display (vector-ref v 0)) (display " ")
+    (display (fr-after-used v w 3)) (display " ") (display (vector-ref w 2)) (newline) 0))
+(fr-after-run)
+
+;; fr-in-turn: the first values of a do, one after the other, where a later one is made by a loop and a step needs something before it; and its steps, where one writes what another reads
+(display "fr-in-turn") (newline)
+(define (fr-in-turn-f v n)
+  (define t 1.0)
+  (do ((i 0 (+ i 1)) (a (+ (vector-ref v 2) t) (let ((d (* 2.0 t))) (+ d (vector-ref v i)))) (b (let loop ((s 0)) (if (< s 1) (begin (set! t (vector-ref v 0)) (loop (+ s 1))) s)) (+ b 1)))
+      ((= i n) (+ a b))
+    (vector-set! v i (* 0.5 a))))
+(define (fr-in-turn-steps v n)
+  (define z 3)
+  (do ((i 0 (+ i 1)) (x 2.0 (* 0.5 x)) (s 0 (+ s (let ((old z)) (set! x (vector-ref v 2)) (set! z (+ old i)) z)))) ((= i n) (+ x s)) (vector-set! v i (+ x s))))
+(define (fr-in-turn-run)
+  (let ((v (vector 4.0 1.0 1.5 2.0)))
+    (display (fr-in-turn-f v 0)) (display " ") (display (fr-in-turn-f v 3)) (display " ") (display (vector-ref v 0)) (display " ") (display (vector-ref v 2)) (display " ")
+    (display (fr-in-turn-steps v 1)) (display " ") (display (fr-in-turn-steps v 3)) (display " ") (display (vector-ref v 2)) (newline) 0))
+(fr-in-turn-run)
+
 ;; fr-top: in the value of a top-level variable, and in a statement of the top level
 (display "fr-top") (newline)
 (define fr-global-v (vector 1.0 2.0 3.0))

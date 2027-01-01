@@ -187,6 +187,23 @@
 (define (pc-early-exit-fnd v n x) (let lp ((i 0)) (cond ((= i n) -1) ((= (vector-ref v i) x) i) (else (lp (+ i 1))))))
 (define (pc-early-exit-main) (let ((v (make-vector 6 0))) (vector-set! v 4 7) (display (pc-early-exit-fnd v 6 7)) (newline) (display (pc-early-exit-fnd v 6 8)) (newline)) 0)
 
+;; pc-o-heads: where a loop starts and ends is worked out as often as it says, though threads share the rounds
+(define pc-o-heads-asked 0)
+(define (pc-o-heads-ask x) (set! pc-o-heads-asked (+ pc-o-heads-asked 1)) x)
+(define (pc-o-heads-from v n) (let ((s 0.0)) (do ((i (pc-o-heads-ask 0) (+ i 1))) ((= i n) s) (set! s (+ s (vector-ref v i))))))
+(define (pc-o-heads-from-it v n) (do ((i (- (pc-o-heads-ask n) n) (+ i 1))) ((= i n) (vector-ref v (- n 1))) (vector-set! v i 1.5)))
+(define (pc-o-heads-to v n) (let ((s 0.0)) (do ((i 0 (+ i 1))) ((= i (pc-o-heads-ask n)) s) (set! s (+ s (vector-ref v i))))))
+(define (pc-o-heads-own v n) (do ((i (vector-ref v 0) (+ i 1))) ((= i n) (+ (vector-ref v 0) (vector-ref v (- n 1)))) (vector-set! v i 2)))
+;; ... and what a loop inside counts to, for the size of a round, only if there is one: 2/0 here, or an element of nothing
+(define (pc-o-heads-none m n z) (let ((s 0.0)) (do ((i 0 (+ i 1))) ((= i n) s) (do ((j 0 (+ j 1))) ((= j (quotient 2 z))) (set! s (+ s (vector-ref (vector-ref m i) j)))))))
+(define (pc-o-heads-empty v k n) (let ((s 0.0)) (do ((i 0 (+ i 1))) ((= i n) s) (do ((j 0 (+ j 1))) ((= j (vector-ref k 0))) (set! s (+ s (vector-ref v j)))))))
+(define (pc-o-heads-inside m w n) (let ((s 0.0)) (do ((i 0 (+ i 1))) ((= i n) s) (let () (define k (+ w w)) (do ((j (- k 3) (+ j 1))) ((= j k)) (set! s (+ s (vector-ref (vector-ref m i) j))))))))
+(define (pc-o-heads-main)
+  (let ((v (make-vector 40 0.5)) (k (make-vector 40 0)) (m (make-vector 3 (make-vector 4 0.25))))
+    (display (pc-o-heads-from v 40)) (display " ") (display pc-o-heads-asked) (display " ") (display (pc-o-heads-from-it v 40)) (display " ") (display pc-o-heads-asked) (display " ")
+    (display (pc-o-heads-to v 40)) (display " ") (display pc-o-heads-asked) (display " ") (display (pc-o-heads-own k 40)) (display " ")
+    (display (let ((zero (- pc-o-heads-asked 43))) (pc-o-heads-none m zero zero))) (display " ") (display (pc-o-heads-none m 3 1)) (display " ") (display (pc-o-heads-empty v (make-vector (- (length '(1)) 1) 3) 0)) (display " ") (display (pc-o-heads-empty v (vector 3) 3)) (display " ") (display (pc-o-heads-inside m 2 3)) (newline)) 0)
+
 (define (main)
   (display "pc-o-alias-closure") (newline)
   (pc-o-alias-closure-main)
@@ -276,4 +293,6 @@
   (pc-triangular-main)
   (display "pc-early-exit") (newline)
   (pc-early-exit-main)
+  (display "pc-o-heads") (newline)
+  (pc-o-heads-main)
   0)

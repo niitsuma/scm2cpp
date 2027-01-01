@@ -192,6 +192,10 @@
 
 (define ns (make-base-namespace))
 (define most-turns 60)
+;; (set! n (* n n)) at every turn: the number would fill the memory long before the turns are
+;; over.  The remainder does not, and is the same in whatever order the factors come.
+(define (product . es) (remainder (apply * es) (expt 10 60)))
+(namespace-set-variable-value! '* product #t ns)
 ;; E with an end to every loop in it: one made at random may have none.
 (define (bounded e)
   (match e

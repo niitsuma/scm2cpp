@@ -28,7 +28,7 @@
 
 (provide resolve-scopes unresolve-scopes name-the-made
          scope-binding scope-local? scope-global scope-spelling scope-respell scope-mark
-         scope-function-params
+         scope-function-params defined-names
          (struct-out binding))
 
 ;; SYM: the symbol the program has between resolve and unresolve.
@@ -78,6 +78,17 @@
   (cond [(pair? ps) (append (formals-names (car ps)) (formals-names (cdr ps)))]
         [(symbol? ps) (list ps)]
         [else '()]))
+;; the names that the defines of a body bind, begins spliced
+(define (defined-names forms)
+  (append-map
+   (lambda (f)
+     (match f
+       [(list* 'define (cons (? symbol? n) _) _) (list n)]
+       [(list* 'define (? symbol? n) _) (list n)]
+       [(list 'define-values (? list? ids) _) (filter symbol? ids)]
+       [(list* 'begin (? list? fs)) (defined-names fs)]
+       [_ '()]))
+   forms))
 ;; how much stands before the clauses of a for loop: (for/fold ((acc init)) (clause ..) ..)
 (define before-clauses
   (hasheq 'for/sum 0 'for*/sum 0 'for/fold 1 'for*/fold 1 'for/fold/derived 2 'for*/fold/derived 2 'for/sum+ 4 'for*/sum+ 4))
@@ -113,17 +124,6 @@
     (let* ([xs (formals-names ps)]
            [us (for/list ([x xs] [k (in-naturals)]) (fresh x 'param owner fn k))])
       (values (extend env xs us) us)))
-  ;; the names the defines of a body bind, begins spliced
-  (define (defined-names forms)
-    (append-map
-     (lambda (f)
-       (match f
-         [(list* 'define (cons (? symbol? n) _) _) (list n)]
-         [(list* 'define (? symbol? n) _) (list n)]
-         [(list 'define-values (? list? ids) _) (filter symbol? ids)]
-         [(list* 'begin (? list? fs)) (defined-names fs)]
-         [_ '()]))
-     forms))
   ;; E with the macro at its head opened, and the one that brings; of a
   ;; begin, the forms in it too: they may define names
   (define (opened e env)

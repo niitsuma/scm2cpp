@@ -54,6 +54,7 @@
          by-rounds? next-rounds order-arguments effects-in distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
          vref-root vref-depth may-be-same? puts-another? fresh-vector? sexp-has? flatten-symbols param-names names-bound-in arithmetic-heads
+         boolean-form? plain-numbers
          walk-forms walk-in-order map-subexprs program-forms with-forms with-names value-tails vector-variables vector-operators
          program-functions list-operators made-list? made-stream? table-operators made-table? made-here?)
 
@@ -2260,16 +2261,13 @@
     [(list* 'cond cs) (match (tests cs) [(list (list 'else x)) x] [cs `(cond ,@cs)])]
     [x x]))
 
-;; (or A B) wanted for its value, where the operands are numbers (or #f):
-;; C++'s || gives a bool.  Written with if instead:
-;;   (or (and (> x 3) (* x 2)) 100)  ->  (if (> x 3) (* x 2) 100)
-;; Left alone where an operand's truth is not known from its form.
 (define arithmetic-heads
   '(+ - * / quotient remainder modulo max min abs expt sqrt exp log sin cos tan atan floor ceiling
     round truncate exact->inexact inexact->exact gcd lcm vector-length string-length length hash-count
     bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift))
-(define (value-or prog)
-  ;; the functions whose every result is plainly a number
+;; (NUMBER? E), for the expressions of the program FORMS: is the value plainly a number,
+;; as arithmetic gives it, or a function whose every result is one?
+(define (plain-numbers forms)
   (define numeric-fns (make-hasheq))
   (define (numeric-result? e)
     (match e
@@ -2283,11 +2281,19 @@
       [_ #f]))
   (let loop ()
     (define n (hash-count numeric-fns))
-    (for ([f (program-forms prog)])
+    (for ([f forms])
       (match f
 	[(list 'define (cons (? symbol? g) _) _ ... z) (when (numeric-result? z) (hash-set! numeric-fns g #t))]
 	[_ (void)]))
     (unless (= n (hash-count numeric-fns)) (loop)))
+  numeric-result?)
+
+;; (or A B) wanted for its value, where the operands are numbers (or #f):
+;; C++'s || gives a bool.  Written with if instead:
+;;   (or (and (> x 3) (* x 2)) 100)  ->  (if (> x 3) (* x 2) 100)
+;; Left alone where an operand's truth is not known from its form.
+(define (value-or prog)
+  (define numeric-result? (plain-numbers (program-forms prog)))
   (define (numeric-names form)
     (define h (make-hasheq))
     (let walk ([e form])
@@ -2306,7 +2312,7 @@
 	[(? number?) #t] [(? string?) #t]
 	[(? symbol?) (hash-ref nums e #f)]
 	[(list 'if _ a b) (and (solid? a) (solid? b))]
-	[(list* (? symbol? h) _) (or (and (memq h arithmetic-heads) #t) (hash-ref numeric-fns h #f))]
+	[(list* (? symbol? h) _) (and (not (memq h '(let let* letrec begin cond))) (numeric-result? e))]
 	[_ #f]))
     ;; E's value when it is true, else FAIL; #f when E does not tell
     (define (either e fail)
