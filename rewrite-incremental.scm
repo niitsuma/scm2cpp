@@ -35,18 +35,22 @@
 ;;;; go along the rows of several matrices, the blocks of a model say, in
 ;;;; as many loops as there are, up or down: each matrix has a kernel for
 ;;;; each family, and of two that are each other's transpose the second is
-;;;; copied from the first. v is restored
+;;;; copied from the first. A number that is taken off every element, the
+;;;; step of an intercept, is a multiple of a direction, too, the vector
+;;;; of ones, as it may be one of any other vector that stays as it is; its
+;;;; kernel in the lasso is the sums of the columns. v is restored
 ;;;; once at the end from its total movement -- the update coefficients
 ;;;; summed per direction as the sweep goes (not the coefficients' change,
 ;;;; which equals it only when the update is by bnew - old exactly; the
 ;;;; SVM's is (anew - old) y_i) -- and under a scratch verdict from the
 ;;;; liveness pass the caller may drop that one loop.
 
-(require (only-in (file "sexp-walk.scm") walk-collect subst plus)
+(require (only-in (file "sexp-walk.scm") walk-collect subst plus minus)
          (only-in (file "out-of-sight.scm") written-vars binders has-value?))
 (provide incrementalize degree
          ;; analysis helpers, shared with rewrite-precompute.scm
-         coordinates free-symbols pure? pure-heads may-not-run? tests-for-early)
+         coordinates free-symbols pure? pure-heads may-not-run? first-round bound-to unchanged parts-in tests-for-early axis-length
+         update-in update-j one-number?)
 
 ;; ---------------- facts about the sweep ----------------
 
@@ -104,19 +108,17 @@
 ;; a table is made of it before the loops, for every value of the coordinates, and
 ;; what it reads has to be there then.  It is if the declared SHAPES say so of
 ;; each index, or if the original reads it as well: with no test before E, and
-;; a first round of the loops around it, LOOPS, ((I BOUND ..) ..), but those
+;; a first round of the LOOPS around it (parts-in), but those
 ;; over its own coordinates AXES.  So these are the tests to ask before E is
 ;; evaluated early: none, or some, or #f if it cannot be.  CHANGING are the names
 ;; that mean nothing, or something else, at the start of the function.
 (define (tests-for-early e loops tested? axes coords shapes changing)
-  (define tests
-    (remove-duplicates
-     (for/list ([l (reverse loops)] #:unless (memq (car l) axes))
-       (match (cdr l) [(list n) `(< 0 ,n)] [(list lo hi) `(< ,lo ,hi)]))))
+  (define tests (for/list ([l (reverse loops)] #:unless (memq (car l) axes)) (cdr l)))
   (cond [(read-inside? e coords shapes) '()]
-        [(and (not tested?) (andmap (lambda (t) (still? t changing)) tests))
-         (filter (lambda (t) (match t [`(< 0 ,(? number? n)) (<= n 0)] [_ #t])) tests)]
+        [(and (not tested?) (andmap (lambda (ts) (and ts (still? ts changing) (not (sees-element? ts)))) tests)) (remove-duplicates (append* tests))]
         [else #f]))
+;; A test that reads an element is for the place of the loop: where nobody comes to that, there may be no such element.
+(define (sees-element? e) (pair? (walk-collect (lambda (x) (memq x '(vector-ref array-ref))) e)))
 (define (read-inside? e coords shapes)
   (define (along? is ns)
     (and (= (length is) (length ns))
@@ -137,6 +139,67 @@
     [(cons h _) (and (memq h '(if cond when unless and or case do lambda delay cons-stream define
                                 for for* for/sum for/fold for/list for/vector range-sum range-fold)) #t)]
     [_ #f]))
+
+;; May E be asked for somewhere else?  It is made of tests, arithmetic and elements of arrays.
+(define (askable? e)
+  (match e [`(,(or '< '> '<= '>= '= 'not 'and 'or) ,es ...) (andmap askable? es)] [_ (or (boolean? e) (pure? e))]))
+;; What variables are where one comes to a place for the first time, ((X . VALUE) ..): E in those values; the ones
+;; that E does not change; and the ones that there are where the variables XS are bound to VS, or to nobody knows what.
+(define (at-first e firsts) (cond [(assq e firsts) => cdr] [(pair? e) (map (lambda (x) (at-first x firsts)) e)] [else e]))
+(define (unchanged firsts e)
+  (if (null? firsts) '() (let ([changed (written-vars e)]) (filter (lambda (b) (not (set-member? changed (car b)))) firsts))))
+(define (bound-to xs vs firsts)
+  (append (for/list ([x xs] [v (or vs '())] #:when (askable? v)) (cons x (at-first v firsts)))
+          (filter (lambda (b) (not (memq (car b) xs))) (unchanged firsts vs))))
+
+;; The tests that say in front of the loop E that it has a round: none where that is sure, #f where nobody can
+;; say, or it has none.  A do has one if its test says no to the first values of its variables; the body of a named
+;; let is evaluated whatever happens.
+(define comparisons (hasheq '< < '> > '<= <= '>= >= '= =))
+(define (first-round e [firsts '()])
+  (define (known t)
+    (match t [(? boolean?) (if t 'yes 'no)] [`(,(app (lambda (h) (hash-ref comparisons h #f)) (? values h)) ,(? real? a) ,(? real? b)) (known (h a b))] [_ #f]))
+  ;; what has to hold for the answer of T to be ANSWER; #f: it never is
+  (define (for-answer answer t)
+    (define (each ts) (let ([found (map (curry for-answer answer) ts)]) (and (andmap values found) (append* found))))
+    (match* (answer t)
+      [(_ `(not ,t)) (for-answer (if (eq? answer 'yes) 'no 'yes) t)]
+      [('no `(or ,ts ...)) (each ts)]
+      [('yes `(and ,ts ...)) (each ts)]
+      [(_ _) (match (known t) [#f (list (if (eq? answer 'yes) t `(not ,t)))] [it (and (eq? it answer) '())])]))
+  (match e
+    [`(range-for (,_ ,n) . ,_) (for-answer 'yes (at-first `(< 0 ,n) firsts))]
+    [`(range-for (,_ ,from ,to) . ,_) (for-answer 'yes (at-first `(< ,from ,to) firsts))]
+    [`(do ((,vs ,(? askable? froms) . ,_) ...) (,(? askable? test) . ,_) . ,_) (for-answer 'no (at-first test (bound-to vs froms firsts)))]
+    [`(let ,(? symbol?) . ,_) '()]
+    [_ #f]))
+;; The parts of the form E that are evaluated, in their order, each as (PART LOOPS TESTED? FIRSTS), what E itself is given:
+;; the loops around it, the innermost first; may a test keep it from running; and what its variables are when one
+;; comes to it for the first time, as far as that is known.  A loop is (INDEX . TESTS) with those of
+;; first-round, and has the index #f where it is no range-for.  The ends of a range-for are of no interest.  Of the rounds
+;; of a range-for each may be asked about, so nothing that changes in it is known.
+(define (parts-in e loops tested? firsts)
+  (define still (unchanged firsts e))
+  (define (part x [loops loops] [tested? tested?] [firsts still]) (list x loops tested? firsts))
+  (define (inside i tests) (cons (cons i tests) loops))
+  (define (one-by-one ss loops firsts)
+    (for/fold ([parts '()] [firsts firsts] #:result (reverse parts)) ([s ss])
+      (values (cons (list s loops tested? firsts) parts) (unchanged firsts s))))
+  (match e
+    [`(range-for (,i . ,_) ,ss ...)
+     (define around (inside i (first-round e still)))
+     (map (lambda (s) (part s around tested? (bound-to (list i) #f still))) ss)]
+    [`(do ((,vs ,froms . ,steps) ...) (,test ,results ...) ,ss ...)
+     (define around (inside #f (first-round e firsts)))
+     (append (append-map (lambda (from step) (cons (part from) (map (lambda (x) (part x around)) step))) froms steps)
+             (cons (part test (inside #f '())) (map part results)) (one-by-one ss around (bound-to vs froms firsts)))]
+    [`(let ,(? symbol?) ((,vs ,froms) ...) ,ss ...) (append (map part froms) (one-by-one ss (inside #f '()) (bound-to vs froms firsts)))]
+    [`(let ((,xs ,vs) ...) ,ss ...) (append (map part vs) (one-by-one ss loops (bound-to xs vs firsts)))]
+    [`(let* (,b ,bs ...) ,ss ...) (parts-in `(let (,b) ,@(if (null? bs) ss `((let* ,bs ,@ss)))) loops tested? firsts)]
+    [`(,(or 'begin 'with-arrays) ,ss ...) (one-by-one ss loops firsts)]
+    [`(quote ,_) '()]
+    [(? list?) (map (lambda (x) (part x loops (or tested? (may-not-run? e)))) e)]
+    [_ '()]))
 
 ;; Degree of E in V: 0, 1, or 'nl. The terms of a sum must have one; a
 ;; product may carry at most one degree-one factor; scale demands a scalar left.
@@ -207,24 +270,51 @@
 ;; matrix X off V, or off one row of V, or add it,
 ;; (OP V AT .. (scale AMOUNT (VIEW X J))).  VIEW is row or col: which way the
 ;; direction is cut from X (a design stored p rows of n updates by a row, one
-;; stored n rows of p by a column; the algebra is the same).  There is no AT
+;; stored n rows of p by a column; the algebra is the same).  Or X is a vector, a
+;; direction of its own, and VIEW is whole, (OP V AT .. (scale AMOUNT X)); or there is no X, and all
+;; elements change by AMOUNT, (OP V AT .. AMOUNT).  There is no AT
 ;; where V is a vector, one index where it is a matrix, the row or the column
 ;; that changes, and more for a tensor updated one fiber at a time.
 (struct update (op at amount view x j))
-(define (update-of e v)
+;; the scratch that E updates, and how, (V . UPDATE), or #f.  SHAPES are those that are declared.
+(define (update-in e shapes)
   (match e
-    [`(,(and op (or 'array-dec! 'array-inc! 'row-dec! 'row-inc! 'col-dec! 'col-inc!)) ,(== v) ,(? symbol? at) ...
-       (scale ,d (,(and view (or 'row 'col)) ,(? symbol? x) ,(? symbol? j))))
+    [`(,(and op (or 'array-dec! 'array-inc! 'row-dec! 'row-inc! 'col-dec! 'col-inc!)) ,(? symbol? v) ,(? symbol? at) ... ,change)
      #:when (eq? (null? at) (and (memq op '(array-dec! array-inc!)) #t))
-     (update op at d view x j)]
+     (match change
+       [`(scale ,d (,(and view (or 'row 'col)) ,(? symbol? x) ,(? (lambda (j) (or (symbol? j) (exact-nonnegative-integer? j))) j))) (cons v (update op at d view x j))]
+       [`(scale ,d ,(? symbol? x)) (cons v (update op at d 'whole x #f))]
+       [(? (lambda (c) (one-number? c shapes))) (cons v (update op at change 'whole #f #f))]
+       [_ #f])]
     [_ #f]))
+(define (update-of e v shapes) (match (update-in e shapes) [(cons (== v eq?) u) u] [_ #f]))
+;; Is the expression E, which the layer is given where an array may stand, one number?  A name is if no shape is declared for it.
+(define (one-number? e shapes)
+  (match e
+    [(? symbol?) (not (assq e shapes))]
+    [`(,(or '+ '- '* '/) ,es ...) (andmap (lambda (x) (one-number? x shapes)) es)]
+    [`(,(or 'row 'col 'slice 'sub 'box 'scale 'matmul 'contract 'transpose) . ,_) #f]
+    [_ #t]))
 (define (adds? op) (and (memq op '(array-inc! row-inc! col-inc!)) #t))
 ;; array, row or col: what of V an update changes
 (define (part-of-v op) (string->symbol (car (string-split (symbol->string op) "-"))))
-;; A matrix X that a sweep updates V along: it has COUNT directions, each of the length LENGTH.
+;; What a sweep updates V along, each direction of the length LENGTH: the COUNT rows, or columns, of a matrix X; or a
+;; single one, COUNT is #f then: the vector X, or if that is #f, that of ones, which goes by the name %1.
 ;; A sweep may have several, one block of coefficients for each.
 (struct design (view x count length) #:transparent)
-(define (direction d j) `(,(design-view d) ,(design-x d) ,j))
+(define (direction d j)
+  (match d [(design 'whole x _ _) (or x '%1)] [(design view x _ _) `(,view ,x ,j)]))
+;; the axis that the directions are counted on, if there is one, and the index J on it
+(define (directions d) (if (design-count d) (list (design-count d)) '()))
+(define (at-direction d j) (if (design-count d) (list j) '()))
+;; E, in which the vector of ones, which has N elements, is no factor of an array any more, and their sum is their number
+(define (without-ones e n shapes)
+  (define (array? x) (or (memq x '(%1 %V)) (not (one-number? x shapes))))
+  (let walk ([e e])
+    (match (if (list? e) (map walk e) e)
+      [(or `(* ,x %1) `(* %1 ,x)) #:when (array? x) x]
+      [`(array-sum %1) `(* 1.0 ,n)]
+      [new new])))
 
 ;; ---------------- growth ----------------
 
@@ -266,7 +356,7 @@
 ;; set say, if it is only used along axes that are declared, all of one length: who asks
 ;; for the element has read it there, so it is an index of the memo, too.  The same
 ;; goes for the indices of the reading of V, along the axes FIXED.
-(define (maximal-contexts sweep v reading? fixed shapes changing)
+(define (maximal-contexts sweep v reading? fixed shapes changing firsts)
   (define tests '())
   (define coords (coordinates sweep))
   (define bound (binders sweep))
@@ -287,18 +377,15 @@
                                (context e (family (subst k '%K e*) n) (append at (list k))))]
                          [_ #f])))))))
   (define found
-    (let go ([e sweep] [loops '()] [tested? #f])
+    (let go ([e sweep] [loops '()] [tested? #f] [firsts firsts])
       (define c (context-of e))
       (define early
         (and c (tests-for-early e loops tested? (context-index c)
                                 (for/fold ([h coords]) ([i (context-index c)] [n (append fixed (axes (context-family c)))]) (hash-set h i n))
                                 shapes changing)))
       (cond [early (set! tests (append tests early)) (list c)]
-            [(or (not (list? e)) (null? e) (eq? (car e) 'quote)) '()]
-            [(update-of e v) => (lambda (u) (go (update-amount u) loops tested?))]
-            [else (match e
-                    [`(range-for (,i ,ns ...) ,ss ...) (append-map (lambda (x) (go x (cons (cons i ns) loops) tested?)) (cons ns ss))]
-                    [_ (append-map (lambda (x) (go x loops (or tested? (may-not-run? e)))) e)])])))
+            [(update-of e v shapes) => (lambda (u) (go (update-amount u) loops tested? firsts))]
+            [else (append-map (lambda (p) (apply go p)) (parts-in e loops tested? firsts))])))
   (values found (remove-duplicates tests)))
 (define (axes f) (if (family-extent f) (list (family-extent f)) '()))
 ;; The length of the axes that E uses K as an index of, if it does nothing else with it, or #f
@@ -365,17 +452,11 @@
 ;; directions there are, and V's how many rows a matrix scratch has: the
 ;; memos and the kernels are made in these sizes, so an index that is in X, or
 ;; in V, is in them.  RESTORE?: V is read when the sweep is over.  ONLY-IF is
-;; given the tests that the result needs (tests-for-early), and PAYS-IF those under
+;; given the tests that the result needs (tests-for-early; FIRSTS are what variables are where the sweep stands), and PAYS-IF those under
 ;; which it is likely to be faster: a memo has one element for each direction where V
 ;; has one for each of its own.
-(define (incrementalize sweep v shapes #:restore? [restore? #t] #:changing [changing (seteq)] #:only-if [only-if void] #:pays-if [pays-if void])
-  (define updates (updates-in sweep v))
-  (define designs
-    (for/list ([vx (remove-duplicates (map (lambda (u) (list (update-view u) (update-x u))) (map car updates)))])
-      (match (cons (car vx) (assq (cadr vx) shapes))
-        [(list 'row x (list d0 d1)) (design 'row x d0 d1)]
-        [(list 'col x (list d0 d1)) (design 'col x d1 d0)]
-        [_ #f])))
+(define (incrementalize sweep v shapes #:restore? [restore? #t] #:changing [changing (seteq)] #:firsts [firsts '()] #:only-if [only-if void] #:pays-if [pays-if void])
+  (define updates (updates-in sweep v shapes))
   ;; the extents of V that an update leaves alone, and the one that it goes along
   (define-values (fixed along)
     (match* ((remove-duplicates (map (lambda (u) (part-of-v (update-op (car u)))) updates)) (assq v shapes))
@@ -384,39 +465,60 @@
       [('(row) (list _ ns)) (values (drop-right ns 1) (last ns))]
       [('(col) (list _ ns)) (values (cdr ns) (car ns))]
       [(_ _) (values #f #f)]))
+  ;; those with a number of directions before the single ones
+  (define-values (several single)
+    (partition (lambda (d) (and d (design-count d)))
+               (for/list ([vx (remove-duplicates (map (lambda (u) (list (update-view u) (update-x u))) (map car updates)))])
+                 (match (cons vx (assq (cadr vx) shapes))
+                   [(cons `(row ,_) `(,x (,d0 ,d1))) (design 'row x d0 d1)]
+                   [(cons `(col ,_) `(,x (,d0 ,d1))) (design 'col x d1 d0)]
+                   [(cons `(whole ,_) `(,x (,n))) (design 'whole x #f n)]
+                   [(cons `(whole #f) _) (and along (design 'whole #f #f along))]
+                   [_ #f]))))
+  (define designs (append several single))
   (define written (written-vars sweep))
   (and (pair? updates) fixed (andmap values designs)
        (null? (cdr (remove-duplicates (append (if along (list along) '()) (map design-length designs)))))
        (not (ormap (lambda (d) (set-member? written (design-x d))) designs))
-       (still? (append fixed (map design-count designs)) (set-union written (binders sweep)))
+       (still? (append fixed (append-map directions designs)) (set-union written (binders sweep)))
        (andmap (lambda (u) (= (length (update-at (car u))) (length fixed))) updates)
-       ;; a kernel has all the directions in it, so a round has to go along them all
-       (for/and ([d designs]) (for/or ([u updates]) (and (eq? (update-x (car u)) (design-x d)) (member (design-count d) (cdr u)) #t)))
-       (difference sweep v (map car updates) designs fixed restore? shapes changing only-if pays-if)))
-;; the updates of V in E, each with the numbers of rounds of the loops around it
-(define (updates-in e v)
+       ;; a kernel has all the directions in it, so a round has to go along them all, or nearly so; and along a single one again and again
+       (for/and ([d designs])
+         (for/or ([u updates])
+           (and (eq? (update-x (car u)) (design-x d))
+                (if (design-count d) (ormap (lambda (m) (nearly? m (design-count d))) (cdr u)) (pair? (cdr u))))))
+       (difference sweep v (map car updates) designs fixed restore? shapes changing firsts only-if pays-if)))
+;; the updates of V in E, each with the numbers of rounds of the loops around it, #f where that is not known
+(define (updates-in e v shapes)
   (let walk ([e e] [rounds '()])
+    (define (inside n) (append-map (lambda (s) (walk s (cons n rounds))) e))
     (match e
-      [(app (lambda (e) (update-of e v)) (? values u)) (list (cons u rounds))]
-      [`(range-for (,_ ,n) ,ss ...) (append-map (lambda (s) (walk s (cons n rounds))) ss)]
+      [(app (lambda (e) (update-of e v shapes)) (? values u)) (list (cons u rounds))]
+      [`(range-for (,_ ,n) . ,_) (inside n)]
+      [`(range-for (,_ ,from ,to) . ,_) (inside (minus to from))]
+      [(or `(do . ,_) `(let ,(? symbol?) . ,_)) (inside #f)]
       [(? list?) (append-map (lambda (x) (walk x rounds)) e)]
       [_ '()])))
+;; M rounds are N, or few less: a loop from 1, or to the last but one
+(define (nearly? m n)
+  (match m [(== n) #t] [`(- ,(== n) ,(? exact-nonnegative-integer?)) #t] [_ (and (real? m) (real? n) (<= (/ n 2) m n))]))
 
 ;; ... the updates being along DESIGNS, all by the row, the column or the whole
 ;; of V, whose other axes have the extents FIXED
-(define (difference sweep v updates designs fixed restore? shapes changing only-if pays-if)
+(define (difference sweep v updates designs fixed restore? shapes changing firsts only-if pays-if)
   (define part (part-of-v (update-op (car updates))))
   (define matrix? (pair? fixed))
   (define (reading? e)
     (if matrix?
         (match e [`(,(== part) ,(== v) ,(? symbol? is) ...) (= (length is) (length fixed))] [_ #f])
         (eq? e v)))
-  (define-values (ctxs tests) (maximal-contexts sweep v reading? fixed shapes changing))
+  (define-values (ctxs tests) (maximal-contexts sweep v reading? fixed shapes changing firsts))
   ;; the squared norm of V, licensed by the identity's own self-test, for the
   ;; vector shape only.  It rides on the dot products with the directions.
   (define norm `(array-sum (* ,v ,v)))
   (define norms (if (and (not matrix?) (force sq-norm-usable?)) (walk-collect (lambda (e) (equal? e norm)) sweep) '()))
-  (define (dots d) (family `(array-sum (* ,(direction d '%K) %V)) (design-count d)))
+  (define (without e) (without-ones e (design-length (car designs)) shapes))
+  (define (dots d) (family (without `(array-sum (* ,(direction d '%K) %V))) (design-count d)))
   (define (same? f g) (and (equal? (family-extent f) (family-extent g)) (comm-equal? (family-term f) (family-term g))))
   (define families (remove-duplicates (append (map context-family ctxs) (if (null? norms) '() (map dots designs))) same?))
   (define (mentions-v e) (length (walk-collect (lambda (y) (eq? y v)) e)))
@@ -426,16 +528,27 @@
              (+ (for/sum ([c ctxs]) (mentions-v (context-e c))) (* 2 (length norms)) (length updates))))
      (only-if tests)
      (pays-if (for/list ([ds (group-by design-length designs)])
-                `(< ,(for/fold ([n (design-count (car ds))]) ([d (cdr ds)]) (plus n (design-count d))) ,(design-length (car ds)))))
+                (define (how-many d) (or (design-count d) 1))
+                `(< ,(for/fold ([n (how-many (car ds))]) ([d (cdr ds)]) (plus n (how-many d))) ,(design-length (car ds)))))
      ;; the memo of each family, and for each design a kernel: what the memo changes by for a step along
      ;; a direction J, a row of the kernel.  A table without axes has one element.
      (define memos (for/list ([f families]) (cons f (gensym 'c))))
      (define (memo f) (cdr (assoc f memos same?)))
-     (define kernels (for*/list ([d designs] [f families]) (list d f (gensym 'g))))
-     (define (kernel d f) (for/first ([k kernels] #:when (and (equal? (car k) d) (same? (cadr k) f))) (caddr k)))
      (define (cell is) (if (null? is) '(0) is))
      (define (cells ns) (if (null? ns) '(1) ns))
      (define (memo-shape f) (cells (append fixed (axes f))))
+     (define (kernel-shape d f) (append (directions d) (axes f)))
+     ;; the element of the kernel for the direction J of D, and the coordinate K
+     (define (entry d f j k) (without (value-of f k (direction d j))))
+     ;; what the intercept moves by a step along a row is what the product with that row moves by one of the intercept: one kernel
+     (define kernels
+       (for*/fold ([made '()] #:result (reverse made)) ([d designs] [f families])
+         (define shape (kernel-shape d f))
+         (define (same-kernel? k)
+           (match-define (list d2 f2 _) k)
+           (and (<= (length shape) 1) (equal? shape (kernel-shape d2 f2)) (comm-equal? (entry d f '%J '%J) (entry d2 f2 '%J '%J))))
+         (cons (list d f (match (findf same-kernel? made) [(list _ _ g) g] [_ (gensym 'g)])) made)))
+     (define (kernel d f) (for/first ([k kernels] #:when (and (equal? (car k) d) (same? (cadr k) f))) (caddr k)))
      ;; B0 accumulates the update coefficients per direction -- the scratch's
      ;; total movement -- and the restore replays that sum once.  A matrix
      ;; scratch needs it COUNT by FIXED.
@@ -451,13 +564,14 @@
        (cond [(findf (lambda (c) (equal? (context-e c) e)) ctxs)
               => (lambda (c) `(array-ref ,(memo (context-family c)) ,@(cell (context-index c))))]
              [(and sq (equal? e norm)) `(vector-ref ,sq 0)]
-             [(update-of e v) => maintained]
+             [(update-of e v shapes) => maintained]
              [(and (list? e) (not (and (pair? e) (eq? (car e) 'quote)))) (map rewritten e)]
              [else e]))
      (define (maintained u)
        (match-define (update op at amount0 view x j) u)
        (define amount (rewritten amount0))
        (define D (findf (lambda (d) (and (eq? (design-x d) x) (eq? (design-view d) view))) designs))
+       (define js (at-direction D j))
        (define d (if (and (cheap? amount) (equal? amount amount0)) amount (gensym 'd)))
        (define sign (if (adds? op) 'array-inc! 'array-dec!))
        (define steps
@@ -466,32 +580,31 @@
            ,@(for/list ([m moved] #:when (eq? (car m) D))
                (define with (if (eq? (adds? op) (adds? (restoring D))) '+ '-))
                (if matrix?
-                   `(array-set! ,(cdr m) ,j ,@at (,with (array-ref ,(cdr m) ,j ,@at) ,d))
-                   `(vector-set! ,(cdr m) ,j (,with (vector-ref ,(cdr m) ,j) ,d))))
+                   `(array-set! ,(cdr m) ,@js ,@at (,with (array-ref ,(cdr m) ,@js ,@at) ,d))
+                   `(vector-set! ,(cdr m) ,@(cell js) (,with (vector-ref ,(cdr m) ,@(cell js)) ,d))))
            ;; the quadratic memo first: it reads the dot memo BEFORE its own update
            ,@(if sq
                  (list `(vector-set! ,sq 0
                           (+ (vector-ref ,sq 0)
-                             (+ (* (* ,(if (adds? op) 2.0 -2.0) ,d) (array-ref ,(memo (dots D)) ,j))
-                                (* (* ,d ,d) (array-ref ,(kernel D (dots D)) ,j ,j))))))
+                             (+ (* (* ,(if (adds? op) 2.0 -2.0) ,d) (array-ref ,(memo (dots D)) ,@(cell js)))
+                                (* (* ,d ,d) (array-ref ,(kernel D (dots D)) ,@(cell (append js js))))))))
                  '())
            ;; an update of one row changes that row of the memo, for every coordinate
            ,@(for/list ([f families])
                (define ks (map (lambda (_) k2) (axes f)))
-               (range-fors ks (axes f) `(,sign ,(memo f) ,@(cell (append at ks)) (* (array-ref ,(kernel D f) ,j ,@ks) ,d))))))
+               (range-fors ks (axes f) `(,sign ,(memo f) ,@(cell (append at ks)) (* (array-ref ,(kernel D f) ,@(cell (append js ks))) ,d))))))
        (if (eq? d amount) `(begin ,@steps) `(let ((,d ,amount)) ,@steps)))
      (define maintained-sweep (rewritten sweep))
      ;; The kernel G[j, k] is the value at k of the family for the direction j: it has no V in it, and hoists
      ;; out of the sweeps.  One that is another one's transpose is copied from that.
      (define (made d f g before)
-       (define (entry d f j k) (value-of f k (direction d j)))
-       (define ks (map (lambda (_) k2) (axes f)))
+       (define at (append (at-direction d k1) (map (lambda (_) k2) (axes f))))
        (define (transposed? other)
          (match-define (list d2 f2 _) other)
-         (and (pair? ks) (equal? (axes f) (list (design-count d2))) (equal? (axes f2) (list (design-count d)))
+         (and (= 2 (length at)) (equal? (axes f) (directions d2)) (equal? (axes f2) (directions d))
               (comm-equal? (entry d f '%J '%K) (entry d2 f2 '%K '%J))))
-       (range-fors (cons k1 ks) (cons (design-count d) (axes f))
-                   `(array-set! ,g ,k1 ,@ks
+       (range-fors at (kernel-shape d f)
+                   `(array-set! ,g ,@(cell at)
                                 ,(cond [(transposed? (list d f g)) (entry d f k2 k1)]
                                        [(findf transposed? before) => (lambda (other) `(array-ref ,(caddr other) ,k2 ,k1))]
                                        [else (entry d f k1 k2)]))))
@@ -499,18 +612,25 @@
      (define restoration
        (for/list ([m moved])
          (define d (car m))
-         (define total (if matrix? `(array-ref ,(cdr m) ,jj ,@ts) `(vector-ref ,(cdr m) ,jj)))
-         (range-fors (cons jj ts) (cons (design-count d) fixed) `(,(restoring d) ,v ,@ts (scale ,total ,(direction d jj))))))
+         (define js (at-direction d jj))
+         (define total (if matrix? `(array-ref ,(cdr m) ,@js ,@ts) `(vector-ref ,(cdr m) ,@(cell js))))
+         (range-fors (append js ts) (append (directions d) fixed) `(,(restoring d) ,v ,@ts ,(if (design-x d) `(scale ,total ,(direction d jj)) total)))))
      ;; the value of the sweep is that of the block
      (define value (gensym 'value))
-     `(let (,@(if sq `((,sq (make-vector 1 0.0))) '())
-            ,@(for/list ([m moved]) `(,(cdr m) (make-vector (* ,(design-count (car m)) ,@fixed) 0.0)))
-            ,@(for/list ([k kernels]) `(,(caddr k) (make-vector (* ,(design-count (car k)) ,@(axes (cadr k))) 0.0)))
+     (define own (remove-duplicates kernels #:key caddr))
+     (define fills (for/list ([k own] [i (in-naturals)]) (made (car k) (cadr k) (caddr k) (take own i))))
+     ;; the ones, where a kernel is made of them after all
+     (define ones (if (null? (walk-collect (lambda (x) (eq? x '%1)) fills)) '() (list (gensym 'ones))))
+     `(let (,@(for/list ([x ones]) `(,x (make-vector ,(design-length (car designs)) 1.0)))
+            ,@(if sq `((,sq (make-vector 1 0.0))) '())
+            ,@(for/list ([m moved]) `(,(cdr m) (make-vector (* ,@(cells (append (directions (car m)) fixed))) 0.0)))
+            ,@(for/list ([k own]) `(,(caddr k) (make-vector (* ,@(cells (kernel-shape (car k) (cadr k)))) 0.0)))
             ,@(for/list ([m memos]) `(,(cdr m) (make-vector (* ,@(memo-shape (car m))) 0.0))))
-        (with-arrays (,@(for/list ([k kernels]) `(,(caddr k) (,(design-count (car k)) ,@(axes (cadr k)))))
+        (with-arrays (,@(for/list ([x ones]) `(,x (,(design-length (car designs)))))
+                      ,@(for/list ([k own]) `(,(caddr k) ,(cells (kernel-shape (car k) (cadr k)))))
                       ,@(for/list ([m memos]) `(,(cdr m) ,(memo-shape (car m))))
-                      ,@(if matrix? (for/list ([m moved]) `(,(cdr m) (,(design-count (car m)) ,@fixed))) '()))
-          ,@(for/list ([k kernels] [i (in-naturals)]) (made (car k) (cadr k) (caddr k) (take kernels i)))
+                      ,@(if matrix? (for/list ([m moved]) `(,(cdr m) (,@(directions (car m)) ,@fixed))) '()))
+          ,@(if (null? ones) fills (subst '%1 (car ones) fills))
           ;; memos: c_f[t.., k] = C_f,k [V, or its row t..], one loop per axis
           ,@(for/list ([m memos])
               (define f (car m))

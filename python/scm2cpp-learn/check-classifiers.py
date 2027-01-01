@@ -15,8 +15,9 @@ and iteration cap.  Printed: the time of each fit (best of B, one
 core), the objective or the dual objective on both sides, and the
 agreement of the predictions.  Both sides stop at a tolerance (or,
 for the linear SVM on tall data, at the sweep cap), so the objectives
-agree to that, not to rounding; the check exits non-zero when one
-differs by more than 0.5% relative or the predictions disagree on more
+agree to that, not to rounding; the check exits non-zero when ours is
+more than 0.5% above scikit-learn's, when a dual objective differs by
+more than that either way, or when the predictions disagree on more
 than 2% of the rows.
 """
 import argparse
@@ -55,11 +56,16 @@ def main():
     B = args.best
     bad = 0
 
-    def report(label, ta, ts, oa, os_, agree):
+    def report(label, ta, ts, oa, os_, agree, dual=False):
         nonlocal bad
-        rel = abs(oa - os_) / max(abs(os_), 1e-300)
+        # an objective that is computed from the coefficients is lower than
+        # the other's only if it is nearer to the minimum: LinearSVC visits
+        # the coordinates in a random order, and its own result is up to
+        # 1.5% above that from one order to the next.  A dual one can also be
+        # too low, at a point that is not allowed
+        rel = (oa - os_) / max(abs(os_), 1e-300)
         flag = ""
-        if rel > 5e-3 or agree < 0.98:
+        if (abs(rel) if dual else rel) > 5e-3 or agree < 0.98:
             bad += 1
             flag = "   <-- disagrees"
         print("  %-26s %8.3fs %8.3fs %5.1fx   objective %.8g / %.8g   same predictions %.1f%%%s"
@@ -96,7 +102,7 @@ def main():
             ay[sup] = coef
             return 0.5 * float(ay @ K @ ay) - float(np.abs(ay).sum())
         report("%d x %d" % (n, p), ta, ts, dual(a.support_, a.dual_coef_),
-               dual(s.support_, s.dual_coef_.ravel()), float(np.mean(a.predict(X) == s.predict(X))))
+               dual(s.support_, s.dual_coef_.ravel()), float(np.mean(a.predict(X) == s.predict(X))), dual=True)
         _, tp = best_of(lambda: SVC(kernel="precomputed", C=1.0, tol=1e-3).fit(a._k(X, X), y), B)
         print("  %-26s %8s %8.3fs %5.1fx   (SVC(kernel='precomputed'), K included)" % ("", "", tp, tp / ta))
 

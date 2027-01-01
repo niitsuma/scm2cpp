@@ -43,6 +43,49 @@
     (printf "NG: /= not raised: ~s\n" (raise-loops dv '() '((r . n) (s . n))))
     (exit 1)))
 
+;; .. but where the number does something besides giving a value it does that once for each element
+(for ([loop '((vector-set! r i (* (vector-ref r i) (next! s)))
+              (vector-set! r i (- (vector-ref r i) (* (next! s) (vector-ref v i))))
+              (vector-set! r i (+ (vector-ref r i) (* (begin (display c) c) (vector-ref v i))))
+              (set! total (+ total (* (next! s) (vector-ref v i)))))])
+  (define new (raise-loops `((do ((i 0 (+ i 1))) ((= i n)) ,loop)) '() '((r . n) (v . n))))
+  (unless (equal? new `((range-for (i n) ,loop)))
+    (printf "NG: what has an effect is raised: ~s\n" new) (exit 1)))
+
+;; R4 by a number that is the same for all elements: of a vector, a row, a column.  Not by one that an element
+;; is that changes, nor in a loop over some of them alone; a matrix is no vector by one index
+(for ([c '(((range-for (i nobs) (vector-set! y i (- (vector-ref y i) d)))             ((array-dec! y d)))
+           ((range-for (i nobs) (vector-set! y i (+ (* 0.5 d) (vector-ref y i))))     ((array-inc! y (* 0.5 d))))
+           ((range-for (i nobs) (array-set! x j i (- (array-ref x j i) d)))           ((row-dec! x j d)))
+           ((range-for (j p) (array-set! x j i (+ (array-ref x j i) d)))              ((col-inc! x i d)))
+           ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (next! s))))     #f)
+           ((range-for (i nobs) (vector-set! y i (- d (vector-ref y i))))             #f)
+           ((range-for (i m) (vector-set! y i (- (vector-ref y i) d)))                #f)
+           ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (vector-ref y 0)))) #f)
+           ;; a number that takes a loop, or more than arithmetic with an element, is computed before the loop that the
+           ;; form stands for; that may have no round, and the elements are not there then
+           ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (* 0.5 (array-sum (col x 0)))))) #f)
+           ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (* (array-sum (col x 0)) (array-ref x j i))))) #f)
+           ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (* (sqrt (vector-ref w 0)) (array-ref x j i))))) #f)
+           ((range-for (i nobs) (set! q (+ q (* (sqrt (vector-ref w 0)) (array-ref x j i))))) #f)
+           ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (* (/ (vector-ref w 0) d) (array-ref x j i))))) ((array-dec! y (scale (/ (vector-ref w 0) d) (row x j)))))
+           ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (* (sqrt d) (array-ref x j i))))) ((array-dec! y (scale (sqrt d) (row x j)))))
+           ;; R7: the first elements of a matrix, as many as a row has, are that
+           ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (* d (vector-ref x i))))) ((array-dec! y (scale d (row x 0)))))
+           ;; R11: a row whose number is computed gets a name for that; not if what it is made of changes on the way
+           ((range-for (k p) (let ((c (array-sum (* (row x (- (- p 1) k)) y)))) (array-dec! y (scale c (row x (- (- p 1) k))))))
+            ((range-for (k p) (let ((J (- (- p 1) k))) (let ((c (array-sum (* (row x J) y)))) (array-dec! y (scale c (row x J))))))))
+           ((range-for (k p) (begin (set! q (+ q 1)) (array-dec! y (scale d (row x (- q k)))))) #f)
+           ((range-for (k p) (array-dec! y (scale d (row x (vector-ref s k)))))       #f))])
+  (define new (raise-loops (list (car c)) dims exts))
+  (define J (match new [`((range-for ,_ (let ((,j ,_)) . ,_))) j] [_ 'J]))
+  (unless (equal? new (let walk ([e (cadr c)]) (cond [(eq? e 'J) J] [(pair? e) (cons (walk (car e)) (walk (cdr e)))] [else e])))
+    (printf "NG: ~s is raised to ~s\n" (car c) new) (exit 1)))
+
+;; .. and a matrix that is changed by one index stays as it is
+(for ([loop '((range-for (i nobs) (vector-set! x i (- (vector-ref x i) (vector-ref y i)))) (range-for (i (* p nobs)) (vector-set! x i (* 2.0 (vector-ref x i)))))])
+  (when (raise-loops (list loop) dims exts) (printf "NG: ~s is raised: ~s\n" loop (raise-loops (list loop) dims exts)) (exit 1)))
+
 ;; R3 + R2: accumulation over a flat row
 (define acc
   '((do ((i 0 (+ i 1))) ((= i n))

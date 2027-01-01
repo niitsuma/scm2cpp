@@ -109,6 +109,11 @@
              (#:more ((array-set! x j 0 1.0)))                           ; the matrix changes
              (#:more ((set! p (- p 1))))                                 ; the number of directions does
              (#:over q)                                                  ; the sweep has another one than x
+             (#:over (- q 1))
+             (#:more ((array-dec! resid (scale 0.5 resid))))             ; along itself
+             (#:more ((array-dec! resid (scale 0.5 w)) (vector-set! w 0 1.0))) ; .. a vector that changes
+             (#:more ((array-dec! resid (scale 0.5 u))))                 ; .. one of no known shape
+             (#:more ((array-dec! resid (vector-ref resid 0))))          ; by an element: the memo would be resid
              (#:update (array-dec! resid (scale (- bnew old) (row unknown j)))) ; a matrix of no known shape
              (#:context (vector-ref resid j))                            ; one element: the memo would be resid
              (#:context (+ (vector-ref beta j) (array-sum (* (row x j) resid)) (vector-ref resid 0)))
@@ -123,15 +128,20 @@
              (#:more ((display old)))
              (#:more ((array-dec! resid (scale 0.5 (row a j)))))         ; along another matrix, too
              (#:more ((array-inc! resid (scale 0.5 (row x j)))))         ; .. and there and back
+             (#:more ((array-dec! resid (scale 0.5 (row x 2)))))         ; .. one with a number
+             (#:over (- p 1))                                            ; not along the last
+             (#:more ((array-dec! resid (scale 0.5 w))))                 ; along a vector that stays as it is
+             (#:more ((array-dec! resid (* 0.125 (array-sum resid)))))   ; the same for all elements: an intercept
+             (#:more ((array-inc! resid old)))
              (#:more ((array-dec! resid (scale (array-sum (* (row x j) resid)) (row x j))))) ; by what it is itself
              (#:more ((let ((k (vector-ref w j))) (display (array-sum (* (row x k) resid)))))))]) ; an index from a table
   (unless (derives? how) (printf "NG: a sweep with ~s is refused\n" how) (exit 1)))
 ;; Under a test nothing says that the elements of the context are there for
 ;; every direction, unless the shapes do; elsewhere they are if a first round
 ;; of the sweeps reads them.
-(define (tests-of context)
+(define (tests-of context [rounds (lambda (sweep) sweep)] [changing (seteq)])
   (define tests 'none)
-  (and (incrementalize (sweep-with #:context context) 'resid shapes #:only-if (lambda (ts) (set! tests ts))) tests))
+  (and (incrementalize (rounds (sweep-with #:context context)) 'resid shapes #:changing changing #:only-if (lambda (ts) (set! tests ts))) tests))
 (for ([c '(((array-sum (* (row x j) resid)) ())
            ((* (vector-ref d j) (array-sum (* (row x j) resid))) ((< 0 iters)))
            ((* (vector-ref w 0) (array-sum (* (row x j) resid))) ((< 0 iters)))
@@ -139,6 +149,42 @@
            ((if (> j 0) (* (vector-ref d (- j 1)) (array-sum (* (row x j) resid))) 0.0) ()))])
   (unless (equal? (tests-of (car c)) (cadr c))
     (printf "NG: the tests for ~s: ~s\n" (car c) (tests-of (car c))) (exit 1)))
+;; What says in front of a loop that it has a round: nothing has to, this, or nothing can
+(for ([c '(((range-for (i n) 0) ((< 0 n)))        ((range-for (i 3) 0) ())      ((range-for (i 0) 0) #f)
+           ((range-for (i 2 n) 0) ((< 2 n)))      ((range-for (i 2 5) 0) ())    ((let loop ((t 0)) 0) ())
+           ((do ((t 0 (+ t 1))) ((>= t iters)) 0)                               ((not (>= 0 iters))))
+           ((do ((t 0 (+ t 1))) ((not (< t iters)) t) 0)                        ((< 0 iters)))
+           ((do ((t 0 (+ t 1)) (d 1.0 (* 0.5 d))) ((or (= t iters) (< d 0.001))) 0) ((not (= 0 iters))))
+           ((do ((t 0 (+ t 1)) (d w (* 0.5 d))) ((not (and (< t 9) (> d tol)))) 0) ((> w tol)))
+           ((do ((t 0 (+ t 1)) (go #t (> t tol))) ((not go)) 0)                 ())
+           ((do ((t 9 (- t 1))) ((= t 0)) 0)                                    ())
+           ((do ((t 9 (- t 1))) ((> t 0)) 0) #f)
+           ((do ((t 0 (+ t 1))) ((done? t)) 0) #f)
+           ((do ((t (read) (+ t 1))) ((= t 9)) 0) #f)
+           ((do ((t 0 (+ t 1))) ((or (>= t 0) (> w tol))) 0) #f)
+           ((if (> t 0) 1 2) #f))])
+  (unless (equal? (first-round (car c)) (cadr c))
+    (printf "NG: the first round of ~s: ~s\n" (car c) (first-round (car c))) (exit 1)))
+;; .. where it is known what a variable is that the loop does not bind
+(for ([c '((((go . #t)) ((not (>= 0 iters)))) (((go . #f)) #f) (((go . (< 0 q)) (iters . 4)) ((< 0 q))))])
+  (define found (first-round '(do ((t 0 (+ t 1))) ((or (>= t iters) (not go))) (set! go #f)) (car c)))
+  (unless (equal? found (cadr c)) (printf "NG: the first round with ~s: ~s\n" (car c) found) (exit 1)))
+;; .. and a context that reads one element, in a loop that ends by a condition.  Where nobody can say whether that has a round
+;; the element stays where it is; so it does where the test reads one, which may not be there if the loop is not come to.
+(for ([c '((((t 0 (+ t 1))) (>= t iters)                                       ((not (>= 0 iters)) (< 0 q)))
+           (((t 0 (+ t 1)) (d 1.0 (* 0.5 d))) (or (= t iters) (< d 0.001))      ((not (= 0 iters)) (< 0 q)))
+           (((t 0 (+ t 1))) (done? t)                                           ())
+           (((t 0 (+ t 1))) (> t (vector-ref w 0))                              ()))])
+  (define found (tests-of '(* (vector-ref w 0) (array-sum (* (row x j) resid))) (lambda (sweep) `(do ,(car c) (,(cadr c)) (range-for (k q) ,(last sweep))))))
+  (unless (equal? found (caddr c)) (printf "NG: the tests with the loop ~s: ~s\n" (cons 'do c) found) (exit 1)))
+;; .. be it by a variable that a let gives a value first.  In the later rounds of a range-for that is another one.
+(define (until-still sweep) `(do ((t 0 (+ t 1))) ((or (>= t iters) (not go))) (set! go #f) ,(last sweep)))
+(for ([c `((,(lambda (sweep) `(let ((go #t)) ,(until-still sweep)))                    ((not (>= 0 iters))))
+           (,(lambda (sweep) `(let ((go (> (vector-ref w 0) 1.0))) ,(until-still sweep))) ())
+           (,(lambda (sweep) `(let ((go #t)) (range-for (u q) ,(until-still sweep))))  ())
+           (,(lambda (sweep) `(range-for (u q) (let ((go #t)) ,(until-still sweep))))  ((< 0 q) (not (>= 0 iters)))))])
+  (define found (tests-of '(* (vector-ref w 0) (array-sum (* (row x j) resid))) (car c) (seteq 'go)))
+  (unless (equal? found (cadr c)) (printf "NG: the tests with the let of ~s: ~s\n" ((car c) '(0)) found) (exit 1)))
 
 ;; matrix scratch: T tasks share one design matrix; resid is (T n),
 ;; read row-wise in the context and updated row-wise by row-dec!. The
@@ -219,6 +265,23 @@
   (printf "NG: squared-norm context refused\n") (exit 1))
 
 
+;; an intercept, which has a round of its own beside the coordinates: the sums of the columns are its kernel, and the
+;; squared norm rides on the sum of the residual, too
+(define sweep-icpt
+  `(range-for (sweep iters)
+     (let ((d (* 0.25 (array-sum resid))))
+       (array-dec! resid d))
+     ,(last sweep-rss)))
+(define derived-icpt (incrementalize sweep-icpt 'resid (cons '(resid (n)) dims)))
+(unless derived-icpt (printf "NG: an intercept refused\n") (exit 1))
+;; the number of the elements is the sum of ones, and no vector of those is made
+(unless (and (pair? (walk-collect (lambda (e) (equal? e '(* 1.0 n))) derived-icpt)) (null? (walk-collect (lambda (e) (equal? e '(make-vector n 1.0))) derived-icpt)))
+  (printf "NG: the kernel of an intercept: ~s\n" derived-icpt) (exit 1))
+;; .. but for a context that needs them: the sum of some elements
+(unless (pair? (walk-collect (lambda (e) (equal? e '(make-vector n 1.0)))
+                             (incrementalize '(range-for (t iters) (array-dec! resid (* 0.5 (array-sum (slice resid 0 2))))) 'resid '((resid (n))))))
+  (printf "NG: a part of the ones\n") (exit 1))
+
 (define (program body)
   `((define (soft-threshold z g)
       (cond ((> z g) (- z g))
@@ -249,6 +312,8 @@
 (define derived-prog (program (list derived)))
 (define rss-naive (program (list sweep-rss)))
 (define rss-derived (program (list derived-rss)))
+(define icpt-naive (program (list sweep-icpt)))
+(define icpt-derived (program (list derived-icpt)))
 
 ;; the kernel is read by row: its first index is the direction of the update, and the
 ;; second the coordinate of the context, which is where a context along another matrix has its own
@@ -295,6 +360,12 @@
 (define b3 (run-oracle m-derived))
 (define a4 (run-oracle rss-naive))
 (define b4 (run-oracle rss-derived))
+(define a5 (run-oracle icpt-naive))
+(define b5 (run-oracle icpt-derived))
+;; (squares of squares: more digits than a number has)
+(define (as-near? a b)
+  (define-values (xs ys) (values (map string->number (string-split a)) (map string->number (string-split b))))
+  (and (= (length xs) (length ys) 7) (andmap (lambda (x y) (< (abs (- x y)) 1e-12)) xs ys)))
 ;; the derivation must really have hoisted the kernel: the derived
 ;; program contains a Gram fill (a sum of (row x)*(row x)) and no longer
 ;; reads resid inside the sweeps
@@ -319,6 +390,9 @@
   [(not (equal? a4 b4))
    (printf "NG: squared-norm outputs differ\n  naive:   ~a  derived: ~a"
            a4 b4) (exit 1)]
+  [(not (as-near? a5 b5))
+   (printf "NG: the outputs with an intercept differ\n  naive:   ~a  derived: ~a"
+           a5 b5) (exit 1)]
   [(not gram-hoisted?)
    (printf "NG: no hoisted Gram kernel in the derived program\n") (exit 1)]
   [(not sweep-free-of-resid?)

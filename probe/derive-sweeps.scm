@@ -1,5 +1,6 @@
 ;; Functions with more to them than one descent: two sweeps in a round, sweeps along two
-;; matrices, a descent in the arms of a test or in a loop that starts it again.  --derive
+;; matrices, a descent in the arms of a test or in a loop that starts it again, be that a loop
+;; that counts or one that goes on until something holds.  --derive
 ;; differences every one of them (rewrite-derive.scm), each part under a test of its own: the
 ;; sizes below are such that all hold, that only some do, and that none does.
 
@@ -53,6 +54,24 @@
               (vector-set! b j new)
               (do ((i 0 (+ i 1))) ((= i n)) (vector-set! r i (- (vector-ref r i) (* (- new old) (vector-ref x (+ (* j n) i)))))))))))
     (do ((j 0 (+ j 1))) ((= j p)) (vector-set! betas (+ (* l p) j) (vector-ref b j)))))
+
+;; from Y again with half the penalty, until that is small; each descent until nothing moves.  Every step asks for the
+;; product with the row LEAD, too, which has to be there if the loops have a round, and only then.
+(define (halved x y r b lead lam rounds n p)
+  (with-arrays ((x (p n)) (r (n)) (b (p)))
+    (do ((l lam (* 0.5 l))) ((< l 0.0625))
+      (do ((i 0 (+ i 1))) ((= i n)) (vector-set! r i (vector-ref y i)))
+      (do ((j 0 (+ j 1))) ((= j p)) (vector-set! b j 0.0))
+      (do ((t 0 (+ t 1)) (moving #t moving)) ((or (>= t rounds) (not moving)))
+        (set! moving #f)
+        (do ((j 0 (+ j 1))) ((= j p))
+          (let ((rho 0.0) (other 0.0) (old (vector-ref b j)))
+            (do ((i 0 (+ i 1))) ((= i n)) (set! rho (+ rho (* (vector-ref x (+ (* j n) i)) (vector-ref r i)))))
+            (do ((i 0 (+ i 1))) ((= i n)) (set! other (+ other (* (vector-ref x (+ (* lead n) i)) (vector-ref r i)))))
+            (let ((new (soft (+ old (* 0.0625 (- rho (* 0.25 other)))) l)))
+              (if (not (= new old)) (set! moving #t))
+              (vector-set! b j new)
+              (do ((i 0 (+ i 1))) ((= i n)) (vector-set! r i (- (vector-ref r i) (* (- new old) (vector-ref x (+ (* j n) i)))))))))))))
 
 ;; one descent or another
 (define (either x z r b c lam rounds n p q)
@@ -115,13 +134,14 @@
   (let ((x (make-vector (* n p) 0.0)) (z (make-vector (* n q) 0.0)) (y (make-vector n 0.0))
         (lams (vector 0.5 0.125)) (betas (make-vector (* 2 p) 0.0)) (active (make-vector p 0)))
     (fill! x (* n p) 7 3) (fill! z (* n q) 5 1) (fill! y n 4 2)
-    (do ((k 0 (+ k 1))) ((= k 8))
+    (do ((k 0 (+ k 1))) ((= k 11))
       (let ((r (vector-copy y)) (b (make-vector p 0.0)) (c (make-vector q 0.0)))
         (vector-set! b 0 0.25)
         (cond ((= k 0) (two-blocks x z r b c 0.125 2 n p q)) ((= k 1) (active-set x r b active 0.125 2 n p))
               ((= k 2) (path x y r b lams betas 2 n p 2)) ((= k 3) (either x z r b c 0.0 2 n p q))
               ((= k 4) (either x z r b c 0.125 2 n p q)) ((= k 5) (either x z r b c 0.5 2 n p 0))
-              ((= k 6) (in-turn x z r b c 0.125 2 n p q)) (else (there-and-back x r b 2 n p)))
+              ((= k 6) (in-turn x z r b c 0.125 2 n p q)) ((= k 7) (there-and-back x r b 2 n p))
+              ((= k 8) (halved x y r b 1 0.25 3 n p)) ((= k 9) (halved x y r b 1 0.25 0 n p)) (else (halved x y r b 1000000000 0.03125 3 n p)))
         (display k) (show " b" b p) (show "  c" c q) (show "  r" r n)))
     (show "betas" betas (* 2 p))))
 (define (main) (try 7 3 2) (try 5 3 6) (try 2 4 3) 0)

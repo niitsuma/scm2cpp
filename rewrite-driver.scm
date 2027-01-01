@@ -29,10 +29,10 @@
 ;;;; refuse rather than half-fire: a failed lowering leaves its fill
 ;;;; exactly as written.
 
-(require (only-in (file "rewrite-incremental.scm") incrementalize free-symbols)
+(require (only-in (file "rewrite-incremental.scm") incrementalize free-symbols bound-to unchanged)
          (only-in (file "sexp-walk.scm") subst walk-collect)
          (only-in (file "rewrite-precompute.scm")
-                  precompute-const table-subset-plan apply-table-merge
+                  precompute-const table-subset-plan apply-table-merge read-entries
                   dead-fill-plan)
          (only-in (file "rewrite-normalize.scm")
                   collect-fill-defs after-fill inline-normalize normalize-fold)
@@ -87,19 +87,19 @@
   (define (read-in? v es) (for/or ([e es]) (and (not (set-member? (binders e) v)) (positive? (mentions v e)))))
   (define (sweep? s) (match s [`(,(or 'range-for 'do) . ,_) #t] [`(let ,(? symbol?) . ,_) #t] [_ #f]))
   ;; the statements SS differenced together, as (BLOCK TESTS PAYS), or #f
-  (define (block ss v after)
+  (define (block ss v after firsts)
     (define tests '()) (define pays '())
     (define new
-      (incrementalize (match ss [(list s) s] [_ `(begin ,@ss)]) v shapes #:changing changing
+      (incrementalize (match ss [(list s) s] [_ `(begin ,@ss)]) v shapes #:changing changing #:firsts firsts
                       #:restore? (match (restore? v) ['auto (read-in? v after)] [r r])
                       #:only-if (lambda (ts) (set! tests ts)) #:pays-if (lambda (ts) (set! pays ts))))
     (define (cost ss) (program-cost ss shapes '() #:loops #t))
     (and new (set-empty? (set-intersect (free-symbols pays) changing)) (not (outgrows? (cost (list new)) (cost ss)))
          (list new tests pays)))
-  (define (differenced ss after)
+  (define (differenced ss after firsts)
     (and (sweep? (car ss))
          (for/or ([v (if (list? v) v (list v))])
-           (define one (block (list (car ss)) v (append (cdr ss) after)))
+           (define one (block (list (car ss)) v (append (cdr ss) after) firsts))
            ;; the sweeps of V that come next, with nothing between them that has to do with V, and what stands behind them
            (define rows
              (let loop ([k 1] [more (cdr ss)])
@@ -110,7 +110,7 @@
                                       [else '()])])))
            (define together
              (and one (for/or ([k (reverse rows)])
-                        (define all (block (take ss k) v (append (drop ss k) after)))
+                        (define all (block (take ss k) v (append (drop ss k) after) firsts))
                         (and all (equal? (caddr all) (caddr one)) (cons all (drop ss k))))))
            (match (or together (and one (cons one (cdr ss))))
              [(cons (list new tests pays) more) (only-if tests) (pays-if pays) (cons new more)]
@@ -120,27 +120,30 @@
 ;; STMTS with the first statement that F has another for replaced by that one,
 ;; or #f.  The statements of a let, a begin or a with-arrays are offered after
 ;; the form itself, and if LOOPS? so are those of a loop and the arms of a test.  F is given the list that
-;; starts with the statement and what runs after that, and gives the list in its place, or #f.
-(define (first-rewritten stmts f [after '()] #:loops? [loops? #f])
+;; starts with the statement, what runs after that, and FIRSTS, what variables are whenever one comes to it, and
+;; gives the list in its place, or #f.
+(define (first-rewritten stmts f [after '()] [firsts '()] #:loops? [loops? #f])
   (match stmts
     ['() #f]
     [(cons s more)
      (define later (append more after))
-     (define (inside head ss [later later]) (let ([new (first-rewritten ss f later #:loops? loops?)]) (and new (append head new))))
+     (define (inside head ss [later later] [firsts firsts]) (let ([new (first-rewritten ss f later firsts #:loops? loops?)]) (and new (append head new))))
+     (define (in-round xs head ss) (inside head ss (cons s later) (bound-to xs #f (unchanged firsts s))))
      ;; an arm, or another place for one statement
      (define (arm e) (let ([new (inside '() (list e))]) (and new (match new [(list e) e] [_ `(begin ,@new)]))))
-     (cond [(f stmts after)]
+     (cond [(f stmts after firsts)]
            [(match s
-              [`(,(or 'let 'with-arrays) ,(? list? bs) ,ss ...) (inside (list (car s) bs) ss)]
+              [`(let ,(and bs `((,xs ,vs) ...)) ,ss ...) (inside (list 'let bs) ss later (bound-to xs vs firsts))]
+              [`(with-arrays ,ds ,ss ...) (inside (list 'with-arrays ds) ss)]
               [`(begin ,ss ...) (inside '(begin) ss)]
               [(? (lambda (_) (not loops?))) #f]
-              [`(,(or 'do 'let) ,bs ,(? list? x) ,ss ...) (inside (list (car s) bs x) ss (cons s later))]
-              [`(range-for ,b ,ss ...) (inside (list (car s) b) ss (cons s later))]
+              [(or `(do ,(and bs `((,xs . ,_) ...)) ,x ,ss ...) `(let ,(? symbol? bs) ,(and x `((,xs . ,_) ...)) ,ss ...)) (in-round xs (list (car s) bs x) ss)]
+              [`(range-for ,b ,ss ...) (in-round (list (car b)) (list 'range-for b) ss)]
               [`(,(or 'when 'unless) ,c ,ss ...) (inside (list (car s) c) ss)]
               [`(if ,c ,a ,b) (cond [(arm a) => (lambda (a) `(if ,c ,a ,b))] [(arm b) => (lambda (b) `(if ,c ,a ,b))] [else #f])]
               [_ #f])
             => (lambda (new) (cons new more))]
-           [(first-rewritten more f after #:loops? loops?) => (lambda (new) (cons s new))]
+           [(first-rewritten more f after (unchanged firsts s) #:loops? loops?) => (lambda (new) (cons s new))]
            [else #f])]))
 
 ;; ---- the fills that say what an array is ----
@@ -226,7 +229,18 @@
 ;; the driver may offer it every statement every round without
 ;; re-hoisting the builds it already emitted.
 (define (try-precompute stmts [shapes '()] [changing (seteq)] [only-if void])
-  (first-rewritten stmts (lambda (ss after) (let ([new (and (pair? (car ss)) (precompute-const (car ss) shapes changing only-if))]) (and new (cons new (cdr ss)))))))
+  (first-rewritten stmts (lambda (ss after firsts) (let ([new (and (pair? (car ss)) (precompute-const (car ss) shapes changing only-if firsts))]) (and new (cons new (cdr ss)))))))
+
+;; ---- what a table has already ----
+
+;; A fold behind the fill of a table that has it, in the same list of statements, is read from there
+(define (try-entry stmts shapes)
+  (define defs (whole-fills stmts shapes))
+  (first-rewritten stmts #:loops? #t
+                   (lambda (ss after firsts)
+                     (for/or ([d defs] #:when (fill-of? (car ss) (list (car d))))
+                       (define more (read-entries (cdr ss) d shapes))
+                       (and (not (equal? more (cdr ss))) (cons (car ss) more))))))
 
 ;; ---- normalization + lag lowering on a fill element ----
 
@@ -483,6 +497,7 @@
            => (lambda (s) (fire 'differencing s))]
           [(try-merge stmts outs shapes) => (lambda (s) (fire 'merge s))]
           [(try-precompute stmts (declared stmts shapes) changing only-if) => (lambda (s) (fire 'precompute s))]
+          [(try-entry stmts (declared stmts shapes)) => (lambda (s) (fire 'entry s))]
           [(try-prefix stmts base-exts outs dims sizes)
            => (lambda (s) (fire 'prefix s))]
           [(try-lower stmts base-exts outs dims sizes)

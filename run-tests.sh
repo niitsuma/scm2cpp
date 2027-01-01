@@ -645,7 +645,10 @@ kernel_shows() {   # what the translator's log and the C++ must show
         derive-spellings)
             [ $round = plain ] || need "a spelling is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 11 ] || return;;
         derive-sweeps)
-            [ $round = plain ] || need "a sweep is not derived" [ "$(grep '^derive: ' "$f.log" | grep -o differencing | wc -l)" = 8 ] || return;;
+            [ $round = plain ] || need "a sweep is not derived" [ "$(grep '^derive: ' "$f.log" | grep -o differencing | wc -l)" = 9 ] || return
+            [ $round = plain ] || need "a table is made again" [ "$(grep -c '^derive: \(path\|halved\): .* precompute merge ' "$f.log")" = 2 ] || return;;
+        derive-steps)
+            [ $round = plain ] || need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 8 ] || return;;
         changepoint)
             n=5; [ $round = tables ] || n=0
             need "the sums are not table reads under -I alone" [ "$(grep -c '^range-fold: ' "$f.log")" = $n ] || return;;
@@ -783,8 +786,12 @@ kernel derive-traps "plain derive blas cublas" 'plain: differencing matmul guard
 # One descent in eleven spellings, each of which has to be derived.
 kernel derive-spellings "plain derive blas cublas" 'with-do: raise differencing matmul guard$'
 # Two sweeps in a function, along one matrix or two, in the arms of a test and in a loop that starts the
-# descent again: eight of them in six functions, and the tables of PATH stand in front of its loop.
+# descent again: nine of them in seven functions, and the tables of PATH and HALVED stand in front of
+# their loops.
 kernel derive-sweeps "plain derive blas cublas" 'path: raise differencing precompute merge matmul guard$'
+# Backwards, by numbers that are computed, with an intercept, a row or a vector that has a step of its own; the
+# squared norm that NORMED divides by comes from the diagonal of the table.
+kernel derive-steps "plain derive blas cublas" 'normed: raise differencing entry matmul guard$'
 
 # ---- the -M wrappers, from Python ----
 # The Python path runs where numpy is: the moving-average covariance

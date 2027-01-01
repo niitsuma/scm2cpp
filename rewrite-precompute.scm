@@ -1,5 +1,5 @@
 #lang racket
-;;;; Two generic improvement rules, factored out of the derivation in
+;;;; Three generic improvement rules, factored out of the derivation in
 ;;;; rewrite-incremental.scm so they can fire anywhere, not only on the
 ;;;; expression that finite differencing happens to create.
 ;;;;
@@ -22,19 +22,24 @@
 ;;;; substitution: a map from the big table's index variables onto the
 ;;;; small one's that sends one defining expression to the other.
 ;;;;
-;;;; Both rules are cost-gated by construction rather than by a separate
-;;;; check: rule 1 only fires on expressions containing a fold, so one
+;;;; Rule 3, read-entries: a fold that is an entry of a table which is there
+;;;; already is read from it: the squared norm x_j . x_j that a step divides
+;;;; by, where G stands, is G[j,j], and no table is built for it.
+;;;;
+;;;; The rules are cost-gated by construction rather than by a separate
+;;;; check: rules 1 and 3 only fire on expressions containing a fold, so one
 ;;;; O(extent) reduction per visit becomes one read; rule 2 only ever
 ;;;; deletes a table.  Under the fixpoint driver (see the design note)
-;;;; these two alternate with normalization until nothing fires.
+;;;; these alternate with normalization until nothing fires.
 
 (require (only-in (file "rewrite-incremental.scm")
-                  coordinates free-symbols pure? pure-heads may-not-run? tests-for-early)
-         (only-in (file "out-of-sight.scm") written-vars binders has-value?)
+                  coordinates free-symbols pure? pure-heads parts-in tests-for-early axis-length one-number?)
+         (only-in (file "out-of-sight.scm") written-vars binders has-value? only-a-value?)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
 (provide precompute-const const-candidates
          table-subset-plan apply-table-merge
+         read-entries
          dead-fill-plan)
 
 ;; ---------------- rule 1: hoisting const folds ----------------
@@ -82,14 +87,15 @@
 ;; of the differencing pass, with const-ness in place of linearity.
 ;;
 ;; The cost gate rides along: a candidate only counts when some
-;; enclosing loop coordinate is not one of its own axes, so the fold
+;; enclosing loop is not one over its own axes, so the fold
 ;; really is re-evaluated across iterations the table would absorb.
 ;; Without it the rule re-hoists every table build it just emitted --
 ;; the build loop's fold has exactly its own coordinates -- and the
 ;; driver would never stop.
 ;;
-;; Each has the tests with it that its table needs (tests-for-early).
-(define (const-candidates loop [shapes '()] [changing (seteq)])
+;; Each has the tests with it that its table needs (tests-for-early), and is a number: in (scale (array-sum y) d),
+;; with an array D, the sum may have a name and not the whole.
+(define (const-candidates loop [shapes '()] [changing (seteq)] [firsts '()])
   (define written (written-vars loop))
   ;; an array that LOOP declares, a with-arrays right inside the let that binds
   ;; it, has no shape where the table would stand
@@ -100,31 +106,25 @@
   (define (redundant? e outer)
     (let ([fv (free-symbols e)])
       (ormap (lambda (o) (not (set-member? fv o))) outer)))
-  (define (go e loops tested?)
+  (define (go e loops tested? firsts)
     (define tests
-      (and (const-admissible? e written bound coords)
+      (and (const-admissible? e written bound coords) (one-number? e shapes)
            (redundant? e (map car loops))
            (tests-for-early e loops tested? (set->list (free-symbols e)) coords shapes changing)))
-    (if tests
-        (list (cons e tests))
-        (match e
-          [`(range-for (,(? symbol? i) ,ns ...) ,body ...)
-           (append-map (lambda (b) (go b (cons (cons i ns) loops) tested?)) body)]
-          [(? list?) (append-map (lambda (b) (go b loops (or tested? (may-not-run? e)))) e)]
-          [_ '()])))
-  (remove-duplicates (go loop '() #f) #:key car))
+    (if tests (list (cons e tests)) (append-map (lambda (p) (apply go p)) (parts-in e loops tested? firsts))))
+  (remove-duplicates (go loop '() #f firsts) #:key car))
 
 ;; Hoist every candidate: scalars (no coordinate) become let bindings,
 ;; the rest become tables built by one loop nest per axis.  Returns #f
 ;; when nothing qualifies, else the rewritten block; ONLY-IF is given the
-;; tests that it needs.
-(define (precompute-const loop [shapes '()] [changing (seteq)] [only-if void])
+;; tests that it needs.  FIRSTS are what variables are where LOOP stands.
+(define (precompute-const loop [shapes '()] [changing (seteq)] [only-if void] [firsts '()])
   (define coords (coordinates loop))
   ;; one axis per coordinate name: emitted code reuses binder symbols
   ;; across sibling loops, and a duplicated axis would square or cube
   ;; the table while only its diagonal is ever touched
   (define order (remove-duplicates (loop-coord-order loop)))
-  (define found (const-candidates loop shapes changing))
+  (define found (const-candidates loop shapes changing firsts))
   (define cands (map car found))
   (define (axes-of c)
     (filter (lambda (i) (set-member? (free-symbols c) i)) order))
@@ -222,6 +222,28 @@
                           (list-ref as (index-of sidx (cdr (assq b sig))))))]
          [_ x]))
      e)))
+
+;; ---------------- rule: an entry of a table that is there ----------------
+
+;; E with each fold in it that the table T has, T = ELEM for all its indices IS, read from that: the norm of a row
+;; is on the diagonal of the Gram matrix, whatever number the row has.  An index of T is the number of a row, or a
+;; column, as long as the axis of T, so the one that is asked for is in T, too.
+(define (read-entries e def shapes)
+  (match-define (list t is ns elem) def)
+  ;; the indices for which P is E, with those that are known; + and * in any order
+  (define (indices p e known)
+    (define (both a b c d) (let ([half (indices a c known)]) (and half (indices b d half))))
+    (match* (p e)
+      [((? (lambda (p) (memq p is))) _) (match (assq p known) [(cons _ found) (and (equal? found e) known)] [_ (cons (cons p e) known)])]
+      [((list (and h (or '+ '*)) a b) (list h2 c d)) #:when (eq? h h2) (or (both a b c d) (both a b d c))]
+      [((cons a b) (cons c d)) (both a b c d)]
+      [(_ _) (and (equal? p e) known)]))
+  (define (read e)
+    (define found (and (pair? e) (eq? (car e) (car elem)) (only-a-value? e) (indices elem e '())))
+    (if found `(array-ref ,t ,@(for/list ([i is]) (cdr (assq i found)))) e))
+  (if (and (pair? elem) (memq (car elem) fold-heads) (andmap (lambda (i n) (equal? (axis-length i elem shapes) n)) is ns))
+      (tree-map read e)
+      e))
 
 ;; ---------------- rule: dropping dead fills ----------------
 

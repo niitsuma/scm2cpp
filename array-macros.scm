@@ -34,10 +34,10 @@
 ;;                                       numpy's a[lo1:hi1, ...].sum()
 ;;       (array-dot u v)                 = (array-sum (* u v))
 ;;       (array-set! y e)                y = e, elementwise
-;;       (array-inc! y e)                y += e, elementwise
-;;       (array-dec! y e)                y -= e, elementwise
-;;       (array-mul! y e)                y *= e, elementwise; e an array
-;;       (array-div! y e)                y /= e  expression or a scalar
+;;       (array-inc! y e)                y += e, elementwise; here, too,
+;;       (array-dec! y e)                y -= e  e is an array expression
+;;       (array-mul! y e)                y *= e  or a scalar, which is the
+;;       (array-div! y e)                y /= e  same for all elements
 ;;       (array-gather! dst src idx)     dst[i] = src[idx[i]] -- numpy's
 ;;                                       dst = src[idx]. Iterations are
 ;;                                       independent, so -P omp can run
@@ -483,14 +483,14 @@
     [`(,(or 'matmul 'contract) . ,_) #:when (dims y) (update-by-product set y e)]
     [_ (update-all set y e stem)]))
 
-;; each element of Y is given that of E, or, by *= and /=, the number E
+;; each element of Y is given that of E, or is changed by the number E
 (define (update-all set y e stem)
   (define sized				; the one that says how many
     (match* ((rank y) (rank e))
       [((or 1 #f) 1) (lambda (y e) (first (arrays-in e)))]
       [(#f _) #f]
       [(r r) (lambda (y e) y)]
-      [(_ #f) #:when (and (scaling? set) (number-like? e)) (lambda (y e) y)]
+      [(_ #f) #:when (and (operator set) (number-like? e)) (lambda (y e) y)]
       [(_ _) (error (format "~a: ~a is not given an array of its shape" set y) e)]))
   (and sized
        (numbers-first (root y) (list y e)
@@ -839,9 +839,9 @@
        (define new (for/list ([i (hash-ref store idx)]) (vector-ref (hash-ref store from) i)))
        (for ([x new] [i (in-naturals)]) (give! to (list i) (op-of 'array-set!) x))]
       [`(,(and set (or 'row-inc! 'row-dec! 'col-inc! 'col-dec!)) ,a ,js ... ,e)
-       (match-define (table (list n) at) (m e))
-       (for ([k n])
-	 (give! a (if (memq set '(row-inc! row-dec!)) (append (map m js) (list k)) (cons k (map m js))) (op-of set) (at (list k))))]
+       (define-values (row? x) (values (memq set '(row-inc! row-dec!)) (m e)))
+       (for ([k ((if row? last first) (dims-of a))])
+	 (give! a (if row? (append (map m js) (list k)) (cons k (map m js))) (op-of set) (if (table? x) ((table-at x) (list k)) x)))]
       [`(,set ,a ,e)
        (define x (m e))
        (for ([ix (indices (dims-of a))]) (give! a ix (op-of set) (if (table? x) ((table-at x) ix) x)))]
@@ -882,6 +882,8 @@
 		(u (matmul s u)) (g (contract (k) (i j) (g k i) (g j k))) (u (matmul s (scale (vector-ref u 3) v))))])
     (check-computed `(,set ,@y+e)))
   (for ([form '((array-mul! u 2.0) (array-div! x (array-ref w 0)) (array-mul! t (+ 1.0 (array-ref w 1)))
+		(array-inc! u 2.0) (array-dec! x (array-ref w 0)) (array-dec! u (* 0.5 (array-sum u))) (array-inc! t (+ 1.0 (array-ref t 0 0 0)))
+		(row-dec! x 1 2.0) (row-inc! t 2 1 (array-ref t 2 1 0)) (col-inc! x 1 (array-sum w)) (col-dec! t 1 4 (- (array-ref u 0) 1.0))
 		(array-set! x 1 2 5.0) (array-inc! t 1 0 (- c 1) (array-sum u)) (array-div! g 0 0 (array-dot u v))
 		(row-inc! x 2 w) (row-dec! x (- n 1) (scale 3.0 (row y 0))) (col-inc! x 1 u) (col-dec! g 0 (+ w 1.0))
 		(row-inc! t 2 1 (scale 0.5 (row r 0 1))) (col-dec! t 1 4 (+ w (col r 0 0)))

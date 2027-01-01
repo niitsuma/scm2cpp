@@ -12,8 +12,10 @@
 ;; functions with loops in them: one on columns gathered by an index set
 ;; that repeats every other round (memoised by the set), one on X and y
 ;; themselves at a column that cycles (memoised by the column); BUMP
-;; writes, and is called as written.  Integer data, so every side prints
-;; the same digits.
+;; writes, and is called as written.  In FADING, what the call is given is
+;; changed after it has been filled, and in TURNING it is filled out of what
+;; it has in it: nothing may be looked up there.  Integer data, so every side
+;; prints the same digits.
 (define (subsets x z y idx xk zk gk gz gy gw out rounds n p q)
   (let ((k 0) (tot 0.0))
     (do ((t 0 (+ t 1))) ((= t rounds))
@@ -144,6 +146,26 @@
       (vector-set! out t tot))
     tot))
 
+;; an array that is filled, and then changed in the loop that asks for what depends on it
+(define (norm v n)
+  (let ((s 0.0))
+    (do ((i 0 (+ i 1))) ((= i n)) (set! s (+ s (* (exact->inexact (+ i 1)) (vector-ref v i)))))
+    s))
+(define (fading y v out rounds n)
+  (with-arrays ((y (n)) (v (n)))
+    (do ((t 0 (+ t 1))) ((= t 2))
+      (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (vector-ref y i)))
+      (do ((k 0 (+ k 1))) ((= k rounds))
+        (vector-set! out k (norm v n))
+        (vector-set! v k (* 2.0 (vector-ref v k)))))))
+;; .. and one of the function itself that each round makes of what it was
+(define (turning out rounds n)
+  (let ((v (make-vector n 1.0)))
+    (with-arrays ((v (n)))
+      (do ((k 0 (+ k 1))) ((= k rounds))
+        (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (- 1.0 (vector-ref v i))))
+        (vector-set! out k (norm v n))))))
+
 (define (main)
   (let ((n 6) (p 3) (q 4) (rounds 5))
     (let ((x (vector 1.0 2.0 -1.0  0.0 1.0 3.0  -2.0 1.0 1.0  1.0 -1.0 2.0  3.0 0.0 -1.0  1.0 1.0 1.0))
@@ -186,5 +208,10 @@
       (display (vector-ref tick 0)) (newline)
       (do ((j 0 (+ j 1))) ((= j 6)) (display (vector-ref out2 j)) (display " "))
       (newline)
-      (display (memo-columns x2 out2 6 6 3)) (newline))
+      (display (memo-columns x2 out2 6 6 3)) (newline)
+      (fading y2 xr out2 6 6)
+      (do ((j 0 (+ j 1))) ((= j 6)) (display (vector-ref out2 j)) (display " "))
+      (turning out2 6 6)
+      (do ((j 0 (+ j 1))) ((= j 6)) (display (vector-ref out2 j)) (display " "))
+      (newline))
     0))

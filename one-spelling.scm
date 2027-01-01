@@ -156,9 +156,19 @@
 ;; ---- loops ----
 
 ;; F with each loop that counts as (do ((i 0 (+ i 1))) ((= i N)) ..): a range-for, one from 1, one whose end is
-;; written by another comparison, and one that counts down if the order of its rounds makes no difference.
+;; written by another comparison, and one that counts down.  Where the order of its rounds makes a difference the index
+;; of that becomes N - 1 - i, and one from 1 that ends nobody knows where has N - 1 rounds and the index i + 1; but
+;; this is done to those alone that go over the rows of a matrix.
 ;; Where a loop has a result, that stands after it, and what is no statement is gone.
 (define (loops-from-0 f never)
+  (define matrices
+    (for*/seteq ([e (walk-collect pair? f)] [d (match e [`(with-arrays ,(? list? ds) . ,_) ds] [_ '()])] #:when (pair? (cdr (cadr d)))) (car d)))
+  ;; do the statements SS go along a row, or a column, whose number has I in it?  By a loop, or by a form for one.
+  (define (row-number? i ss)
+    (define (by-number? reads e) (match e [`(,(? (lambda (h) (memq h reads))) ,(? symbol? a) ,is ...) (and (set-member? matrices a) (sexp-has? is (list i)))] [_ #f]))
+    (for/or ([e (walk-collect pair? ss)])
+      (or (by-number? '(row col) e)
+          (and (memq (car e) '(do range-for)) (ormap (lambda (x) (by-number? '(vector-ref array-ref) x)) (walk-collect pair? e))))))
   (define (extents ds) (filter (lambda (n) (not (sexp-has? n (set->list never)))) (append-map cadr ds)))
   ;; the shapes that the statements ES say whatever happens
   (define (said es)
@@ -178,8 +188,10 @@
          [(list N k end down?)
           (define ss (map (lambda (s) (moved s i k)) body))
           (define round (assignments ss))
-          (cond [(or (and down? (not (and round (by-themselves? round i)))) (and (sexp-has? results (list i)) (not (pure? end)))) loop]
-                [else (let-of '() `((do ((,i 0 (+ ,i 1))) ((= ,i ,N)) ,@(or round ss)) ,@(with-names (lambda (x) (and (eq? x i) end)) results)))])]
+          (define turned? (and down? (not (and round (by-themselves? round i)))))
+          (define (with-i e es) (with-names (lambda (x) (and (eq? x i) e)) es))
+          (cond [(or (and (or turned? (not (or (zero? k) (count? N)))) (not (row-number? i ss))) (and (sexp-has? results (list i)) (not (pure? end)))) loop]
+                [else (let-of '() `((do ((,i 0 (+ ,i 1))) ((= ,i ,N)) ,@(if turned? (with-i (minus (minus N 1) i) ss) (or round ss))) ,@(with-i end results)))])]
          [_ loop])]
       [`(,(and h (or 'for/sum 'for*/sum 'range-sum)) ,clauses ,v) `(,h ,clauses ,(plain-value v))]
       [new new])))
@@ -226,7 +238,7 @@
 ;; The rounds of (do ((I FROM STEP)) (TEST ..) ..), or #f: (N K END DOWN?).  There are N, in the
 ;; one of the number R, 0 .. N-1, I is R + K, and END when the loop is over; DOWN? it goes from
 ;; the last to the first.  (COUNT? N): N is never below 0, nor a fraction.  Every comparison says
-;; where the loop ends then; where that is not known (= I N) alone does.
+;; where the loop ends then; where that is not known (= I N) alone does, from 1 as from 0.
 (define (rounds-of i from step test count?)
   (define (comparison t)
     (match t
@@ -248,7 +260,7 @@
        [(0 '>) (rounds (less-one n) 0 (less-one n) #f)]
        [(1 '>) (rounds n 1 `(+ ,n 1) #f)]
        [(1 '>=) (rounds (one-more n) 1 n #f)]
-       [(1 '=) (rounds (one-more n) 1 n #f)]
+       [(1 '=) (list (or (one-more n) `(- ,n 1)) 1 n #f)]
        [(_ _) #f])]
     [`(,(or `(- ,(== i eq?) 1) `(+ ,(== i eq?) -1) `(+ -1 ,(== i eq?))) ,last (,h ,(== i eq?) ,end))
      (match* (h end)
@@ -449,8 +461,20 @@
   (check-spelled (do ((i 0 (+ i 1))) ((not (< i n)) i) (vector-set! r i 0.0)) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! r i 0.0)) n)
   (check-spelled (let loop ((i (- n 1))) (when (>= i 0) (vector-set! r i (* 2.0 (vector-ref r i))) (loop (- i 1))))
                  (do ((i 0 (+ i 1))) ((= i n)) (vector-set! r i (* 2.0 (vector-ref r i)))))
+  ;; ... over the rows of a matrix, where the order matters, by the index N - 1 - i; from 1 to an end that may be below it
+  (check-spelled (do ((j (- p 1) (- j 1))) ((< j 0)) (range-for (i n) (vector-set! r i (- (vector-ref r i) (vector-ref x (+ (* j n) i))))) (vector-set! b j (vector-ref r 0)))
+                 (do ((j 0 (+ j 1))) ((= j p))
+                   (do ((i 0 (+ i 1))) ((= i n)) (vector-set! r i (- (vector-ref r i) (vector-ref x (+ (* (- (- p 1) j) n) i)))))
+                   (vector-set! b (- (- p 1) j) (vector-ref r 0))))
+  (check-spelled (do ((j (- p 1) (- j 1))) ((< j 0)) (array-dec! r (scale (vector-ref r 0) (row x j))))
+                 (do ((j 0 (+ j 1))) ((= j p)) (array-dec! r (scale (vector-ref r 0) (row x (- (- p 1) j))))))
+  (check-spelled (do ((j 1 (+ j 1))) ((= j p) j) (range-for (i n) (vector-set! r i (- (vector-ref r i) (vector-ref x (+ (* j n) i))))))
+                 (do ((j 0 (+ j 1))) ((= j (- p 1))) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! r i (- (vector-ref r i) (vector-ref x (+ (* (+ j 1) n) i))))))
+                 p)
   ;; ... not where the order matters, nor where the end may be below 0, or is a call whose value is asked for again
   (check-stays (do ((i (- n 1) (- i 1))) ((= i 0)) (vector-set! r i (vector-ref r (- i 1))))
+               (do ((j (- p 1) (- j 1))) ((< j 0)) (vector-set! b j (vector-ref b (+ j 1))))
+               (do ((j 1 (+ j 1))) ((= j m)) (vector-set! b j (vector-ref b (- j 1))))
                (do ((i 0 (+ i 1))) ((>= i m)) (vector-set! r i 0.0))
                (do ((i 0 (+ i 1))) ((= i (read)) i) (vector-set! r i 0.0)))
   ;; names: of an array, of the place where a row starts, of an element; a place that is moved on

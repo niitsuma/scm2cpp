@@ -87,10 +87,21 @@
   (define ui `(vector-ref ,u ,i))
   (define c (vector-of 'p s))
   (define (summed e) `(let ((,acc 0.0)) ,(count-to i (most-of 'n) `(set! ,acc (+ ,acc ,e))) (vector-set! ,c ,j ,acc)))
+  ;; a factor, which may count how often it is asked for
+  (define (factor x) (if (chance 0.1) `(bump! ,(vector-of l s) ,(index l s) ,(constant)) x))
   (choose
-   [2 (count-to i (most-of l) `(vector-set! ,v ,i ,(pick `(* 0.5 ,ui) `(* ,vi 0.5) `(- ,vi ,ui) `(+ ,ui ,(one-of (scope-scalars s))) `(+ ,vi (* 0.25 ,ui)))))]
+   [2 (count-to i (most-of l) `(vector-set! ,v ,i ,(pick `(* ,(factor 0.5) ,ui) `(* ,vi ,(factor 0.5)) `(- ,vi ,ui) `(+ ,ui ,(one-of (scope-scalars s))) `(+ ,vi (* ,(factor 0.25) ,ui)))))]
    [1 (count-to i l `(vector-set! ,v ,i ,(value 2 (with s #:index (cons i l)))))]
-   [2 (count-to i l `(set! tot (+ tot ,(pick ui `(* 0.5 (* ,vi ,ui)) `(* ,(one-of (scope-scalars s)) ,ui)))))]
+   [2 (count-to i l `(set! tot (+ tot ,(pick ui `(* 0.5 (* ,vi ,ui)) `(* ,(factor (one-of (scope-scalars s))) ,ui)))))]
+   ;; an update by a sum that each element asks for, which may be the same for all of them
+   [1 (let ([sum (pick `(for/sum ((,j (in-range n))) (vector-ref ,(vector-of 'n s) ,j))
+                       `(let ((,acc 0.0)) ,(count-to j 'n `(set! ,acc (+ ,acc ,(x-at (pick 0 '(- p 1)) j)))) ,acc))])
+        (count-to i l `(vector-set! ,v ,i (,(pick '+ '-) ,vi (* ,(pick 0.125 ui) ,sum)))))]
+   ;; a matrix by one index, all of it or the first elements
+   [1 (let ([xi `(vector-ref x ,i)])
+        (if (chance 0.5)
+            (count-to i (pick 'n 'p '(* p n)) `(vector-set! x ,i ,(pick `(* ,xi 0.5) `(+ ,xi 1.0))))
+            (count-to i l (pick `(vector-set! x ,i (+ ,xi ,ui)) `(set! tot (+ tot (* ,xi ,ui)))))))]
    ;; the norms of X, the products of its rows with a vector, and with each other
    [2 (count-to j (most-of 'p) (summed `(* ,(x-at j i) ,(x-at j i))))]
    [1 (count-to j (most-of 'p) (summed `(* ,(x-at j i) (vector-ref ,(vector-of 'n s) ,i))))]
@@ -152,13 +163,38 @@
 ;; One pass over the coordinates J: from the product of the scratch and x_j a
 ;; new coefficient, and the scratch moved by what that moved.  The scratch is
 ;; the vector R, with the coefficients B[j], or the two rows A of XK, with
-;; G[j, a]; or J is one of the coordinates in IDX.
+;; G[j, a]; or J is one of the coordinates in IDX, goes from the last to the first, or has a number that is computed.
 (define (sweep r b s d)
   (define j (name 'j))
-  (define pass (step-of (lambda (i) `(vector-ref ,r ,i)) (lambda (i e) `(vector-set! ,r ,i ,e))
-                        (list 'vector-ref b j) (lambda (e) `(vector-set! ,b ,j ,e)) j s d))
+  (define (pass [j j])
+    (if (chance 0.1)
+        (by-forms r b j)
+        (step-of (lambda (i) `(vector-ref ,r ,i)) (lambda (i e) `(vector-set! ,r ,i ,e)) (list 'vector-ref b j) (lambda (e) `(vector-set! ,b ,j ,e)) j s d)))
   (define t (name 't))
-  (if (chance 0.1) (count-to t 2 `(let ((,j (vector-ref idx ,t))) ,pass)) (count-to j (most-of 'p) pass)))
+  (choose [7 (count-to j (most-of 'p) (pass))]
+          [1 (count-to t 2 `(let ((,j (vector-ref idx ,t))) ,(pass)))]
+          [1 `(do ((,j (- p 1) (- ,j 1))) ((< ,j 0)) ,(pass))]
+          [1 (count-to t 'p (pass (pick `(- (- p 1) ,t) `(- p (+ ,t 1)))))]
+          [1 `(do ((,j 1 (+ ,j 1))) ((= ,j p)) ,(pass))]))
+;; The step for the coordinate J by the forms of the array layer
+(define (by-forms r b j)
+  (define-values (old new) (values (name 'old) (name 'new)))
+  (define along (if by-rows? `(row x ,j) `(col x ,j)))
+  `(let ((,old (vector-ref ,b ,j)))
+     (let ((,new (soft (+ ,old (* 0.125 (array-sum (* ,along ,r)))) lam)))
+       (vector-set! ,b ,j ,new)
+       (array-dec! ,r (scale (- ,new ,old) ,along)))))
+;; A step that is none of the coordinates': the scratch moves by one number, an intercept, or along a vector, or a row
+;; that is always the same.
+(define (free-step at set-at! s [moved at])
+  (define-values (i i2 acc) (values (name 'i) (name 'i) (name 'acc)))
+  (define v (pick 'w 'y))
+  (define along (choose [3 #f] [1 (lambda (i) `(vector-ref ,v ,i))] [1 (lambda (i) (x-at 0 i))]))
+  (define change (pick `(* 0.125 ,acc) `(* 0.125 ,acc) `(* 0.125 ,acc) (one-of (scope-scalars s)) 0.5))
+  `(let ((,acc 0.0))
+     ,(count-to i (most-of 'n) `(set! ,acc (+ ,acc ,(if along `(* ,(along i) ,(at i)) (at i)))))
+     ,@(if (chance 0.5) (list (count! acc)) '())
+     ,(count-to i2 (most-of 'n) (set-at! i2 `(,(pick '- '- '+) ,(moved i2) ,(if along `(* ,change ,(along i2)) change))))))
 ;; .. along the two directions of XK, whose coefficients are C's first
 (define (sweep-xk r s d)
   (define j (name 'j))
@@ -168,7 +204,14 @@
 (define (rounds r s d)
   (define (some k) (statements (random k) d s))
   (define (pass) (choose [4 (sweep r 'b s (- d 1))] [2 (sweep r 'c s (- d 1))] [3 (sweep-xk r s (- d 1))]))
-  (define (loop . passes) (count-to (name 't) 'rounds `(begin ,@(some 2) ,@passes ,@(some 2))))
+  ;; the loop over T that goes on until T is END, or stops as soon as a number that is halved is small: it may have no round
+  (define (until t end . ss)
+    (define go (name 'go))
+    (choose [4 (apply count-to t end ss)]
+            [1 `(do ((,t 0 (+ ,t 1))) (,(pick `(>= ,t ,end) `(not (< ,t ,end)))) ,@ss)]
+            [1 `(do ((,t 0 (+ ,t 1)) (,go ,(pick 1.0 1.0 0.125) (* 0.5 ,go))) ((or (= ,t ,end) (< ,go 0.25))) ,@ss)]))
+  (define (free) (if (chance 0.25) (list (free-step (lambda (i) `(vector-ref ,r ,i)) (lambda (i e) `(vector-set! ,r ,i ,e)) s)) '()))
+  (define (loop . passes) (until (name 't) 'rounds `(begin ,@(some 2) ,@(free) ,@passes ,@(free) ,@(some 2))))
   (define (test) `(> ,(value 1 s) ,(constant)))
   (define (again) (let ([i (name 'i)]) (count-to i 'n `(vector-set! ,r ,i ,(pick `(vector-ref y ,i) `(* 0.5 (vector-ref ,r ,i)))))))
   (choose [7 (list (loop (sweep r 'b s (- d 1))))]
@@ -176,22 +219,24 @@
           [2 `(,(loop (pass)) ,@(some 2) ,(loop (pass)))]
           [1 (list `(if ,(test) ,(loop (pass)) ,(loop (pass))))]
           [1 (list (loop `(if ,(test) ,(pass) ,(pass))))]
-          [2 (list (count-to (name 't) 2 (again) (loop (pass))))]))
+          [2 (list (until (name 't) 2 (again) (loop (pass))))]))
 (define (sweep-rows s d)
   (define-values (j a) (values (name 'j) (name 'a)))
   (define read (pick a a a a 0 `(- 1 ,a))) ; the row that the step is made from
   (define place `(+ (* ,j p) ,a))
-  (define pass (step-of (lambda (i [a read]) `(vector-ref xk ,(xk-place a i))) (lambda (i e) `(vector-set! xk ,(xk-place a i) ,e))
-                        `(vector-ref g ,place) (lambda (e) `(vector-set! g ,place ,e)) j s d
-                        (lambda (i) `(vector-ref xk ,(xk-place a i)))))
-  (if (chance 0.5) (count-to j 'p (count-to a 2 pass)) (count-to a 2 (count-to j 'p pass))))
+  (define (at i [a read]) `(vector-ref xk ,(xk-place a i)))
+  (define (moved i) (at i a))
+  (define (set-at! i e) `(vector-set! xk ,(xk-place a i) ,e))
+  (define pass (step-of at set-at! `(vector-ref g ,place) (lambda (e) `(vector-set! g ,place ,e)) j s d moved))
+  (choose [2 (count-to j 'p (count-to a 2 pass))] [1 (count-to a 2 (count-to j 'p pass))] [1 (count-to a 2 (free-step at set-at! s moved) (count-to j 'p pass))]))
 ;; ... for one coordinate.  (AT i) is an element of the scratch as it is read,
 ;; (MOVED i) the one that (SET-AT! i E) gives the value E.
 (define (step-of at set-at! old-value set-value! j s d [moved at] #:along [x-at x-at])
   (define-values (i i2 rho old new) (values (name 'i) (name 'i) (name 'rho) (name 'old) (name 'new)))
   (define s1 (with (with s #:index (cons j 'p)) #:scalar rho))
   (define (perhaps s p) (if (chance p) (list (if (chance 0.4) (look at j s) (statement d s))) '()))
-  (define step `(+ ,old (* 0.125 ,rho)))
+  (define norm (and (chance 0.15) (name 'q))) ; the step is over the squared norm of the row, which is summed here
+  (define step (if norm `(/ (+ (* ,norm ,old) ,rho) (+ 1.0 ,norm)) `(+ ,old (* 0.125 ,rho))))
   (define down? (chance 0.7))
   (define change (let ([e (if down? `(- ,new ,old) `(- ,old ,new))]) (pick e e e `(* 0.5 ,e) `(* (vector-ref c ,j) ,e))))
   (define update
@@ -199,10 +244,11 @@
   `(let ((,rho ,(pick 0.0 0.0 0.0 `(vector-ref c ,j))) (,old ,old-value))
      ,(count-to i (most-of 'n) `(set! ,rho (+ ,rho (* ,(x-at j i) ,(at i)))))
      ,@(perhaps s1 0.25)
-     (let ((,new ,(pick `(soft ,step lam) step `(max 0.0 ,step) `(if (> ,rho lam) ,step ,old) `(soft (+ ,rho (* ,old 0.5)) lam))))
-       ,(set-value! new)
-       ,(if (chance 0.6) `(if (not (= ,new ,old)) ,update 0) update)
-       ,@(perhaps (with s1 #:scalar new) 0.25))))
+     ,(let ([moves `(let ((,new ,(pick `(soft ,step lam) step `(max 0.0 ,step) `(if (> ,rho lam) ,step ,old) `(soft (+ ,rho (* ,old 0.5)) lam))))
+                      ,(set-value! new)
+                      ,(if (chance 0.6) `(if (not (= ,new ,old)) ,update 0) update)
+                      ,@(perhaps (with s1 #:scalar new) 0.25))])
+        (if norm `(let ((,norm 0.0)) ,(count-to i 'n `(set! ,norm (+ ,norm (* ,(x-at j i) ,(x-at j i))))) ,moves) moves))))
 
 ;; Another reading of the scratch, beside that of the step: its products with
 ;; other rows of X, or with one, a sum, an element, all of it.
@@ -299,6 +345,19 @@
             [1 (list (count! `(row-total ,(vector-of 'n s) ,(pick t 1 `(vector-ref idx 0)) n)))]))
   (apply count-to t 'p (append work (if (chance 0.6) (list (statement 1 s1)) '()))))
 
+;; A vector of the function's own, filled every time round, out of other arrays or what it has in it, and
+;; handed to a function: once, or in a loop that changes it before or after that.
+(define (remade s)
+  (define-values (t i u v) (values (name 't) (name 'i) (name 'u) (name 'v)))
+  (define-values (vi other) (values `(vector-ref ,v ,i) `(vector-ref ,(vector-of 'n s) ,i)))
+  (define asked (count! `(row-total ,v ,(pick t 1) n)))
+  (define changed (pick `(bump! ,v ,(random N) ,(constant)) `(vector-set! ,v ,u ,(constant)) `(halve! ,v n)))
+  `(let ((,v (make-vector n 1.5)))
+     (with-arrays ((,v (n)))
+       ,(count-to t 'rounds
+                  (count-to i (most-of 'n) `(vector-set! ,v ,i ,(pick other (x-at 1 i) `(- 0.0 ,vi) `(- ,other ,vi) `(* ,vi ,(one-of (scope-scalars s))))))
+                  (choose [2 asked] [1 (count-to u 2 changed asked)] [1 (count-to u 2 asked changed)])))))
+
 (define (kernel f d)
   (define kind (choose [6 'rounds] [1 'sweep] [3 'loops] [3 'rows] [3 'series] [2 'local] [2 'residual]))
   (define odd? (chance 0.5))            ; before and after the loops
@@ -347,6 +406,7 @@
      (let ((tot 0.0) (aux 1.0) ,@(if own? '((s (make-vector n 0.0))) '()) ,@own-arrays)
        ,@(if own? (list (count-to 'i 'n '(vector-set! s i (vector-ref y i)))) '())
        ,@(if (chance 0.4) (list (repeated s1)) '())
+       ,@(if (chance 0.15) (list (remade s1)) '())
        ,@(if (chance 0.2) (statements 1 d s) '())
        ,place
        ,@(if (chance 0.6) (statements 2 d s) '())

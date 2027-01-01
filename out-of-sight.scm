@@ -32,7 +32,7 @@
 
 (provide mentions binding-form binders heads-in names-apart? has-value? numbers-in computing-heads names-written
          in-function changed-out-of-sight? used-out-of-sight? written-vars written-in?
-         only-computes? only-gives-values? reads-what-changes? read-by-another-name?)
+         only-computes? only-gives-values? only-a-value? reads-what-changes? read-by-another-name?)
 
 ;; ---- by the text ----
 
@@ -268,6 +268,8 @@
     (not (or (not h) (memq h output-heads)
              (and (asked) (set-member? (sight-all (asked)) h))
              (and (hash-has-key? mutation-summary h) (not (only-computes? h)))))))
+;; Is a value all that there is of E, so that it may be evaluated once where it was evaluated in each round?
+(define (only-a-value? e) (and (only-gives-values? e) (subset? (names-written e) (binders e))))
 ;; the first word of each form and call in E, #f for one of what an expression gives
 (define (heads-in e)
   (match e
@@ -353,5 +355,8 @@
   ;; ... or that may do anything: a variable is called, and not where one gets its value or is a clause of a test
   (check-equal? (map only? '((k 1) (cond ((k 1) 2) (else 3)) (do ((x (k 1) 2)) (#t 0)) ((car k) 1))) '(#f #f #f #f))
   (check-equal? (map only? '((let ((k 1)) k) (do ((k 0 (+ k 1))) ((= k 3)) (total x)) (cond (k 2) (else 3)) (range-for (k 3) (total x)) 'k '(k 1))) '(#t #t #t #t #t #t))
+  ;; ... and what an expression does besides, but to variables of its own
+  (check-equal? (map only-a-value? '((* 2.0 (f a)) (let ((s 0.0)) (set! s (+ s a)) s) (begin (set! a 1.0) a) (next! v) (begin (display a) a)))
+                '(#t #t #f #f #f))
   (check-true (written-in? '(let ((d 1)) (set! e d)) 'e))
   (check-false (written-in? '(let ((d 1)) (set! e d)) 'd)))
