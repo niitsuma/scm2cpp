@@ -1,12 +1,13 @@
 #lang racket
-;;;; The dice of random-programs.rkt and random-loops.rkt, and the seeds
-;;;; and names their command lines take.
+;;;; The dice of random-programs.rkt and random-loops.rkt, the names that a
+;;;; program may use where it stands, and the seeds and names their command
+;;;; lines take.
 ;;;;
 ;;;; A seed must give the same program under every Racket, so nothing
 ;;;; here or there calls shuffle, whose way of using the numbers is its
 ;;;; own affair: mixed does it with random alone.
 
-(provide start-with! name one-of pick chance choose mixed seeds-of natural known)
+(provide start-with! name one-of pick chance choose mixed add all any some seeds-of natural known)
 
 ;; A new program: the numbers and the names begin again.
 (define names-made 0)
@@ -37,6 +38,13 @@
       '()
       (let-values ([(before after) (split-at l (random (length l)))])
         (cons (car after) (mixed (append before (cdr after)))))))
+
+;;;; ---- what there is to name ----
+;;;; A scope is a hash, kind -> names; the kinds are the generator's own.
+(define (add s kind . names) (hash-update s kind (lambda (l) (append names l)) '()))
+(define (all s kind) (hash-ref s kind '()))
+(define (any s kind) (one-of (all s kind)))
+(define (some s kind weight) (if (null? (all s kind)) 0 weight)) ; for choose: 0 where there is none
 
 ;;;; ---- the command line ----
 

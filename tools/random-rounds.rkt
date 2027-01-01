@@ -13,14 +13,10 @@
 (require "random-choice.rkt")
 (provide rounds)
 
-;; What there is to name: a hash, kind -> names.  A kind is one of int, real, bool,
+;; The kinds of names (add, any .. of random-choice.rkt): int, real, bool,
 ;; vec (four reals), li (a list of integers), lv (one of vectors), tab (integer -> real) and
 ;; fun (of an integer, a real); cell has the reals that set! may change, full
 ;; the lists that have an element here.
-(define (add s kind . names) (hash-update s kind (lambda (l) (append names l)) '()))
-(define (all s kind) (hash-ref s kind '()))
-(define (any s kind) (one-of (all s kind)))
-(define (some s kind weight) (if (null? (all s kind)) 0 weight))
 (define (hide s x) (for/hash ([(k l) s]) (values k (remq x l))))
 (define (constant) (pick 0.5 1.0 1.5 2.0 0.25 3.0))
 (define sizes 4)                        ; the length of a vector: 4, or n, that is 4 when the program runs

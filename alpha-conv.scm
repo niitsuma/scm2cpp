@@ -716,7 +716,7 @@ f64vector	;inexact real
      [`(lambda ,params ,E ... )
       (let ((lname (gensym 'lambda)))
 	(set! lambda-names (cons lname lambda-names))
-	`(let ((,lname ,`(lambda ,params . ,E)))
+	`(let ((,lname (lambda ,params ,@(map rn E))))
 	   ,lname))]
      [`(if     ,E1 ,E2)	    `(when ,(rn E1) ,(rn E2))]
      ;[`(begin ,E ... )      

@@ -11,10 +11,10 @@
 ;;;; translator in mind.  These put together what nobody thought of: a
 ;;;; device call between two reads of the array it writes, a double among
 ;;;; the integers of a vector literal, a definition after an assignment.
-;;;; CHANGES.ja.md, sections 221 to 235, 244, 251, 267 and 268, is what they
+;;;; CHANGES.ja.md, sections 221 to 235, 244, 251 and 267 to 269, is what they
 ;;;; found.  Run some after a change to the translator.
 ;;;;
-;;;; There are nine kinds of program.
+;;;; There are ten kinds of program.
 ;;;;   expressions  functions of two integers and two doubles, each one
 ;;;;                expression: arithmetic, let, set!, cond, case, loops,
 ;;;;                short vectors, calls of one another
@@ -35,6 +35,9 @@
 ;;;;                vectors that is replaced while a loop goes through it
 ;;;;   rounds       functions made of named lets, which hand on all sorts of
 ;;;;                things to their next rounds (random-rounds.rkt)
+;;;;   functions    functions as values, named by let, define or not at all:
+;;;;                handed on, chosen, put together, given back, assigned,
+;;;;                kept in vectors, lists and tables (random-functions.rkt)
 ;;;;   kernels      functions that declare the shapes of their arrays, sweep
 ;;;;                over them and make tables of them (random-kernels.rkt)
 ;;;; and five ways to run one: plain; omp, translated with -P omp, every
@@ -50,7 +53,7 @@
 ;;;; whose numbers grow beyond 2^53: a derivation makes sums in another order,
 ;;;; and they are not exact there.
 
-(require "random-choice.rkt" "random-kernels.rkt" "random-rounds.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell scope-spelling))
+(require "random-choice.rkt" "random-functions.rkt" "random-kernels.rkt" "random-rounds.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell scope-spelling))
 
 ;;;; ---- expressions ----
 
@@ -1220,7 +1223,7 @@
 ;;;; ---- one program from the kind and the seed ----
 
 (define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed "lengths" several-lengths "lists" lists
-                    "kernels" kernels "rounds" rounds))
+                    "kernels" kernels "rounds" rounds "functions" local-functions))
 (define (program kind seed count depth)
   (start-with! seed)
   (let* ([p ((hash-ref kinds kind) count depth)]
@@ -1348,7 +1351,7 @@
   (command-line
    #:program "random-programs.rkt"
    #:once-each
-   [("--kind") k "expressions, arrays, toplevel, tables, handed, lengths, lists, rounds or kernels; else all nine" (set! chosen (list (known k kinds)))]
+   [("--kind") k "expressions, arrays, toplevel, tables, handed, lengths, lists, rounds, functions or kernels; else all ten" (set! chosen (list (known k kinds)))]
    [("--mode") m "plain (the default), omp, cuda, derive or blas" (set! mode (known m modes))]
    [("--print") "write the programs and stop" (set! only-print? #t)]
    [("--count") n "functions, or pairs of top-level forms, in a program (8)" (set! count (natural n))]

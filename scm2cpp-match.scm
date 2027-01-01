@@ -1001,6 +1001,7 @@
   (define (unused-name name [base name] [k 2]) ; NAME, or BASE_k .. if there is one of that name
     (if (or (hash-ref names-in-program name #f) (member name spelled-here)) (unused-name (format "~a_~a" base k) base (+ k 1)) name))
   (define spelled-here '())		; the new names in the top-level form being written
+  (define assigned-somewhere (assigned-names expr-alpha)) ; the variables that a set! of the program gives a value
   (define names-in-program
     (let ([h (make-hash)])
       (let see ([e expr-alpha])
@@ -1341,6 +1342,7 @@
       [`((scm2cpp-box ,E) (scm2cpp-box ,T2))
        #:when (or (list-type? T2) (retyped-arms? E T2))
        (format "scm2cpp::make_box (~a)" (cexp-of-type E T2))]
+      [(list (? function-object?) _) (cfunction V T)]
       [(list _ _) #:when (mapped-to-reals? V T) (format "~a(~a)" (cpptype T) (cresult V T))]
       [`((,(or 'if 'cond 'begin) ,_ ...) ,_)
        #:when (or (retyped-arms? V T kept?) (tuple? T))
@@ -1349,7 +1351,9 @@
   ;; ... where C++ takes the type from the expression, and converts nothing:
   ;; an argument of a template
   (define (cexp-of-type V T)
-    (if (function-by-name? V T) (format "~a(~a)" (cpptype T) (cexp V)) (cexp-typed V T (not (tuple? T)))))
+    (cond [(function-object? V) (cfunction V #f T)]
+	  [(function-by-name? V T) (format "~a(~a)" (cpptype T) (cexp V))]
+	  [else (cexp-typed V T (not (tuple? T)))]))
   ;; ... an arm of ?:, whatever is in it; a box of a vector of constant length
   ;; is none of one whose length is open, though a box of that takes it
   (define (carm e t)
@@ -1361,11 +1365,11 @@
        #:when (and (not (number? n)) (ormap made-length (vector-arms x)))
        (format "scm2cpp::make_box (~a)" (carm x t2))]
       [(_ _) (cexp-of-type e t)]))
-  ;; ... for which a function of the program's is a pointer, and a lambda a
-  ;; struct: E, of the type T, is one, or one of several
+  ;; ... for which a function of the program's is a pointer, and a function
+  ;; object of its own struct: E, of the type T, is one, or one of several
   (define (function-by-name? e t)
     (match* ((as-ifs e) t)
-      [(`(lambda ,_ ...) `(lambda ,_ ...)) (settled-elem-type? t)]
+      [((? function-object?) `(lambda ,_ ...)) #t]
       [((? symbol? f) `(lambda ,_ ...)) (and (hash-ref top-function-forms f #f) (settled-elem-type? t))]
       [(`(if ,_ ,a ,b) `(lambda ,_ ...)) (and (function-by-name? a t) (function-by-name? b t))]
       [(`(begin ,x) _) (function-by-name? x t)]
@@ -1525,6 +1529,7 @@
 	(string-join
 	 (map (lambda (t v r orig)
 		(cond
+		 [(hash-ref function-objects orig #f) => (lambda (type) (format " ~a ~a~a " type (if ref-flag "& " "") v))]
 		 [(view-text? t) (format " ~a ~a " t v)]
 		 [(memq orig own) (format " ~a  ~a " t v)]
 		 [(const? t r orig) (format " const ~a & ~a " t v)]
@@ -1545,12 +1550,11 @@
 			   [sp (and (not (eq? r 'binding))
 			            (vector-of-match t))])
 		      (cond
+		       [(hash-ref function-objects v #f) => (lambda (type) (format "~a ~a~a;~n" type (if ref-flag "& " "") (cname v)))]
 		       [(and sp r mutated (not (memq v mutated)) (not (memq v assigned)))
 			(format "scm2cpp::cspan<~a> ~a;~n" (cadr sp) (cname v))]
 		       [(and sp (or ref-flag r) (not (memq v assigned)))
 			(format "scm2cpp::span<~a> ~a;~n" (cadr sp) (cname v))]
-		       ;; (a function defined inside the function is an object
-		       ;; of its own type, and binds as a std::function made of it)
 		       [(and (or r (and ref-flag (funtype-cpp v))) mutated (not (memq v mutated)))
 			(format "const ~a & ~a;~n" t (cname v))]
 		       [(or ref-flag r) (format "~a & ~a;~n" t (cname v))]
@@ -1587,6 +1591,39 @@
 	 (hash-set! lambda-types e `(lambda () ,place)))]
       [(_ _) (void)]))
   (define (type-by-itself e) (settled-type `(let () ,e) env-type-local)) ; #f where something in it is open
+  ;; A lambda is an object of a struct of its own, and so is a function that a let
+  ;; or a define in a body gives a name, one that nothing assigns.  What holds a
+  ;; function is a std::function, and C++ makes one of such an object where it goes
+  ;; to a place whose type is written.  Where C++ takes the type from the
+  ;; expression, for an arm of ?: or an argument of a template, the text has it.
+  (define function-objects (make-hasheq)) ; those with a name -> the struct's
+  ;; The struct of a lambda stands before the function, whose own structs are not
+  ;; known there: what THUNK writes has std::functions in VARS.
+  (define (where-no-objects vars thunk)
+    (define types (for/list ([v vars]) (hash-ref function-objects v #f)))
+    (for ([v vars]) (hash-remove! function-objects v))
+    (let ([text (thunk)])
+      (for ([v vars] [type types] #:when type) (hash-set! function-objects v type))
+      text))
+  (define (function-object? e) (if (symbol? e) (hash-ref function-objects e #f) (and (lambda-itself e) #t)))
+  ;; The lambda that E is, without the name that alpha conversion gives one, L in
+  ;; (let ((L F)) L), whose type F has from here on; #f where E is something else.
+  (define (lambda-itself e)
+    (match e
+      [`(lambda ,_ ,_ ...) e]
+      [`(let ((,l ,(and f `(lambda ,_ ,_ ...)))) ,(? symbol? l2)) #:when (eq? l l2) (hash-set! lambda-types f (vtype l)) f]
+      [_ #f]))
+  (define (names-object? v init) (and (not (memq v assigned-somewhere)) (lambda-itself init)))
+  (define (cobject e) (if (symbol? e) (cname e) (cexp (lambda-itself e))))
+  (define (cgiven e) (if (function-object? e) (cobject e) (cexp e))) ; for one who takes it whatever type it has
+  ;; The function object E for a place of the type T, #f where C++ takes that from
+  ;; E, which is a std::function of the type SPELLED then, or of its own.
+  (define (cfunction e t [spelled #f])
+    (define object (cobject e))
+    (define (settled t) (and t (settled-elem-type? t) t))
+    (if (or (match e [`(lambda ,_ ,_ ...) #t] [_ #f]) (settled t))
+	object
+	(format "~a(~a)" (cpptype (or (settled spelled) (match e [`(let ((,l ,_)) ,_) (vtype l)] [_ (vtype e)]))) object)))
   (define (stream-element t) (match t [`(scm2cpp-stream ,t) t] [_ #f])) ; #f where T is no stream's type
   (define (as-lambda-of e params body)	; E as a closure called on the spot
     (define f `(lambda ,params ,@body))
@@ -1603,7 +1640,8 @@
 	(set! not-declared-yet around)
 	r)))
   (define (in-loop-head vs thunk) (with-not-declared-yet (append vs not-declared-yet) thunk))
-  (define (clambda expr lambda-name lambda-obj-name free-ref-flag #:on-spot? [on-spot? #f])
+  ;; COPIES?: an object with a name that holds what it reads as one without does.
+  (define (clambda expr lambda-name lambda-obj-name free-ref-flag #:on-spot? [on-spot? #f] #:copies? [copies? #f])
     ;; Only the lambda's return type is wanted here. When the functor has a
     ;; name -- every named let does -- the front-end inference already
     ;; typed that name, and re-deriving the whole body relationally is not
@@ -1639,7 +1677,7 @@
 		      ;; relational deriver is not consulted: on large
 		      ;; bodies it does not come back, and what it
 		      ;; leaves open it renders as unknown-type names.
-		      [(and (pair? known) (eq? (car known) 'lambda))
+		      [(and (not copies?) (pair? known) (eq? (car known) 'lambda))
 		       (let ([closed (append (drop-right known 1) (list Void))])
 			 (values closed closed '()))]
 		      ;; Hindley-Milner's answer when it settles the type
@@ -1658,55 +1696,47 @@
 		      [else (derive-type expr env-type-local)]))])
       (let* ((freevars (filter captured-name? (sexp-free-var expr ))) 
 	     (lambda-ret-type (last lambda-type1)) 
-	     ( cdef-lambda-obj "")
+	     ;; with nothing captured, "name()" would declare a function
+	     ( cdef-lambda-obj (cond [(or (not lambda-obj-name) on-spot?) ""]
+				     [(null? freevars) (cname lambda-obj-name)]
+				     [else (format "~a(~a)" (cname lambda-obj-name) (svars->crefs freevars))]))
 	     ;; A struct whose name equals the object's clashes with the member,
 	     ;; which is not legal C++. lambda-obj-name is #f for anonymous ones.
 	     ( c-lambda-name (let* ([n (cname lambda-name)]
-				    [o (and lambda-obj-name (cname lambda-obj-name))])
-			       (if (and o (string=? n o)) (string-append n "_fn") n)))
+				    [o (and lambda-obj-name (cname lambda-obj-name))]
+				    [n (if (and o (string=? n o)) (unused-name (string-append n "_fn")) n)])
+			       (when o (hash-set! function-objects lambda-obj-name n))
+			       n))
 	     ;; Which captures the body writes; the rest may be const.
 	     ( written-frees (filter (lambda (v) (and (not (memq v const-params)) (writes? expr v))) freevars))
 	     ( assigned (assigned-names expr))
 	     ;; one that set! gives another vector, here or around, is held by
 	     ;; reference: a view would go on with the old one
-	     ( replaced (filter (lambda (v) (memq v assigned-in-form)) freevars))
+	     ( replaced (filter (lambda (v) (memq v assigned-somewhere)) freevars))
 	     ( c-local-defs (svars->cdefs freevars free-ref-flag written-frees replaced))
 	     ( c-local-init-args '())
 	     ( c-init-args (svars->cargs freevars free-ref-flag written-frees replaced))
 	     ( views-inside (declared-views freevars))
 	     )
       (when 
-       lambda-obj-name 
+       (and lambda-obj-name (not copies?))
        (begin
-	 ;; (set! freevars (lset-difference equal?  freevars (list lambda-obj-name))) 
-	 ;; with nothing captured, "name()" would declare a function
-	 (set! cdef-lambda-obj (cond [on-spot? ""]
-				     [(null? freevars) (cname lambda-obj-name)]
-				     [else (format "~a(~a)" (cname lambda-obj-name) (svars->crefs freevars))]))
 	 (set! c-local-init-args
 	       (map (lambda (x)
-		      (let ([tstr (if (equal? x lambda-obj-name)
-				      c-lambda-name
-				      (sexp->cpptype x))])
+		      (let ([tstr (sexp->cpptype x)])
 			(cond
-			  ;; A captured function arrives as a fresh
-			  ;; boost::function temporary, and a temporary
-			  ;; cannot bind to a non-const reference; hold
-			  ;; those by value -- copying one is cheap. The
-			  ;; parameter constness must mirror the real
-			  ;; function's: a container it never writes is a
-			  ;; const reference there, and the boost::function
-			  ;; type has to say so or a const argument will
-			  ;; not go through.
+			  [(hash-ref function-objects x #f) => (lambda (type) (format "~a & ~a" type (cname x)))]
+			  ;; Any other function is held by value.  Its
+			  ;; type here says const for the vectors that it
+			  ;; does not write, or a const argument will not
+			  ;; go through; that may be another type than the
+			  ;; variable's, which a reference does not take.
+			  ;; A variable that set! gives another function
+			  ;; is held itself, as a box is.
 			  [(regexp-match? #px"^std::function" tstr)
-			   (let* ([ft (vtype x)]
-				  [ps (if (and (pair? ft) (eq? (car ft) 'lambda))
-					  (cadr ft) '())]
-				  [rt (if (and (pair? ft) (eq? (car ft) 'lambda))
-					  (last ft) #f)])
-			     (if rt
-				 (format "~a ~a" (cppfunction-type ps rt (reads-only x)) (cname x))
-				 (format "~a ~a" tstr (cname x))))]
+			   (match (vtype x)
+			     [`(lambda ,ps ,_ ... ,r) #:when (not (memq x replaced)) (format "~a ~a" (cppfunction-type ps r (reads-only x)) (cname x))]
+			     [_ (format (if (memq x replaced) "~a & ~a" "~a ~a") tstr (cname x))])]
 			  ;; A box is a handle: a copy shares the cell, and
 			  ;; holding it by value lets the closure outlive
 			  ;; the scope that made it.  A variable that set!
@@ -1717,8 +1747,7 @@
 			  ;; enclosing function, which is declared a span:
 			  ;; a view takes that and a vector alike, where a
 			  ;; reference to std::vector did not take the span.
-			  [(and (not (equal? x lambda-obj-name))
-				(vector-of-match tstr)
+			  [(and (vector-of-match tstr)
 				(not (equal? tstr "scm2cpp::bool_vector"))
 				(not (let ([t (vtype x)]) (and (pair? t) (binding-type? (car t)))))
 				(not (memq x replaced)))
@@ -1728,14 +1757,13 @@
 			  ;; A container the body never writes may well
 			  ;; arrive as somebody's const reference; a
 			  ;; const-qualified member accepts either.
-			  [(and (not (equal? x lambda-obj-name))
-				(container-type? (vtype x))
+			  [(and (container-type? (vtype x))
 				(not (memq x written-frees)))
 			   (format "const ~a & ~a" tstr (cname x))]
 			  [else (format "~a & ~a" tstr (cname x))])))
 		    freevars))	      
 	 (set! views-inside (for/list ([v freevars] [decl c-local-init-args] #:when (view-text? decl)) v))
-	 (set! c-local-defs  (str-a  (str-j c-local-init-args (format ";~n")) (format ";~n")))
+	 (set! c-local-defs (apply str-a (map (lambda (decl) (format "~a;~n" decl)) c-local-init-args)))
 	 (set! c-init-args  (str-j (for/list ([v freevars] [decl c-local-init-args] #:unless (and on-spot? (eq? v lambda-obj-name))) decl)
 				   " , "))
 	 ))
@@ -1793,7 +1821,7 @@
       (define body (closure-body es `(scm2cpp-stream ,t) '() views #:value? #t))
       (format "[~a]()~a { ~a }"
 	      (str-j (cons "=" (for/list ([x others] #:when (container-type? (vtype x))) (str-a "&" (cname x)))) ",")
-	      (if (regexp-match? #rx"struct " body) " mutable" "")
+	      (if (or (regexp-match? #rx"struct " body) (ormap function-object? others)) " mutable" "")
 	      body))
     (format "scm2cpp::make_stream(~a,~a)" (cexp-typed a t)
 	    (match d
@@ -1824,15 +1852,30 @@
 	    (add-pre-cexp-semi
 	     (clambda `(lambda () ,expr-local) lambda-name #false #true))
 	    (str-a (functor-object lambda-name freevars1) "()"))]
+	 ;; A lambda: an object of a struct that stands before the function, which is a
+	 ;; template where a type in it is open: so is the struct, of the open types
+	 ;; that it names.
+	 [`(lambda ,_ ,_ ...)
+	  (define struct-name (gensym 'lambda))
+	  (define captures (filter captured-name? (sexp-free-var expr-local)))
+	  (define text (where-no-objects captures (lambda () (clambda expr-local struct-name #false #false))))
+	  (define open-types (if (null? current-template-vars) '() (types->ctemplatedef-used-names current-template-types text)))
+	  (if (null? current-template-vars)
+	      (hout-semi text)
+	      (add-pre-cfun-semi (str-a (types->ctemplatedef-names open-types) text)))
+	  (str-a (cname struct-name) (if (null? open-types) "" (format "< ~a >" (str-j open-types ",")))
+		 (if (null? captures) "{}" (str-a "(" (str-j (map cname captures) ",") ")")))]
+	 [(? lambda-itself) (cfunction expr-local #f)]
 	 ;; A do where a value is wanted: the loop in a closure called on
 	 ;; the spot, where it is a function's tail and returns its result.
 	 ;; So is a let of a vector that the body gives another vector: a
-	 ;; parameter would be a view, which cannot take one.
+	 ;; parameter would be a view, which cannot take one.  And a let of a
+	 ;; function, which is an object declared there.
 	 [(or `(do ,(? list? _) ,(? pair? _) ,_ ...)
 	      (? (lambda (e)
 		   (match e
-		     [`(let ((,(? symbol? vs) ,_) ...) ,es ...)
-		      (ormap (lambda (v) (and (vector-type? (vtype v)) (set!-repoints? es v))) vs)]
+		     [`(let ((,(? symbol? vs) ,is) ...) ,es ...)
+		      (ormap (lambda (v i) (or (and (vector-type? (vtype v)) (set!-repoints? es v)) (and (names-object? v i) #t))) vs is)]
 		     [_ #f]))))
 	  (let ((lambda-name  (gensym (car expr-local)) ))
 	    (add-pre-cexp-semi
@@ -1858,16 +1901,6 @@
 				     (cexp-arg (kept-for (car v) (cadr v) E) t (or (not (vector-type? t)) (writes? `(begin ,@E) (car v)))))
 				   V) ",")")"))
 	  ]
-	 [(or `(let ((,L (lambda ,_ ,_ ...))) ,L) (and `(lambda ,_ ,_ ...) (app (lambda (_) (gensym 'lambda)) L)))
-	  (define text (clambda expr-local L #false #false))
-	  ;; the struct stands before the function, which is a template where a type
-	  ;; in it is open: so is the struct, of the open types that it names
-	  (define open-types (if (null? current-template-vars) '() (types->ctemplatedef-used-names current-template-types text)))
-	  (if (null? current-template-vars)
-	      (hout-semi text)
-	      (add-pre-cfun-semi (str-a (types->ctemplatedef-names open-types) text)))
-	  (str-a (cname L) (if (null? open-types) "" (format "< ~a >" (str-j open-types ",")))
-		 "(" (str-j (map cname freevars1) ",") ")")]
 	 ;; A loop in the middle of an expression is in a closure called on the
 	 ;; spot, whose end it is.
 	 [`(let ,(? symbol? f) ,_ ,_ ...)
@@ -1920,6 +1953,8 @@
 			(cond [(cmixed e p (or written? value?)) => writable]
 			      [(or (list-type? p) (made-there? e p (or written? value?))) (cexp-arg e p written? value?)]
 			      [(and (in-box? e) (in-box? p)) (cexp-typed e p)]
+			      [(and (or (function-object? e) (function-by-name? e p)) (read-off-argument? E0 i)) (cexp-of-type e p)]
+			      [(function-object? e) (cfunction e p)]
 			      ;; a parameter whose type is open takes what it is given
 			      [else
 			       (made-of-reals! e p)
@@ -1942,6 +1977,16 @@
   ;; ... and #f for any other.  Such a function may become a template, which
   ;; has V & where it writes a parameter: no view made for the call binds to it.
   (define (copied? name) (for/or ([g (shape-copy-groups)]) (and (member name g) (car g))))
+  ;; Whether C++ has the type of F's parameter I from the argument: F is one of the
+  ;; copies that become one template, and each has an array of its own there,
+  ;;   template<typename V1> double app( std::function<double(V1&)> f,  V1 & v )
+  (define (read-off-argument? f i)
+    (define group (and (symbol? f) (for/or ([g (shape-copy-groups)]) (and (member (cname f) g) g))))
+    (define types
+      (for/list ([(g _) top-function-forms] #:when (and group (member (cname g) group)))
+	(match (vtype g) [`(lambda ,ps ,_) (cpptype (list-ref ps i))] [_ ""])))
+    (and (pair? types) (andmap (lambda (t) (string-contains? t "std::array<")) types)
+	 (pair? (cdr (remove-duplicates types)))))
   ;; The name F is called by: ::insert, a function of the program that std or
   ;; Boost has too, where it is given more than numbers (or a copy of such a
   ;; one: the texts of copies must be alike to become a template).
@@ -1978,6 +2023,7 @@
     (when (and written? t (container-type? t)) (warn-copied-argument e))
     (match e [(list* 'lambda _) (when t (hash-set! lambda-types e t))] [_ (void)])
     (cond [(cmixed e t (or written? value?)) => values]
+	  [(function-object? e) (cfunction e t)]
 	  [(and t (equal? e '(make-hash))) (format "scm2cpp::lv(~a)" (cnew-table e t))]
 	  [(and t (cnew-table e t)) => values]
 	  [(made-there? e t (or written? value?))
@@ -2293,7 +2339,7 @@
             [else (number->string X)]) ]
      [(? string? X) (string-append "\"" (c-escape X) "\"")]
      [(? char? X)   (string-append "'" (c-escape (string X)) "'")]
-     [(? symbol? X)  (cname X)]
+     [(? symbol? X) (if (function-object? X) (cfunction X #f) (cname X))]
      [`(quote ,(? symbol? X) ) (format  "scm2cpp::symbol(\"~a\")" X) ]
      [`(quote (,(? symbol? X)))
       (match (vtype X) [`(list ,T) (clist expr T)] [T (format "~a()" (cpptype T))])]
@@ -2430,7 +2476,7 @@
      [(app as-ifs `(if ,C ,A ,B))
       #:when (functions-of-several-types? expr)
       (define T (type-by-itself expr))
-      (define (arm e) (match (as-ifs e) [`(begin ,x) (arm x)] [(? symbol? f) #:when T (format "~a(~a)" (cpptype T) (cexp f))] [x (cexp x)]))
+      (define (arm e) (match (as-ifs e) [`(begin ,x) (arm x)] [(? symbol? f) #:when T (format "~a(~a)" (cpptype T) (cname f))] [x (cexp x)]))
       (format "( ( ~a ) ? (~a) : (~a) )" (cexp C) (arm A) (arm B))]
      [`(if ,E1 ,E2 ,E3)	(format "( ( ~a ) ? (~a) : (~a) )" (cexp E1) (cexp E2) (cexp E3)) ]
      [`(cond (,X ,E) ...)
@@ -2499,7 +2545,7 @@
 	 [else
 	  (c-includes-add "<boost/fusion/include/list.hpp>")
 	  (format "boost::fusion::make_list(~a)"
-		  (str-j (map (lambda (p t) (if (or (in-box? p) (function-by-name? p (expr->type p))) (format "~a(~a)" t (cexp p)) (cexp p))) params ts) ","))]))]
+		  (str-j (map (lambda (p t) (if (or (in-box? p) (function-by-name? p (expr->type p))) (format "~a(~a)" t (cgiven p)) (cexp p))) params ts) ","))]))]
      [`(vector-ref ,X ,N) (format "~a[~a]"  (cvector X #f) (cexp-index N))] 
      [`(vector-set! ,X ,N ,V)(format "~a[ ~a ] = ~a " (cvector X #t) (cexp-index N)
 				     (cexp-typed V (elem-type-of X)))]
@@ -2528,6 +2574,7 @@
   (define (cresult e t)			; E, that a variable declared with its type T is given, or a function returns
     (goes-to! e t)
     (match e
+      [(? function-object?) (cfunction e t)]
       [`(vector-map ,_ ,_) (set! mapped-as-it-is e) (cexp e)]
       [_ #:when (or (makes-vector? e) (retyped-arms? e t #t) (longer? e t) (list-type? t) (stream-element t)) (cexp-typed e t)]
       [_ (cowned e)]))
@@ -2746,7 +2793,7 @@
       (format "~a (~a , ~a)" (cpp-function-name-in-correspond-alist op) (cuda-vectors-in L (clist L (widest-element L))) (cexp N))]
      [`(,(and op (or 'map 'for-each)) ,F ,L)
       #:when (gone-through L F)
-      (format "~a (~a , ~a)" (cpp-function-name-in-correspond-alist op) (cexp F) (cuda-vectors-in L (clist L (gone-through L F))))]
+      (format "~a (~a , ~a)" (cpp-function-name-in-correspond-alist op) (cgiven F) (cuda-vectors-in L (clist L (gone-through L F))))]
      [`( ,(? cpp-function-name-correspond-alist? f) ,E ... )
       (when (memq f '(eq? eqv? equal?)) (warn-comparison f E))
       (define functions (if (memq f '(map for-each vector-map vector-for-each)) 1 0)) ; before the lists
@@ -2760,7 +2807,7 @@
       (format "~a (~a)"
 	      (cpp-function-name-in-correspond-alist f)
 	      (string-join (for/list ([e E] [i (in-naturals)])
-			     (cond [(< i functions) (cexp e)]
+			     (cond [(< i functions) (cgiven e)]
 				   [(itself? e) (cvector e #f)]
 				   [else (cuda-vectors-in e (cond [(choice-element e) => (lambda (t) (clist e t))]
 								  [(eq? f 'scm2cpp-box) (cowned e)] ; the box has the vector itself
@@ -2998,8 +3045,10 @@
   (define (names-vector? arm) (match arm [(or (? symbol?) `(vector-ref ,_ ,_) `(scm2cpp-unbox ,_)) #t] [_ #f]))
   (define (functions-of-several-types? e)
     (define arms (vector-arms e))
-    (and (andmap (lambda (a) (and (symbol? a) (hash-ref top-function-forms a #f))) arms)
-	 (pair? (cdr (remove-duplicates (map funtype-cpp arms))))))
+    (and (pair? (cdr arms))
+	 (or (ormap (lambda (a) (and (symbol? a) (function-object? a))) arms)
+	     (and (andmap (lambda (a) (and (symbol? a) (hash-ref top-function-forms a #f))) arms)
+		  (pair? (cdr (remove-duplicates (map funtype-cpp arms))))))))
   ;; ... but (do ((x a y) (y b x) ..) ((= k n) x) ..) gives a's vector or b's,
   ;; and C++ a copy
   (define (hidden-names arm)
@@ -3346,8 +3395,12 @@
       (hash-set! thrust-host-vars v #t))
     (or (name-of-vector v init body)
 	(cuda-declared v (clet-binding-plain v init body))))
+  ;; the declaration of V, the function object that INIT is
+  (define (cobject-named v init)
+    (clambda (lambda-itself init) v v #false #:copies? #t))
   (define (clet-binding-plain v init body)
     (cond
+      [(names-object? v init) (cobject-named v init)]
       [(and (pair? init) (eq? (car init) 'vector-ref)
             (container-type? (vtype v))
             (ref-chain-root init)
@@ -3790,10 +3843,11 @@
       (declare-defined! E)
       (with-integ-share-plan E cname orgn changes? (lambda () (cstats E cterm-stat)))]
      ;; [`(begin ,E ...) (cstat-semi expr)]
-     [`(define (,F ,params ...) ,E ... ) 
+     [`(define (,F ,params ...) ,E ... )
       (clambda 
        (cons 'lambda (cons params E))
        F F #false)]
+     [`(define ,(? symbol? X) ,E) #:when (names-object? X E) (cobject-named X E)]
      ;; A closure is a value: in a function's tail it is what the
      ;; function returns, so it goes through the tail emitter (return)
      ;; like any other tail expression.
@@ -3995,6 +4049,7 @@
     (define (statement e)
       (match e
 	[`(if ,c ,a ,b) (format "if( ~a ){ ~a; }else{ ~a; }" (cexp c) (statement a) (statement b))]
+	[(? function-object?) ""]
 	[_ (as-statement (cexp e))]))
     (string-join (map statement es) "; "))
   ;; Set around each function body: the type of what it returns.  A void
@@ -4015,6 +4070,7 @@
      [`(begin ,E ...)
       (declare-defined! E)
       (with-integ-share-plan E cname orgn changes? (lambda () (cstats E cstat-semi)))]
+     [(? function-object?) ""]		; nobody asks for it, and C++ would read g_fn(k); as a declaration
      [ _
        (cuda-wrap
         expr
@@ -4056,8 +4112,7 @@
       [(or `(scm2cpp-box ,e) e) (no-value? e)]))
 
       ;(cstat expr cstat-ret cexp-ret))
-  (define assigned-in-form '())		; the variables that the form being written assigns, somewhere
-  (define bound-in-form '())		; ... and those that it binds
+  (define bound-in-form '())		; the variables that the form being written binds
   (define const-params '())		; ... and its parameters that are const in C++, and so in a closure
   (define form-in-hand #f)
   (define (form-name) (match form-in-hand [`(define ,(or (cons X _) X) ,_ ...) X] [_ #f]))
@@ -4065,7 +4120,6 @@
     (set! form-in-hand expr)
     (hash-clear! tvar-name-table)
     (set! tvar-names '())
-    (set! assigned-in-form (assigned-names expr))
     (set! bound-in-form (bound-names expr))
     (set! const-params '())
     (match 
@@ -4214,7 +4268,7 @@
 			   (not (equal? (cname F) "main"))
 			   (no-globals? F)
 			   (not (regexp-match?
-				 #px"\\bstruct\\b|std::swap|std::move|std::cout|std::cerr|std::endl|std::vector|std::string|scm2cpp::list|std::map|std::function|make_promise|integral_image|monoid_table|\\bnew\\b|\\bdelete\\b|<<<|scm2cpp::cu::"
+				 #px"\\bstruct\\b|\\blambda[0-9]+\\b|std::swap|std::move|std::cout|std::cerr|std::endl|std::vector|std::string|scm2cpp::list|std::map|std::function|make_promise|integral_image|monoid_table|\\bnew\\b|\\bdelete\\b|<<<|scm2cpp::cu::"
 				 (string-append func-def-cstr body-cstr))))
 		      "SCM2CPP_FN " ""))
 		 (cfunstr	    
@@ -5287,7 +5341,7 @@
   (check-texts (string-append total "(define (f a) (let ((g (let ((c 2.0)) (lambda (v) (* c (total v)))))) (g a))) (define (main) (display (f (vector 1.0 2.0 3.0))) 0)")
 	       "std::function< double ( std::array<double,3> & ) > operator()( double c )" "std::function< double ( std::array<double,3> & ) > g = ")
   (check-texts (string-append total "(define (pick n) (cond ((> n 2) total) (else (lambda (v) 0.0)))) (define (f a n) (+ ((pick n) a) (total a))) (define (main) (display (f (vector 1.0 2.0 3.0) 3)) 0)")
-	       "std::function< double ( std::array<double,3> & ) > pick( std::int64_t n )" "std::function< double ( std::array<double,3> & ) > lambda")
+	       "std::function< double ( std::array<double,3> & ) > pick( std::int64_t n )" "double operator()( std::array<double,3> & v )")
   ;; ... and functions of the program between which a choice is made, where C++
   ;; has two types for them
   (let ([more "(define (bump! v) (vector-set! v 0 9.0) (vector-ref v 0)) (define (f a n) (let ((g (if (> n 2) bump! total)) (h (if (> n 3) total last))) (+ (g a) (h a)))) (define (last v) (vector-ref v 2)) (define (main) (display (f (vector 1.0 2.0 3.0) 3)) 0)"])
@@ -5332,6 +5386,46 @@
   ;; a functor in the rest of a stream refers to what the closure has copied
   (check-texts "(define (f x) (cons 6 (lambda () (cons (let ((y 2)) (+ x y)) (lambda () '()))))) (define (main) (display (car ((cdr (f 8))))) 0)"
 	       "return scm2cpp::make_stream(6,[=]() mutable { struct let" "[=]() { return scm2cpp::stream_cell< std::int64_t >() ; }")
+  ;; a function that a let or a define in a body names is an object of a struct that stands there, by
+  ;; whichever of them; a struct in the function holds it by that type
+  (define (written src) (regexp-replace* #px"lambda[0-9]+" (flat (cxx src)) "lambda"))
+  (define two-values "(define (main) (let* ((n 4) (v (make-vector n 1.5))) (display (f v 2.0 n)) 0))")
+  (define with-g
+    (for/list ([names '("(let ((g (lambda (i) (* k (vector-ref v i))))) (+ (g 0) (g n)))" "(let () (define (g i) (* k (vector-ref v i))) (+ (g 0) (g n)))"
+			"(let () (define g (lambda (i) (* k (vector-ref v i)))) (+ (g 0) (g n)))")])
+      (written (string-append "(define (f v k n) " names ") " two-values))))
+  (for ([text with-g])
+    (check-regexp-match #rx"structg_fn{scm2cpp::cspan<double>v;double&?k;g_fn(.*)}g[(]v,k[)];return[(]g[(]0[)][+]g[(]n[)][)];" text)
+    (check-false (regexp-match? #rx"std::function|structlet" text)))
+  (check-equal? (third with-g) (second with-g))
+  (check-texts (string-append "(define (f v k n) (let ((up (lambda (x) (+ x k)))) (define (at i) (up (vector-ref v i))) (at n))) " two-values)
+	       "struct at_fn { scm2cpp::cspan<double> v; up_fn & up;" "} at(v, up) ; return at(n) ;")
+  ;; ... and one of the program's own that is called so keeps the name
+  (check-texts (string-append "(define (g_fn x) (* 2.0 x)) (define (f v k n) (let ((g (lambda (i) (g_fn (vector-ref v i))))) (g n))) " two-values) "struct g_fn_2 {" "g_fn_2( scm2cpp::cspan<double> v ):v(v) {}")
+  ;; a lambda without a name is one of a struct that stands before the function
+  (check-true (string-contains? (written (string-append "(define (f v k n) (vector-ref (vector-map (lambda (x) (* k x)) v) n)) " two-values)) "scm2cpp::vector_map(lambda(k),v)"))
+  ;; a std::function takes them as they are where its type is written, and by the text where C++ goes by the expression
+  (define takes "(define (twice h x) (h (h x))) ")
+  (check-texts (string-append takes "(define (f v k n) (let ((up (lambda (x) (+ x k))) (down (lambda (x) (- x k)))) (+ (twice up 1.0) (twice (if (> n 2) up down) 1.0)))) " two-values)
+	       "twice(up,1.0)" "( n > 2 ) ? (std::function< double ( double ) >(up)) : (std::function< double ( double ) >(down))")
+  (check-texts (string-append "(define (f v k n) (let* ((up (lambda (x) (+ x k))) (l (list 1 up)) (hs (make-vector n up))) (+ ((cadr l) k) ((vector-ref hs 1) k)))) " two-values)
+	       "boost::fusion::make_list(1,std::function< double ( double ) >(up))" "std::vector<std::function< double ( double ) >> hs(n,up)")
+  ;; ... which it does for the vectors that the copies of a function take, where these become one template
+  (let ([text (written (string-append "(define (on h v) (h v)) (define (over h v) (h (vector-ref v 0))) (define (second v) (vector-ref v 1)) (define (main) (display (on second (vector 1 2)))"
+				      " (display (on (lambda (v) (vector-ref v 1)) (vector 1.5 2.5))) (display (over (lambda (x) (> x 1)) (vector 1 2))) (display (over (lambda (x) (> x 1.5)) (vector 1.5 2.5))) 0)"))])
+    (for ([part '("on(std::function<std::int64_t(std::array<int,2>&)>(second)," "on(std::function<double(std::array<double,2>&)>(lambda{})," "over(lambda{},")])
+      (check-true (string-contains? text part) part)))
+  ;; one that is given another function is a std::function, which those who call it look at
+  (check-texts (string-append "(define (f v k n) (let ((h (lambda (x) (+ x k)))) (define (at i) (h (vector-ref v i))) (let ((a (at 0))) (set! h (lambda (x) (- x k))) (+ a (at 1))))) " two-values)
+	       "std::function< double ( double ) > & h;")
+  ;; what a function takes that nobody calls is an integer, where no argument tells: in a lambda that is handed on
+  ;; or given back, and in what a function takes that it takes; a function of the top level is a template
+  (check-true (string-contains? (written "(define (use h) 1.5) (define (main) (display (use (lambda (i) 2.0))) 0)") "structlambda{lambda(){}doubleoperator()(std::int64_ti)"))
+  (check-texts "(define (f k) (define (at g x) (g x) k) (at (lambda (x) x) 1.5)) (define (main) (display (f 1.5)) 0)" "double operator()( std::function< double ( double ) > g, double x )")
+  (check-texts "(define (f k) (define (at g) k) (at (lambda (x) 0.5))) (define (main) (display (f 1.5)) 0)" "double operator()( std::function< double ( std::int64_t ) > g )")
+  (check-texts "(define (f k) (let ((g (lambda (x) k))) (g k)))" "template< typename Unknown_type1Type > Unknown_type1Type f( Unknown_type1Type k )")
+  ;; a lambda in the body of a lambda has a name by then as well (alpha-conv.scm)
+  (check-false (regexp-match? #rx"[?][(]lambda" (written (string-append takes "(define (f v k n) (let ((g (lambda (x) (twice (if (= x 0.0) (lambda (i) 1.0) (lambda (z) (* 2.0 z))) x)))) (g k))) " two-values))))
   ;; a type that is left open has a number of its own in each function: what
   ;; stands in front does not change it
   (for ([before '("" "(define (g a b) b) ")])
@@ -5343,7 +5437,7 @@
   (check-texts "(define (f x y) (+ 10 (let ((v 3) (u 10)) (set! u 20) (+ u y))))" "std::int64_t f( Unknown_type1Type x, std::int64_t y )" "return (u+y)")
   (check-texts "(define (f x y) (+ 10 (let ((v (+ x 3)) (u (* 10 y))) (set! u 20) (+ x y))))" "std::int64_t f( std::int64_t x, std::int64_t y )" "(y,x)((x+3),(10*y))")
   (check-texts "(define (f x y) (let ((z (lambda (x y) (+ x y)))) (lambda (u v) x (+ u v))))"
-	       "std::function< Unknown_type3Type ( Unknown_type3Type,Unknown_type3Type ) > f( Unknown_type1Type x, Unknown_type2Type y )")
+	       "std::function< std::int64_t ( std::int64_t,std::int64_t ) > f( Unknown_type1Type x, Unknown_type2Type y )")
   ;; a function that gives a value and has a branch without one: what stands there
   ;; is a statement, and the function gives something of its type; a clause of cond
   ;; that is a test alone gives what the test does

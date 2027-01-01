@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=495 FAIL=0 (425 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=498 FAIL=0 (428 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -426,6 +426,33 @@ and so does a named `let` that does something with what its next round gives,
 `(+ 1 (loop (cdr l)))`, which is such a function in C++; the usual 8 MB are
 enough for some 50,000.
 
+A function of the top level is a C++ function.  One that a `let` or a `define`
+in a body names is an object of a struct of its own, declared where it stands,
+and so is a lambda without a name:
+
+```scheme
+(define (total v k)
+  (let ((g (lambda (i) (* k (vector-ref v i)))))
+    (+ (g 0) (g 1))))
+```
+
+```cpp
+struct g_fn {
+    scm2cpp::cspan<double> v;
+    double  k;
+    g_fn( scm2cpp::cspan<double> v,  double  k ):v(v),k(k)  {}
+    double operator()( std::int64_t  i  )
+    {
+        return (k*v[i]) ;
+    }
+} g(v, k) ;
+return (g(0)+g(1)) ;
+```
+
+A place that takes any function -- a parameter, the elements of an array of
+functions, a variable that is given another function later -- is a
+`std::function` (`probe/patterns-functions-2.scm`).
+
 The empty list `'()` is a list of what the lists have that stand where it
 does: of integers in `(if (= n 0) '() (cons n (down (- n 1))))`, of reals
 for a variable that starts as `'()` and is given `(cons 1.5 l)` later.  One
@@ -742,7 +769,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=495 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=498 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs
