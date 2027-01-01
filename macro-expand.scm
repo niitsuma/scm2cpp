@@ -191,30 +191,6 @@
     [(cons a d) (or (held? x a) (held? x d))]
     [_ #f]))
 
-;; PROGRAM, its scopes resolved, with a spelling for each symbol that a macro
-;; made: k1, k2, .., counted in each function, so that a function reads the
-;; same whatever stands around it.
-(define (name-the-made program)
-  (define taken (list->mutable-seteq (map scope-spelling (filter symbol? (flatten program)))))
-  (define numbers (make-hash))		; (function . stem) -> the last one given
-  (define (spelling s owner)
-    (define stem (regexp-replace #px"[0-9]+$" (symbol->string s) ""))
-    (let next ([k (+ 1 (hash-ref numbers (cons owner stem) 0))])
-      (define name (format "~a~a" stem k))
-      (cond [(set-member? taken (string->symbol name)) (next (+ k 1))]
-            [else (hash-set! numbers (cons owner stem) k)
-                  name])))
-  (define (named s)
-    (define b (scope-binding s))
-    (cond [(not b) (string->symbol (symbol->string s))]	; quoted
-          [(symbol-interned? (binding-name b)) s]
-          [else (scope-respell s (spelling s (binding-owner b)))]))
-  (define names (make-hasheq))
-  (let walk ([x program])
-    (cond [(pair? x) (cons (walk (car x)) (walk (cdr x)))]
-          [(symbol? x) (hash-ref! names x (lambda () (named x)))]
-          [else x])))
-
 (module+ test
   (require rackunit)
   (define (expanded . forms) (expand-macros forms))

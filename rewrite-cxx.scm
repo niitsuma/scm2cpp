@@ -2792,9 +2792,10 @@
           one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters entries-or-vectors copies-where-made idle-sets-out
           names-by-let rows-of-choices keep-replaced-vectors assigned-parameters cond-results value-or do-results order-arguments
           names-by-let keep-replaced-vectors	; ... for the names that the last one gave
-          copies-where-made			; ... for the copies that these make
-          distinct-names locals-off-globals globals-first))
-  (unresolve-scopes (for/fold ([p (resolve-scopes prog)]) ([pass passes]) (pass p))))
+          copies-where-made))			; ... for the copies that these make
+  (define (through passes prog) (unresolve-scopes (for/fold ([p (resolve-scopes prog)]) ([pass passes]) (pass p))))
+  ;; what these have made has a place in the scopes, and a spelling of its own, after that
+  (through (list name-the-made distinct-names locals-off-globals globals-first) (through passes prog)))
 
 (module+ test
   (require rackunit)

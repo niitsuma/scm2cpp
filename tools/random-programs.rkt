@@ -11,10 +11,10 @@
 ;;;; translator in mind.  These put together what nobody thought of: a
 ;;;; device call between two reads of the array it writes, a double among
 ;;;; the integers of a vector literal, a definition after an assignment.
-;;;; CHANGES.ja.md, sections 221 to 235, 244, 251 and 267 to 269, is what they
+;;;; CHANGES.ja.md, sections 221 to 235, 244, 251 and 267 to 270, is what they
 ;;;; found.  Run some after a change to the translator.
 ;;;;
-;;;; There are ten kinds of program.
+;;;; There are eleven kinds of program.
 ;;;;   expressions  functions of two integers and two doubles, each one
 ;;;;                expression: arithmetic, let, set!, cond, case, loops,
 ;;;;                short vectors, calls of one another
@@ -38,6 +38,9 @@
 ;;;;   functions    functions as values, named by let, define or not at all:
 ;;;;                handed on, chosen, put together, given back, assigned,
 ;;;;                kept in vectors, lists and tables (random-functions.rkt)
+;;;;   nested       functions whose values need something done before them, a
+;;;;                let, a begin or a loop, wherever a value can be, and whose
+;;;;                variables share ten names (random-nested.rkt)
 ;;;;   kernels      functions that declare the shapes of their arrays, sweep
 ;;;;                over them and make tables of them (random-kernels.rkt)
 ;;;; and five ways to run one: plain; omp, translated with -P omp, every
@@ -53,7 +56,7 @@
 ;;;; whose numbers grow beyond 2^53: a derivation makes sums in another order,
 ;;;; and they are not exact there.
 
-(require "random-choice.rkt" "random-functions.rkt" "random-kernels.rkt" "random-rounds.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell scope-spelling))
+(require "random-choice.rkt" "random-functions.rkt" "random-kernels.rkt" "random-nested.rkt" "random-rounds.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell scope-spelling))
 
 ;;;; ---- expressions ----
 
@@ -1223,11 +1226,13 @@
 ;;;; ---- one program from the kind and the seed ----
 
 (define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed "lengths" several-lengths "lists" lists
-                    "kernels" kernels "rounds" rounds "functions" local-functions))
+                    "kernels" kernels "rounds" rounds "functions" local-functions "nested" nested-values))
 (define (program kind seed count depth)
   (start-with! seed)
   (let* ([p ((hash-ref kinds kind) count depth)]
-         [p (if (chance 0.5) (apply with-few-names p (if (equal? kind "kernels") kernel-names '())) p)])
+         [p (cond [(equal? kind "nested") p] ; its names are few as they are
+                  [(chance 0.5) (apply with-few-names p (if (equal? kind "kernels") kernel-names '()))]
+                  [else p])])
     (if (chance 0.5) (with-whole-numbers p) p)))
 (define (write-program p) (for ([f p]) (pretty-write f)))
 

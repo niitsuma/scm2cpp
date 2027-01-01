@@ -26,7 +26,7 @@
 ;;;; its head is no macro.  It is asked about every form whose head is not a
 ;;;; local variable.
 
-(provide resolve-scopes unresolve-scopes
+(provide resolve-scopes unresolve-scopes name-the-made
          scope-binding scope-local? scope-global scope-spelling scope-respell scope-mark
          scope-function-params
          (struct-out binding))
@@ -275,6 +275,38 @@
   (hash-clear! fn-params)
   (resolve prog table fn-params expansion))
 
+;; PROG, its scopes resolved, with a spelling for each symbol that a macro or
+;; a pass has made: k1, k2, .., counted in each function, so that a function
+;; reads the same whatever stands around it.  One at the top level is no
+;; function's as well.
+(define (name-the-made prog)
+  (define taken (list->mutable-seteq (map scope-spelling (filter symbol? (flatten prog)))))
+  (define numbers (make-hash))		; (function . stem) -> the last one given
+  (define (spelling s owner)
+    (define stem (regexp-replace #px"[0-9]+$" (symbol->string s) ""))
+    (let next ([k (+ 1 (hash-ref numbers (cons owner stem) 0))])
+      (define name (format "~a~a" stem k))
+      (cond [(set-member? taken (string->symbol name)) (next (+ k 1))]
+            [else (hash-set! numbers (cons owner stem) k)
+                  name])))
+  (define (named s)
+    (define b (scope-binding s))
+    (cond [(not b) (string->symbol (symbol->string s))]	; quoted
+          [(symbol-interned? (binding-name b)) s]
+          [else
+           (define name (spelling s (binding-owner b)))
+           (when (scope-global s) (set-add! taken (string->symbol name)))
+           (scope-respell s name)]))
+  (define names (make-hasheq))
+  (define (name! s) (hash-ref! names s (lambda () (named s))))
+  (let globals ([x prog])
+    (cond [(pair? x) (globals (car x)) (globals (cdr x))]
+          [(and (symbol? x) (scope-global x)) (name! x)]))
+  (let walk ([x prog])
+    (cond [(pair? x) (cons (walk (car x)) (walk (cdr x)))]
+          [(symbol? x) (name! x)]
+          [else x])))
+
 ;; Back to interned symbols.  The result is resolved once more and laid
 ;; beside PROG: a symbol of PROG must be one binding of the result and
 ;; the other way round.  Where it is not, an expression has come under
@@ -349,6 +381,12 @@
     (check-equal? (number) (+ before 1))
     (check-false (or (equal? (car marks) (cadr marks)) (memq 'x marks)))
     (check-equal? (map symbol->string marks) '("x" "x")))
+  ;; what a macro or a pass has made is counted in each function, past the names that are there; a global's is no function's
+  (let ([g (lambda (s) (string->uninterned-symbol s))])
+    (define-values (a b c t) (values (g "arg17") (g "arg18") (g "arg99") (g "table5")))
+    (define named (unresolve-scopes (name-the-made (resolve-scopes `(begin (define (f x) (let ((,a x) (,b 2)) (+ ,a ,b))) (define (h arg1) (let ((,c arg1)) ,c)) (define ,t '(,(g "none3"))) (define (k x) (let ((,(g "table7") x)) ,t)))))))
+    (check-true (same-spelling? named '(begin (define (f x) (let ((arg2 x) (arg3 2)) (+ arg2 arg3))) (define (h arg1) (let ((arg2 arg1)) arg2)) (define table1 '(none3)) (define (k x) (let ((table2 x)) table1))))
+		(format "~s" named)))
   ;; globals and free names keep their symbol; data is not touched
   (let ([r (resolve-scopes '(begin (define n 3) (define (f v) (case v ((n v) (quote v)) (else (vector-ref v n))))))])
     (match r
