@@ -5293,6 +5293,9 @@
 ")
 
 
+;; for a test that looks at the program after the derivation (test-sides.rkt)
+(module+ passes (provide derive-source-maybe))
+
 ;; Whole-program translation of the two strings above, checked on
 ;; the C++ the translator returns (the debug trace it prints on the
 ;; way is swallowed).  Every type here resolves concretely, so the

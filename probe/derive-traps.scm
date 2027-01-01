@@ -171,6 +171,10 @@
 (define-kernel lags-if
   (then (range-for (j p) (range-for (k p)
           (array-set! g j k (if (> j 0) (array-sum (* (slice y (- j 1) (+ (- j 1) m)) (slice y k (+ k m)))) 0.5))))))
+;; .. behind a sweep, each window as long as the series lasts
+(define-kernel lags-to-the-end
+  (sweeps p)
+  (then (range-for (j p) (range-for (k p) (array-set! g j k (array-sum (* (slice w j (- n (- p j))) (slice w k (- n (- p k))))))))))
 (define-kernel windows
   (then (range-for (t 4) (range-for (j p)
           (vector-set! c j (+ (vector-ref c j) (array-sum (slice y 0 h)) (array-sum (slice y j (+ j h)))))))))
@@ -212,13 +216,14 @@
       (try some-directions some-of-r some-columns triangle in-place)
       (try some-of-rows some-rows onto-rows rows-and-lines factor-first one-name-twice)
       (try averages averages-touched some-averages norms norms-of-others norms-of-old-products norms-outside norms-after copied half half-touched)
-      (try lags lag-given lags-if windows)
+      (try lags lag-given lags-if lags-to-the-end windows)
       (try first-row first-row-by-d last-row-by-d all-but-one where-there-is-one)
       0)))
 
 (define (main)
   (run 6 3 2 2 0)
   (run 30 8 5 20 -1)
+  (run 30 8 5 40 3)
   (run 0 3 0 0 -2)
   (run 6 0 0 2 2)
   0)

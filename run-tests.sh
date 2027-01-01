@@ -219,7 +219,7 @@ at_random() {   # at_random NAME TOOL ARG..: tools/TOOL.rkt finds nothing wrong
     fi
 }
 if [ "$PART" != 2 ]; then
-    for u in liveness incremental internalize precompute normalize lagsum derive contract cost raise; do
+    for u in liveness incremental internalize precompute normalize lagsum derive sides contract cost raise; do
         job $u-unit unit $u
     done
     # The relational inferencer runs both ways, so the check does too: the types

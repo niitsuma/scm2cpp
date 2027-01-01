@@ -5,51 +5,48 @@
 
 (define (lasso x beta resid xnorm lams betas iters tol n p nlam)
   (begin
-    (if (< p n)
+    (if (and (< p n) (< p (* 2 iters nlam)))
       (begin
-        (let ((b024255 (make-vector p 0.0))
-              (g24254 (make-vector (* p p) 0.0))
-              (c24253 (make-vector p 0.0)))
+        (let ((b1 (make-vector p 0.0))
+              (g1 (make-vector (* p p) 0.0))
+              (c1 (make-vector p 0.0)))
           (begin
-            (do ((y2491 0 (+ y2491 1)))
-                ((= y2491 p))
-              (do ((y2492 y2491 (+ y2492 1)))
-                  ((= y2492 p))
+            (do ((y1 0 (+ y1 1)))
+                ((= y1 p))
+              (do ((y2 y1 (+ y2 1)))
+                  ((= y2 p))
                 (vector-set!
-                 g24254
-                 (+ (* y2491 p) y2492)
-                 (let fold2499 ((k2493 0) (sum2498 0.0))
-                   (if (not (= k2493 n))
-                     (fold2499
-                      (+ k2493 1)
-                      (+
-                       sum2498
-                       (*
-                        (vector-ref x (+ (* y2491 n) k2493))
-                        (vector-ref x (+ (* y2492 n) k2493)))))
-                     sum2498)))
+                 g1
+                 (+ (* y1 p) y2)
+                 (let ((sum1 0.0))
+                   (do ((k1 0 (+ k1 1)))
+                       ((= k1 n))
+                     (set! sum1
+                       (+
+                        sum1
+                        (*
+                         (vector-ref x (+ (* y1 n) k1))
+                         (vector-ref x (+ (* y2 n) k1))))))
+                   sum1))
                 (vector-set!
-                 g24254
-                 (+ (* y2492 p) y2491)
-                 (vector-ref g24254 (+ (* y2491 p) y2492)))))
-            (do ((y2494 0 (+ y2494 1)))
-                ((= y2494 p))
+                 g1
+                 (+ (* y2 p) y1)
+                 (vector-ref g1 (+ (* y1 p) y2)))))
+            (do ((y3 0 (+ y3 1)))
+                ((= y3 p))
               (vector-set!
-               c24253
-               y2494
-               (let fold2501 ((k2495 0) (sum2500 0.0))
-                 (if (not (= k2495 n))
-                   (fold2501
-                    (+ k2495 1)
-                    (+
-                     sum2500
-                     (*
-                      (vector-ref x (+ (* y2494 n) k2495))
-                      (vector-ref resid k2495))))
-                   sum2500))))
-            (do ((k24256 0 (+ k24256 1)))
-                ((= k24256 p))
-              (vector-set! b024255 k24256 (vector-ref beta k24256)))
+               c1
+               y3
+               (let ((sum2 0.0))
+                 (do ((k2 0 (+ k2 1)))
+                     ((= k2 n))
+                   (set! sum2
+                     (+
+                      sum2
+                      (*
+                       (vector-ref x (+ (* y3 n) k2))
+                       (vector-ref resid k2)))))
+                 sum2)))
             (do ((l 0 (+ l 1)))
                 ((= l nlam))
               (let ((lam (vector-ref lams l)))
@@ -59,7 +56,7 @@
                     (let ((maxmove 0.0))
                       (do ((j 0 (+ j 1)))
                           ((= j p))
-                        (let ((rho (vector-ref c24253 j))
+                        (let ((rho (vector-ref c1 j))
                               (old (vector-ref beta j)))
                           (set! rho (+ rho (* old (vector-ref xnorm j))))
                           (let ((bnew
@@ -76,38 +73,40 @@
                                   (set! maxmove (- old bnew))
                                   0)
                                 (begin
-                                  (do ((k24257 0 (+ k24257 1)))
-                                      ((= k24257 p))
+                                  (vector-set!
+                                   b1
+                                   j
+                                   (+ (vector-ref b1 j) (- bnew old)))
+                                  (do ((k3 0 (+ k3 1)))
+                                      ((= k3 p))
                                     (vector-set!
-                                     c24253
-                                     k24257
+                                     c1
+                                     k3
                                      (-
-                                      (vector-ref c24253 k24257)
+                                      (vector-ref c1 k3)
                                       (*
-                                       (vector-ref g24254 (+ (* j p) k24257))
+                                       (vector-ref g1 (+ (* j p) k3))
                                        (- bnew old)))))))
                               #f))))
                       (if (<= maxmove tol) (set! stop 1) 0))))
                 (do ((j 0 (+ j 1)))
                     ((= j p))
                   (vector-set! betas (+ (* l p) j) (vector-ref beta j)))))
-            (do ((y2496 0 (+ y2496 1)))
-                ((= y2496 n))
+            (do ((y4 0 (+ y4 1)))
+                ((= y4 n))
               (vector-set!
                resid
-               y2496
+               y4
                (-
-                (vector-ref resid y2496)
-                (let fold2503 ((k2497 0) (sum2502 0.0))
-                  (if (not (= k2497 p))
-                    (fold2503
-                     (+ k2497 1)
-                     (+
-                      sum2502
-                      (*
-                       (- (vector-ref beta k2497) (vector-ref b024255 k2497))
-                       (vector-ref x (+ (* k2497 n) y2496)))))
-                    sum2502)))))
+                (vector-ref resid y4)
+                (let ((sum3 0.0))
+                  (do ((k4 0 (+ k4 1)))
+                      ((= k4 p))
+                    (set! sum3
+                      (+
+                       sum3
+                       (* (vector-ref b1 k4) (vector-ref x (+ (* k4 n) y4))))))
+                  sum3))))
             0)))
       (begin
         (do ((l 0 (+ l 1)))

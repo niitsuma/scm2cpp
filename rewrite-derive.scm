@@ -24,8 +24,9 @@
 ;;;;   place       every with-arrays that is a statement is derived by
 ;;;;               itself, in an arm of a test or in a loop, too; one in
 ;;;;               a loop with the loop around it if that can be, for
-;;;;               then its tables are made once.  Each has the test in
-;;;;               front of it under which it is the faster one, and two
+;;;;               then its tables are made once.  Each has the tests in
+;;;;               front of it under which it is the faster one, by the
+;;;;               shapes and by the number of rounds, and two
 ;;;;               sweeps that are so under different tests are two.
 ;;;;   liveness    the caller says which parameters are outputs; a
 ;;;;               scratch that is one, or a variable of the top level,
@@ -57,9 +58,10 @@
          (only-in (file "array-macros.scm") layer-macros)
          (only-in (file "rewrite-invariant.scm") hoist-invariant-products memo-invariant-calls)
          (only-in (file "one-spelling.scm") in-one-spelling)
-         (only-in (file "rewrite-cost.scm") program-cost poly<?))
+         (only-in (file "rewrite-cost.scm") program-cost poly<? outlays less-than expr->poly)
+         (only-in (file "rewrite-blas.scm") blas-mode))
 
-(provide derive-enabled? derive-program derive-forms derive-log)
+(provide derive-enabled? derive-program derive-forms derive-log side-marks)
 
 (define (derive-enabled?)
   (equal? (getenv "SCM2CPP_DERIVE") "1"))
@@ -645,9 +647,10 @@
                             [(body freed) (distribute-fills body decls)])
                 (define sizes (size-tests body raised dims exts))
                 (define pays (if swept? (map cadr faster) (cost-tests body raised dims exts vars)))
+                (define rounds (if swept? (rounds-tests derived body raised (map cadr faster) dims exts vars) '()))
                 ;; the rules go by names: each must still be where one can see it
                 (and sizes pays (names-apart? body)
-                     (let ([all (append first sizes tests pays)])
+                     (let ([all (append first sizes tests pays rounds)])
                        (and (not (memq 'no (map answer all)))
                             (cons (result (list `(with-arrays ,decls ,@(choice (filter (lambda (t) (not (answer t))) all) body ss)))
                                           (append log (if mm? '(matmul) '())
@@ -656,12 +659,14 @@
                                           freed)
                                   pays))))))))]))
 
-;; The body: DERIVED where all TESTS hold, ORIGINAL elsewhere
+;; The body: DERIVED where all TESTS hold, ORIGINAL elsewhere.  (side-marks) has the statements that stand in front
+;; of either, for who wants to know which of them a program comes to (test-sides.rkt)
+;;[ja] 条件がすべて成り立てば導出した本体、そうでなければ元の本体。side-marks は、どちらを通ったかを調べる試験(test-sides.rkt)が
+;;[ja] それぞれの前に置く文。
+(define side-marks (make-parameter (lambda (derived?) '())))
 (define (choice tests derived original)
-  (match tests
-    ['() derived]
-    [(list test) `((if ,test (begin ,@derived) (begin ,@original)))]
-    [_ `((if (and ,@tests) (begin ,@derived) (begin ,@original)))]))
+  (define (sides test) `((if ,test (begin ,@((side-marks) #t) ,@derived) (begin ,@((side-marks) #f) ,@original))))
+  (match tests ['() derived] [(list test) (sides test)] [_ (sides `(and ,@tests))]))
 
 ;; A table is made, and filled, before the loops that read it, which may not
 ;; run at all: (range-for (t n) (range-for (j (- n 1)) ..)) is nothing where n
@@ -703,21 +708,31 @@
 (define (cost-tests derived raised dims exts params)
   (define cd (program-cost derived dims exts))
   (define co (program-cost raised dims exts))
-  (define (evaluable? q) (for/and ([m q]) (andmap (lambda (s) (memq s params)) (car m))))
   (cond
     [(poly<? cd co) '()]
     [(poly<? co cd) #f]
-    [(and (evaluable? cd) (evaluable? co))
-     (define scale (apply lcm 1 (map (lambda (m) (denominator (cdr m))) (append cd co))))
-     (define (expr q)
-       (define terms (for/list ([m q])
-                       (let ([c (* scale (cdr m))])
-                         (cond [(null? (car m)) c]
-                               [(= c 1) (if (null? (cdar m)) (caar m) `(* ,@(car m)))]
-                               [else `(* ,c ,@(car m))]))))
-       (cond [(null? terms) 0] [(null? (cdr terms)) (car terms)] [else `(+ ,@terms)]))
-     (list `(< ,(expr cd) ,(expr co)))]
+    [(and (evaluable? cd params) (evaluable? co params)) (list (less-than cd co))]
     [else #f]))
+(define (evaluable? q vars) (for/and ([m q]) (andmap (lambda (s) (memq s vars)) (car m))))
+
+;; The products that the sweeps of DERIVED read are made before them, P*P*N steps of work for P rows of N, and a round
+;; of the sweep that they make short had 2*P*N: they are worth it after P/2 rounds, be those counted by one loop
+;; or by several around each other.  The tests that ask for so many, (< P (* 2 ITERS)), beside the tests PAYS; none where nobody
+;; can say how many there may be, as in a loop that goes on until something holds, if that says nothing of ITERS.  BLAS makes a
+;; product in a fraction of the time.  BODY is DERIVED with its products as contractions; one that is none stays a loop.
+;;[ja] 掃引の前に作る積の表は p*p*n の手間がかかり、それで短くなる掃引は 1 周が 2*p*n なので、p/2 周より多く回らなければ
+;;[ja] 取り戻せない。その条件 (< p (* 2 iters))。周の数は、ループが重なっていれば全部の積で、途中で終わるかもしれないループなら上限。
+;;[ja] 条件だけで終わるループのように、上限も分からないときは付けない。BLAS で作る積は、ループの何分の 1 かの時間で済む。
+(define (rounds-tests derived body raised pays dims exts vars)
+  (define (cost ss) (program-cost ss dims exts #:loops #t))
+  (define (sizes e) (for/list ([t (expr->poly e)] #:when (positive? (cdr t))) (car t)))
+  (define less (append* (for/list ([t pays]) (match (sizes (caddr t)) [(list n) (for/list ([m (sizes (cadr t))]) (cons m n))] [_ '()]))))
+  (define by-loops?
+    (pair? (walk-collect (lambda (e) (match e [`(range-for ,_ (range-for ,_ (array-set! ,_ ,_ ... (array-sum ,_)))) #t] [_ #f])) body)))
+  (define gain (if by-loops? 1 (match (blas-mode) [#f 1] ['cblas 50] [_ 100]))) ; as fast as by loops: 30 times with one thread, and more with several
+  (for/list ([o (outlays (cost derived) (cost raised) less)]
+             #:when (and (evaluable? (car o) vars) (evaluable? (cdr o) vars)))
+    (less-than (car o) (for/list ([t (cdr o)]) (cons (car t) (* gain (cdr t)))))))
 
 ;; ---- the file ----
 

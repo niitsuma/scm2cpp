@@ -22,7 +22,7 @@
 (require (only-in (file "sexp-walk.scm") walk-collect)
          (only-in (file "array-terms.scm") one-number?))
 
-(provide program-cost program-space poly-add poly<=? poly<? outgrows? poly-eval expr->poly)
+(provide program-cost program-space poly-add poly<=? poly<? outgrows? outlays less-than poly-eval expr->poly)
 
 ;; a polynomial: alist of (monomial . coeff), monomial a sorted list
 ;; of symbols with repetition for powers, coeff a positive rational
@@ -132,16 +132,16 @@
                                         (poly-const (/ 1 (+ k 1)))))))))
 (define (count-of i m) (for/sum ([s m]) (if (eq? s i) 1 0)))
 
-;; LOOPS?: a loop of which nobody can say how often it goes round has a number of rounds of its own; else it
+;; LOOPS?: a do has as many rounds as it may have at most, and one of which nobody can say that a number of its own; else it
 ;; is one statement, with the folds that are in it.
-;;[ja] loops? なら、何回まわるか分からないループには固有の回数を割り当てる。そうでなければ、中の総和を 1 度ずつ数えるだけの
-;;[ja] 1 つの文とみなす。
+;;[ja] loops? なら、do には多くても回る回数を、それが分からないループには固有の回数を割り当てる。そうでなければ、中の総和を 1 度ずつ
+;;[ja] 数えるだけの 1 つの文とみなす。
 (define (program-cost stmts dims base-exts #:loops [loops? #f])
   (define (seq b) (apply poly-add (map go b)))
   (define (go e)
     (match e
       [(and (or `(do ,_ ,_ ,b ...) `(let ,(? symbol?) ,_ ,b ...)) (? (lambda (_) loops?)))
-       (poly-mul (expr->poly (list 'rounds-of (cadr e) (caddr e))) (seq b))]
+       (poly-mul (expr->poly (or (most-rounds e) (list 'rounds-of (cadr e) (caddr e)))) (seq b))]
       [`(range-for (,i ,n) ,b ...)
        (sum-over i (expr->poly n) #f (seq b))]
       [`(range-for (,i ,lo ,hi) ,b ...)
@@ -150,7 +150,7 @@
                  (expr->poly hi) (seq b))]
       [`(begin ,b ...) (seq b)]
       [`(with-arrays ,_ ,b ...) (seq b)]
-      [`(let ,binds ,b ...)
+      [`(,(or 'let 'let*) ,(? list? binds) ,b ...)
        (poly-add (apply poly-add
                         (for/list ([bd binds])
                           (match bd
@@ -159,8 +159,10 @@
                             [`(,_ ,e) (go e)]
                             [_ (poly-const 0)])))
                  (seq b))]
-      [`(if ,c ,t ,f)
-       (poly-add (poly-const 1) (go t) (go f))]
+      [(or `(if ,c . ,b) `(,(or 'when 'unless) ,c . ,b))
+       (poly-add (poly-const 1) (expr-cost c dims base-exts) (seq b))]
+      [`(cond (,cs . ,bs) ...)
+       (poly-add (poly-const (length cs)) (expr-cost cs dims base-exts) (apply poly-add (map seq bs)))]
       [(or `(,(and op (or 'array-inc! 'array-dec! 'array-mul! 'array-div!)) ,a ,v) `(,(and op (or 'row-inc! 'row-dec! 'col-inc! 'col-dec!)) ,a ,_ ... ,v))
        ;; one number is for all elements that there are, and costs what the loop over them does
        (define changed (match op [(or 'row-inc! 'row-dec!) `(row ,a 0)] [(or 'col-inc! 'col-dec!) `(col ,a 0)] [_ a]))
@@ -172,6 +174,16 @@
        (poly-add (poly-const 1) (expr-cost e dims base-exts))]
       [_ (poly-const 0)]))
   (seq stmts))
+
+;; The number N, if E is a do whose index goes from 0 up and that ends at N, if not before: or #f
+(define (most-rounds e)
+  (match e
+    [`(do ,(? list? bs) (,end . ,_) . ,_)
+     (for/or ([t (match end [`(or ,ts ...) ts] [_ (list end)])])
+       (match t
+         [(or `(,(or '= '>=) ,i ,n) `(not (< ,i ,n))) (and (match (assq i bs) [`(,_ 0 (+ ,(== i) 1)) #t] [_ #f]) n)]
+         [_ #f]))]
+    [_ #f]))
 
 ;; A <= B for every valuation with all symbols >= 1: greedily match
 ;; each monomial of A into monomials of B whose symbol multisets
@@ -208,6 +220,55 @@
 (define (outgrows? a b)
   (and (poly<? b a)
        (for/or ([m a]) (for/and ([m0 b]) (and (mono-dominates? (car m0) (car m)) (not (equal? (car m0) (car m))))))))
+
+;; ONE program does the work of the OTHER in another way.  What it has beside that, tables that are made before a loop say,
+;; has to come back with the rounds of the other.  A list of pairs of polynomials, (L . R): that is so where each L is less
+;; than its R.  P*P*N against 2*ITERS*P*N is P against 2*ITERS: both are taken without the factors that they share.  What both
+;; programs do is set against nothing.  LESS is what is known of the sizes, pairs of monomials (X . Y) with X < Y.
+;;[ja] 片方(one)の手間に、もう片方(other)のどの項より大きくなりうる項(ループの前で作る表など)があるなら、それを other の繰り返しで取り戻せる条件。
+;;[ja] 共通の因子を除いた多項式の組 (L . R) の並びで、どれも L < R なら取り戻せる。p*p*n と 2*iters*p*n なら、p と 2*iters。
+;;[ja] どちらのプログラムもする仕事は、比べる相手にしない。less は、分かっている大小(単項式の組 (小 . 大))。
+(define (outlays one other [less '()])
+  ;; the terms of P that Q has less of; a negative one makes another smaller, (- HI LO) rounds, and stays
+  (define (beyond p q)
+    (filter (lambda (t) (let ([c (match (assoc (car t) q) [(cons _ c) c] [_ 0])]) (or (> (cdr t) c) (and (negative? (cdr t)) (not (= (cdr t) c)))))) p))
+  (define-values (a b) (values (beyond one other) (beyond other one)))
+  (define (without part m) (for/fold ([m m]) ([s part]) (remq s m)))
+  (define (shared m m2) (without (without m2 m) m))
+  (define (as-much-in-b? m [fuel (length m)])
+    (or (for/or ([t b]) (and (positive? (cdr t)) (mono-dominates? m (car t))))
+        (and (positive? fuel)
+             (for/or ([l less])
+               (and (mono-dominates? (car l) m) (as-much-in-b? (sort (append (cdr l) (without (car l) m)) symbol<?) (- fuel 1)))))))
+  ;; what is no more than another term says nothing
+  (define (leading p)
+    (filter (lambda (t) (not (for/or ([u p]) (and (positive? (cdr u)) (not (eq? t u)) (mono-dominates? (car t) (car u)))))) p))
+  (define more (in-order (leading (filter (lambda (t) (and (positive? (cdr t)) (not (as-much-in-b? (car t))))) a))))
+  (define against (filter (lambda (u) (positive? (cdr u))) b))
+  (remove-duplicates
+   (for/list ([t more] #:when (pair? against))
+     (define both (argmax length (for/list ([u against]) (shared (car t) (car u)))))
+     (define (rest p) (leading (for/list ([u p] #:when (mono-dominates? both (car u))) (cons (without both (car u)) (cdr u)))))
+     (cons (rest more) (rest b)))))
+
+;; The terms of P, those of most factors first, and by the alphabet
+(define (in-order p)
+  (define (before? t u)
+    (define-values (m n) (values (length (car t)) (length (car u))))
+    (or (> m n) (and (= m n) (string<? (format "~s" (car t)) (format "~s" (car u))))))
+  (sort p before?))
+
+;; The test (< A B) of two polynomials, in the smallest whole numbers
+(define (less-than a b)
+  (define cs (map cdr (append a b)))
+  (define scale (/ (apply lcm 1 (map denominator cs)) (apply gcd 0 (map numerator cs))))
+  (define (expr p)
+    (define terms
+      (for/list ([t (in-order p)])
+        (match* ((car t) (* scale (cdr t)))
+          [('() c) c] [((list s) 1) s] [(m 1) `(* ,@m)] [(m c) `(* ,c ,@m)])))
+    (match terms ['() 0] [(list t) t] [_ `(+ ,@terms)]))
+  `(< ,(expr a) ,(expr b)))
 
 ;; numeric evaluation; #f when a symbol is missing from the sizes
 (define (poly-eval p env)

@@ -26,6 +26,25 @@
 (for ([c '(((* p p n) (* p n) #t) ((+ (* p p n) (* 7 t)) (+ (* p n) 7) #t) ((* p p n) (* 4 (* p n)) #f) ((* 4 (* p n)) (* p n) #f) ((* p p) (* p n) #f) ((* p n) (* p p n) #f))])
   (unless (eq? (and (outgrows? (expr->poly (car c)) (expr->poly (cadr c))) #t) (caddr c))
     (printf "NG: ~s against ~s misjudged\n" (car c) (cadr c)) (exit 1)))
+;; What A has that B has nothing to set against, and against which terms of B it can be set: as tests, where P < N is known
+(define (tests-of a b) (for/list ([o (outlays (expr->poly a) (expr->poly b) '(((p) . (n))))]) (less-than (car o) (cdr o))))
+(for ([c '(((* p n)                               (* 2 t p n)                     ())                       ; no more than a round
+           ((+ (* p p n) (* t p p) (* 3 (* p n)))  (* 2 t p n)                     ((< p (* 2 t))))          ; P < N: T*P*P is no outlay
+           ((* 2 (* p p n))                        (+ (* 2 t p n) (* p n))         ((< p t)))                ; one round more or less
+           ((+ (* p p n) (* p q n) (* q q n))      (+ (* 2 t p n) (* 2 t q n))     ((< (+ p q) (* 2 t))))
+           ((+ (* p p n) (* q q n))                (+ (* 2 t p n) (* 4 s q n))     ((< p (* 2 t)) (< q (* 4 s))))
+           ((* p p n)                              (* p n (- t s))                 ((< p (+ (* -1 s) t))))
+           ((* m p p n)                            (* 1/2 m t p n)                 ((< (* 2 p) t)))
+           ((+ (* p p n) (* p q))                  (* p (- q n))                   ())                       ; nothing that is more, only less
+           ((+ (* p p n) (* p p))                  (* k n)                         ((< (* p p) k)))
+           ((+ (* p p n) (* p p p) (* n n n))      (+ (* 2 t p n) (* p p p) (* n n n)) ((< p (* 2 t)))))])   ; both have P*P*P
+  (unless (equal? (tests-of (car c) (cadr c)) (caddr c))
+    (printf "NG: the outlays of ~s beside ~s: ~s\n" (car c) (cadr c) (tests-of (car c) (cadr c))) (exit 1)))
+;; what stands in the arms of a test, of two or of one, or in a let* counts
+(let ([x '(array-dec! r (scale 2.0 (row x 0)))])
+  (for ([s `((if (> p 0) ,x) (when (> p 0) ,x) (let* ((a 1)) ,x) (cond ((> p 0) ,x) (else 0)))])
+    (unless (poly<=? (expr->poly 'n) (program-cost (list s) '((x (p n))) '((r . n)))) (printf "NG: the cost of ~s\n" s) (exit 1))))
+
 ;; a loop of which nobody can say how often it goes round: a statement, or as many rounds as it has
 (let* ([pass '(range-for (j p) (array-dec! r (scale (vector-ref d j) (row x j))))]
        [until `(do ((t 0 (+ t 1))) ((< e 0.1)) ,pass)]
