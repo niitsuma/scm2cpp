@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=504 FAIL=0 (434 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=509 FAIL=0 (437 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=504 FAIL=0 (434 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=509 FAIL=0 (437 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -504,7 +504,17 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    `rewrite-raise.scm` / `rewrite-incremental.scm` / `rewrite-driver.scm`)
    runs before step 1, on the source with only the program's own macros
    opened (`expand-own-macros`: one of them may hide a write), because that
-   is where a function's `with-arrays` shape declaration still stands: loops are
+   is where a function's `with-arrays` shape declaration still stands. The
+   rules know one way to write a loop, `(do ((i 0 (+ i 1))) ((= i n)) ..)`
+   with a `set!` for what it adds up, and one name for an array, so the
+   program is put into that spelling first (`one-spelling.scm`;
+   `probe/derive-spellings.scm` has one descent in eleven spellings):
+   named lets, folds, loops from 1, downwards or over several variables,
+   names for elements and for places; and, in a second attempt at a
+   function in which no sweep was differenced, the calls of functions that
+   are given one of its arrays are opened (`calls` in the log). One more
+   way to write a loop is a case for `one-spelling.scm`, not for a rule. A
+   function that nothing fired for goes on as it was written. Then loops are
    raised to the array algebra, the scratch vector (the target of an
    `array-dec!`/`row-dec!`, or the increments, by a scaled row) is found, its update is
    differenced into a memo over a hoisted Gram matrix, and the result
@@ -908,7 +918,7 @@ array names.
 
 Two tools look for what nobody thought of.  `racket
 tools/random-programs.rkt 1-100` makes a hundred small programs of each
-of twelve kinds, half of them with a few letters for the names of their
+of thirteen kinds, half of them with a few letters for the names of their
 local variables, translates, compiles and runs them, and compares them
 with Racket (`--mode omp`: every loop parallel; `--mode gpu`, `acc` or
 `thrust`: with the directives of that back end, built for the host;

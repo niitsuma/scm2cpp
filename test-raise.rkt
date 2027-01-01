@@ -389,4 +389,25 @@
 (when (r8 '(for/sum ((a (in-range w))) (vector-ref ps (* 2 a))))
   (printf "NG: R8 raised a stride-2 read\n") (exit 1))
 
+;; R2, the product and the rest of a flat index in any order, at any rank; not a product alone, which
+;; may be anything.  R8, a sum from 0 of any element.  R9.  R10, a loop of several assignments,
+;; where every one of them is raised and none asks for what another changes
+(define (raised e) (match (raise-loops (list e) '((x (p n)) (t (a b c))) '((r . n) (s . n) (q . p))) [(list new) new] [#f e]))
+(define (loop . ss) `(do ((i 0 (+ i 1))) ((= i n)) ,@ss))
+(for ([t `(((vector-ref x (+ i (* n j))) (array-ref x j i))
+           ((vector-set! x (- (+ i (* j n)) 1) 0.0) (array-set! x j (- i 1) 0.0))
+           ((vector-ref t (+ k (* c (+ j (* i b))))) (array-ref t i j k))
+           ((vector-ref x (* j n)) (vector-ref x (* j n)))
+           ((vector-ref x (- i 1)) (vector-ref x (- i 1)))
+           ((range-sum (i n) (* (vector-ref r i) (vector-ref s i))) (array-sum (* r s)))
+           ((let ((v (read))) v) (read))
+           (,(loop '(set! u (+ u (vector-ref r i))) '(set! v (- v (* (vector-ref r i) (vector-ref s i)))) '(vector-set! s i (+ (vector-ref s i) (* 2.0 (vector-ref r i)))))
+            (begin (set! u (+ u (array-sum r))) (set! v (- v (array-sum (* r s)))) (array-inc! s (scale 2.0 r))))
+           (,(loop '(set! u (+ u (vector-ref r i))) '(vector-set! r i (* (vector-ref r i) u)))
+            (range-for (i n) (set! u (+ u (vector-ref r i))) (vector-set! r i (* (vector-ref r i) u))))
+           (,(loop '(set! u (+ u (vector-ref r i))) '(vector-set! q i (read)))
+            (range-for (i n) (set! u (+ u (vector-ref r i))) (vector-set! q i (read)))))])
+  (unless (equal? (raised (car t)) (cadr t))
+    (printf "NG: ~s is raised to ~s\n" (car t) (raised (car t))) (exit 1)))
+
 (printf "PASS raise-unit\n")

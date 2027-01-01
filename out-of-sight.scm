@@ -40,7 +40,7 @@
                   may-change? may-use? fn-globals-read fn-globals-written fn-acts-unseen calling-heads output-heads)
          (only-in (file "custom-binding.scm") binding-op? binding-op-mutates))
 
-(provide mentions binders names-apart? numbers-in computing-heads names-written
+(provide mentions binding-form binders heads-in names-apart? has-value? numbers-in computing-heads names-written
          in-function changed-out-of-sight? used-out-of-sight? written-vars written-in?
          only-computes? only-gives-values? reads-what-changes? read-by-another-name?)
 
@@ -91,6 +91,21 @@
       [(cons a b) (and (walk a scope) (walk b scope))]
       [_ #t])))
 
+;; Has the statement S a value that somebody may ask for?  An assignment has none, nor a loop that
+;; does not say what it is; and the 0 that ends a block which a rule has written says that it has none.
+;; A function of the program, whatever it is called, may have one.
+;;[ja] 文 s は、だれかが使うかもしれない値を持つか。代入と、結果の式を書いていないループは持たない。規則が書くブロックの最後の
+;;[ja] 0 は「値なし」の印である。プログラム自身の関数は、名前が ! で終わっていても、値を返すかもしれない。
+(define (has-value? s)
+  (define (own? h) (and (asked) (or (set-member? (sight-functions (asked)) h) (set-member? (sight-all (asked)) h))))
+  (match s
+    [`(do ,_ (,_ ,rs ...) ,_ ...) (and (pair? rs) (has-value? (last rs)))]
+    [`(,(or 'let 'let* 'letrec 'letrec* 'with-arrays) ,(? list?) ,_ ... ,e) (has-value? e)]
+    [`(begin ,_ ... ,e) (has-value? e)]
+    [`(,(or 'if 'when 'unless) ,_ ,es ...) (ormap has-value? es)]
+    [`(,(? symbol? h) ,_ ...) (or (own? h) (not (or (eq? h 'range-for) (regexp-match? #rx"!$" (symbol->string h)) (equal? s '(void)))))]
+    [_ (not (eqv? s 0))]))
+
 ;; How often E mentions X, but where it binds X or declares its shape
 ;;[ja] e の中に x が何回出てくるか。束縛する場所と、with-arrays の宣言は数えない。
 (define (mentions x e)
@@ -136,7 +151,7 @@
     (define (number-given? b)
       (ormap (match-lambda [(? number?) #t]
                            [`(,(or 'vector-ref 'array-ref) ,a . ,_) (and (memq a declared) #t)]
-                           [`(,h . ,_) (and (memq h (cons 'in-range computing-heads)) #t)]
+                           [`(,h . ,_) (and (memq h (append '(in-range for/sum for*/sum range-sum) computing-heads)) #t)]
                            [t (set-member? numbers t)])
              (cdr b)))
     (define more
@@ -271,17 +286,18 @@
 ;;[ja] 式 e の中の呼び出しは、どれも値を返すだけか。変数を関数として呼ぶ形は、何をするか分からないので「いいえ」。
 (define (only-gives-values? e)
   (for/and ([h (heads-in e)])
-    (not (or (memq h output-heads)
+    (not (or (not h) (memq h output-heads)
              (and (asked) (set-member? (sight-all (asked)) h))
              (and (hash-has-key? mutation-summary h) (not (only-computes? h)))))))
-;; the first word of each form and call in E
+;; the first word of each form and call in E, #f for one of what an expression gives
 (define (heads-in e)
   (match e
     [`(quote ,_) '()]
     [`(with-arrays ,_ ,es ...) (append-map heads-in es)]
     [`(cond ,(? list? clauses) ...) (append-map heads-in (append* clauses))]
+    [`(do ,bs ,(? list? end) ,es ...) (append-map heads-in (append (cdr (binding-form `(do ,bs))) end es))]
     [(app binding-form (cons _ es)) (append-map heads-in es)]
-    [`(,h ,es ...) (append (if (symbol? h) (list h) (heads-in h)) (append-map heads-in es))]
+    [`(,h ,es ...) (append (if (symbol? h) (list h) (cons #f (heads-in h))) (append-map heads-in es))]
     [_ '()]))
 ;; May something that G reads without being given it change while E runs, a
 ;; part of the function asked about: a variable of the top level, or a vector
@@ -309,10 +325,17 @@
              (range-for (j p) (contract (i) (j) (x j i) (y i))) (do ((i 0 (+ i 1))) ((= i n)) (f (lambda (i) i))))])
     (check-false (names-apart? e)))
   ;; numbers: what is computed with, an index, what is given to such a variable or gets its value
+  ;; a value: of a loop, a block, an arm; none of an assignment; that of a function of the program
+  (check-equal? (map has-value? '((do ((i 0 (+ i 1))) ((= i n) i)) (begin (f) s) (if a (set! b 1) (g)) (let loop ((i 0)) (if (= i n) i (loop (+ i 1))))
+                                  (do ((i 0 (+ i 1))) ((= i n)) (f i)) (let ((s 0)) (set! s 1)) (array-inc! a b) 0))
+                '(#t #t #t #t #f #f #f #f))
+  (check-equal? (in-function 'f '(v) '((note! v 1)) '((define (note! v k) k) (define (f v) (note! v 1))) (lambda () (map has-value? '((note! v 1) (vector-set! v 0 1.0)))))
+                '(#t #f))
   (check-equal? (numbers-in '(let ((a (vector-ref v i)) (b c)) (set! d (+ a 1)) (set! d e) (make-vector n 0.0) b)) (seteq 'a 'i 'd 'e 'n))
   (check-equal? (numbers-in '(begin (let ((q 1.0)) (f q)) (let ((q (g))) (f q)))) (seteq))
   (check-equal? (numbers-in '(begin (let ((q 1.0)) (f q)) (let ((q (* 2 r))) (f q)))) (seteq 'q 'r))
   (check-equal? (numbers-in '(with-arrays ((x (n))) (array-set! x (+ x 1.0)) (let ((z (vector-ref x 0))) (f z)))) (seteq 'z))
+  (check-equal? (numbers-in '(let ((a (for/sum ((i (in-range n))) (g i))) (b (g 1))) (f a b))) (seteq 'a 'i))
   (check-equal? (names-written '(begin (set! a 1) (vector-set! b 0 1) (vector-set! (row m 1) 0 1) (array-inc! c d) (memo-call t (f u) 1) (f w))) (seteq 'a 'b 'm 'c 't))
   ;; ---- out of sight: those of the names XS for which WHICH holds in the
   ;; first function of FORMS, a program
@@ -346,7 +369,7 @@
                                                 '(define (total v) (vector-ref v 0)) '(define (clear! v) (vector-set! v 0 0.0)) '(define (say k) (display k)))))
   (check-equal? (map only? '((total x) (clear! y) (say k) (display k) (vector-set! x 0 1.0))) '(#t #f #f #f #t))
   ;; ... or that may do anything: a variable is called, and not where one gets its value or is a clause of a test
-  (check-equal? (map only? '((k 1) (cond ((k 1) 2) (else 3)) (do ((x (k 1) 2)) (#t 0)))) '(#f #f #f))
+  (check-equal? (map only? '((k 1) (cond ((k 1) 2) (else 3)) (do ((x (k 1) 2)) (#t 0)) ((car k) 1))) '(#f #f #f #f))
   (check-equal? (map only? '((let ((k 1)) k) (do ((k 0 (+ k 1))) ((= k 3)) (total x)) (cond (k 2) (else 3)) (range-for (k 3) (total x)) 'k '(k 1))) '(#t #t #t #t #t #t))
   (check-true (written-in? '(let ((d 1)) (set! e d)) 'e))
   (check-false (written-in? '(let ((d 1)) (set! e d)) 'd)))

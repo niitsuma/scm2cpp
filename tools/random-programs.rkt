@@ -14,7 +14,7 @@
 ;;;; CHANGES.ja.md, sections 221 to 235, 244, 251 and 267 to 271, is what they
 ;;;; found.  Run some after a change to the translator.
 ;;;;
-;;;; There are twelve kinds of program.
+;;;; There are thirteen kinds of program.
 ;;;;   expressions  functions of two integers and two doubles, each one
 ;;;;                expression: arithmetic, let, set!, cond, case, loops,
 ;;;;                short vectors, calls of one another
@@ -45,6 +45,10 @@
 ;;;;                loops, which may become tables (random-ranges.rkt)
 ;;;;   kernels      functions that declare the shapes of their arrays, sweep
 ;;;;                over them and make tables of them (random-kernels.rkt)
+;;;;   spellings    the same with named lets, for/folds, loops that count
+;;;;                down, names for elements and for the place where a row
+;;;;                starts, and functions that are given the arrays
+;;;;                (random-spellings.rkt)
 ;;;; and eight ways to run one: plain; omp, translated with -P omp, every
 ;;;; loop parallel whatever its size; gpu, acc and thrust, with -P, for the
 ;;;; device back ends, built for the host; cuda, translated with --cuda, every
@@ -71,7 +75,7 @@
 ;;[ja] 動かし方は 8 通り(--mode)。gpu・acc・thrust は、デバイス用の指示を付けて翻訳し、ホスト用にコンパイルする。
 ;;[ja] 手書きの試験が思い付かない組み合わせを作るためのもので、翻訳器を変えたら各種類を何本か走らせる。
 
-(require "random-choice.rkt" "random-functions.rkt" "random-kernels.rkt" "random-nested.rkt" "random-ranges.rkt" "random-rounds.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell scope-spelling))
+(require "random-choice.rkt" "random-functions.rkt" "random-kernels.rkt" "random-nested.rkt" "random-ranges.rkt" "random-rounds.rkt" "random-spellings.rkt" (only-in "../scope.scm" resolve-scopes unresolve-scopes scope-respell scope-spelling))
 
 ;;;; ---- expressions ----
 
@@ -1271,12 +1275,12 @@
 ;;;; ---- one program from the kind and the seed ----
 
 (define kinds (hash "expressions" expressions "arrays" arrays "toplevel" toplevel "tables" tables "handed" handed "lengths" several-lengths "lists" lists
-                    "kernels" kernels "rounds" rounds "functions" local-functions "nested" nested-values "ranges" sums-of-ranges))
+                    "kernels" kernels "spellings" spelled-kernels "rounds" rounds "functions" local-functions "nested" nested-values "ranges" sums-of-ranges))
 (define (program kind seed count depth)
   (start-with! seed)
   (let* ([p ((hash-ref kinds kind) count depth)]
          [p (cond [(equal? kind "nested") p] ; its names are few as they are
-                  [(chance 0.5) (apply with-few-names p (if (equal? kind "kernels") kernel-names '()))]
+                  [(chance 0.5) (apply with-few-names p (if (member kind '("kernels" "spellings")) kernel-names '()))]
                   [else p])])
     (if (chance 0.5) (with-whole-numbers p) p)))
 (define (write-program p) (for ([f p]) (pretty-write f)))
@@ -1412,7 +1416,7 @@
   (command-line
    #:program "random-programs.rkt"
    #:once-each
-   [("--kind") k "expressions, arrays, toplevel, tables, handed, lengths, lists, rounds, functions, nested, ranges or kernels; else all twelve" (set! chosen (list (known k kinds)))]
+   [("--kind") k "expressions, arrays, toplevel, tables, handed, lengths, lists, rounds, functions, nested, ranges, kernels or spellings; else all thirteen" (set! chosen (list (known k kinds)))]
    [("--mode") m "plain (the default), omp, gpu, acc, thrust, cuda, derive or blas" (set! mode (known m modes))]
    [("--print") "write the programs and stop" (set! only-print? #t)]
    [("--count") n "functions, or pairs of top-level forms, in a program (8)" (set! count (natural n))]
