@@ -4,7 +4,7 @@
 ;;;; rewrite-driver.scm derives the covariance form of a coordinate
 ;;;; descent -- raise the loops to the algebra, difference the memoised
 ;;;; context, merge and lower the tables -- from a statement list, given
-;;;; which vector is the scratch (the residual) and which holds the
+;;;; which vectors are scratches (the residual) and which hold
 ;;;; coefficients, and given the shapes of the arrays.  This module is
 ;;;; the glue that finds those in a source file so the translator can
 ;;;; run the derivation without being told:
@@ -17,9 +17,16 @@
 ;;;;   scratch     the vector an update site decrements (or increments)
 ;;;;               by a scaled row -- (array-dec! V (scale D (row X J)))
 ;;;;               once the loops are raised -- and the coefficients the vector
-;;;;               written at the same coordinate J.  Each candidate
-;;;;               pair is offered; the first the driver differences is
+;;;;               written at the same coordinate J.  All the scratches
+;;;;               are offered at once, and if nothing comes of that each
+;;;;               candidate pair; the first the driver differences is
 ;;;;               kept.
+;;;;   place       every with-arrays that is a statement is derived by
+;;;;               itself, in an arm of a test or in a loop, too; one in
+;;;;               a loop with the loop around it if that can be, for
+;;;;               then its tables are made once.  Each has the test in
+;;;;               front of it under which it is the faster one, and two
+;;;;               sweeps that are so under different tests are two.
 ;;;;   liveness    the caller says which parameters are outputs; a
 ;;;;               scratch that is one, or a variable of the top level,
 ;;;;               or that a statement after the with-arrays reads, is
@@ -40,7 +47,7 @@
 
 (require (only-in (file "rewrite-driver.scm") derive-fixpoint/log counts)
          (only-in (file "rewrite-lagsum.scm") never-negative?)
-         (only-in (file "rewrite-incremental.scm") free-symbols)
+         (only-in (file "rewrite-incremental.scm") free-symbols pure?)
          (only-in (file "rewrite-raise.scm") raise-loops range-fors)
          (only-in (file "out-of-sight.scm")
                   mentions binders names-apart? names-written in-function changed-out-of-sight? used-out-of-sight?
@@ -74,7 +81,7 @@
 
 ;; Candidate (v . beta) pairs, in order of appearance.  V is the target
 ;; of a whole-vector or row decrement by a scaled row of some declared
-;; matrix; BETA is any vector written at the update's coordinate.
+;; matrix; BETA is any vector written at the update's coordinate, or #f if there is none.
 (define (scratch-candidates raised)
   (define updates
     (filter values
@@ -87,8 +94,8 @@
                    (scale ,_ (,(or 'row 'col) ,_ ,(? symbol? j))))
                  (cons v j)]
                 [_ #f]))))
-  (remove-duplicates
-   (for*/list ([u updates]
+  (define pairs
+    (for*/list ([u updates]
                [e (walk-collect pair? raised)]
                #:when (match e
                         [`(,(or 'vector-set! 'array-set!) ,(? symbol? b) ,(== (cdr u)) ,_)
@@ -102,39 +109,10 @@
                         [`(array-set! ,(? symbol? b) ,is ... ,_)
                          (and (memq (cdr u) is) (not (eq? b (car u))))]
                         [_ #f]))
-     (cons (car u) (cadr e)))))
+     (cons (car u) (cadr e))))
+  (remove-duplicates (append pairs (for/list ([u updates] #:unless (assq (car u) pairs)) (cons (car u) #f)))))
 
 ;; ---- one function ----
-
-;; The first with-arrays in statement position of BODY, as
-;; (values decls wbody after rebuild) where AFTER is what follows it and
-;; (rebuild new-decls new-wbody) is BODY with those two of
-;; that form replaced; or #f when there is none.  A let whose
-;; body holds it is entered, so a kernel may allocate its scratch
-;; locally -- (let ((r (make-vector (* n p) 0.0))) (with-arrays ..)) --
-;; and a scratch nothing reads after the sweep is then not restored.
-(define (find-with-arrays body)
-  (let loop ([pre '()] [rest body])
-    (cond
-      [(null? rest) (values #f #f #f #f)]
-      [(match (car rest) [`(with-arrays ,(? list?) ,_ ...) #t] [_ #f])
-       (match-define `(with-arrays ,decls ,wbody ...) (car rest))
-       (values decls wbody (cdr rest)
-               (lambda (decls new)
-                 (append (reverse pre)
-                         (list `(with-arrays ,decls ,@new))
-                         (cdr rest))))]
-      [(match (car rest) [`(let ,(? list?) ,_ ...) #t] [_ #f])
-       (match-define `(let ,bs ,lbody ...) (car rest))
-       (let-values ([(decls wbody after rebuild) (find-with-arrays lbody)])
-         (if decls
-             (values decls wbody (append after (cdr rest))
-                     (lambda (decls new)
-                       (append (reverse pre)
-                               (list `(let ,bs ,@(rebuild decls new)))
-                               (cdr rest))))
-             (loop (cons (car rest) pre) (cdr rest))))]
-      [else (loop (cons (car rest) pre) (cdr rest))])))
 
 ;; Does the text of WBODY, under DECLS, say all that happens to its variables
 ;; there?  Not if one is changed by another name, or in a function that is
@@ -142,7 +120,7 @@
 ;; nor if a name is one variable's here and another's there, or the array of
 ;; a name in DECLS has another shape somewhere.
 (define (text-tells-all? wbody decls)
-  (define names (remove-duplicates (walk-collect symbol? wbody)))
+  (define names (remove-duplicates (walk-collect symbol? (cons decls wbody))))
   (define written (names-written wbody))
   (define bound (binders wbody))
   (define shapes (append-map (lambda (e) (match e [`(with-arrays ,(? list? ds) . ,_) ds] [_ '()])) (walk-collect pair? wbody)))
@@ -464,47 +442,193 @@
 ;; Derive one function body.  CALLERS? says of a variable whether a caller
 ;; reads its final contents.  Returns the new body and the
 ;; firing log, or #f when nothing but the raising fired.
+;;
+;; Every with-arrays that is a statement is derived by itself, under a test of its own: in a
+;; let, so that a kernel may allocate its scratch locally (one that nothing reads later is not
+;; restored), in an arm of a test, or further in where one is not derived as a whole.  One in
+;; a loop has the whole loop in it, if that can be: the tables are made once.
 (define (derive-body body callers? params)
-  (define-values (decls0 wbody0 after rebuild) (find-with-arrays body))
-  (match (and decls0 (text-tells-all? wbody0 decls0) (declared-where-bound wbody0 decls0))
+  (define found (derived-in body (place callers? '() '() params '())))
+  (and (pair? (result-log found)) (cons (sink-bindings (result-statements found) (result-freed found)) (result-log found))))
+
+;; Where statements stand: (CALLERS? X) says whether a caller reads what X has at the end of the
+;; function; KNOWN are the declarations around them; AFTER runs when they are over, for those
+;; in a loop the loop itself; a test may ask for the variables VARS; and FACTS are the
+;; answers of the tests around them, each (TEST . ANSWER).
+(struct place (callers? known after vars facts))
+(define (before ss at) (struct-copy place at [after (append ss (place-after at))]))
+;; .. in the arm SS of TEST, which has said ANSWER
+(define (told test answer ss at)
+  (define (facts test answer)
+    (match test
+      [`(not ,t) (facts t (not answer))]
+      [`(and ,ts ...) #:when answer (append-map (lambda (t) (facts t #t)) ts)]
+      [`(or ,ts ...) #:when (not answer) (append-map (lambda (t) (facts t #f)) ts)]
+      [`(> ,a ,b) (facts `(< ,b ,a) answer)]
+      [`(>= ,a ,b) (facts `(< ,a ,b) (not answer))]
+      [`(<= ,a ,b) (facts `(< ,b ,a) (not answer))]
+      [`(< ,_ ,_) #:when (still? test ss) (list (cons test answer))]
+      [_ '()]))
+  (struct-copy place at [facts (append (facts test answer) (place-facts at))]))
+;; E says the same before the statements SS and all over them
+(define (still? e ss) (set-empty? (set-intersect (free-symbols e) (set-union (binders ss) (written-vars ss)))))
+
+;; What became of a list of statements: the new ones, the rules that have fired, and the
+;; arrays that they made needless
+(struct result (statements log freed))
+(define (joined rs) (result (append-map result-statements rs) (append-map result-log rs) (append-map result-freed rs)))
+(define (inside f r) (result (list (f (result-statements r))) (result-log r) (result-freed r)))
+;; .. as one statement, for the arm of an if
+(define (as-one r) (if (= 1 (length (result-statements r))) r (inside (lambda (ss) `(begin ,@ss)) r)))
+(define (swept r) (count (lambda (x) (eq? x 'differencing)) (result-log r)))
+(define (if-swept r) (and r (positive? (swept r)) r))
+
+;; The statements SS, which stand at AT, derived
+(define (derived-in ss at)
+  (joined (for/list ([s ss] [k (in-naturals 1)]) (derived s (before (drop ss k) at)))))
+(define (derived s at)
+  (define (as head ss [at at]) (inside (lambda (new) (append head new)) (derived-in ss at)))
+  ;; the loop S under the declarations that are in it, and else its statements
+  (define (loop head ss)
+    (or (match (promised s) [(cons '() _) #f] [(cons ds tests) (if-swept (derive-region ds (list s) at tests))])
+        (as head ss (before (list s) at))))
+  (match s
+    [`(with-arrays ,(? list? ds) ,ss ...)
+     (define whole (derive-region ds ss at))
+     ;; what DS says holds further in where nothing in it is another variable's or has another value
+     (define (holds? d) (and (not (set-member? (binders ss) (car d))) (still? (cadr d) ss)))
+     (define (parts) (as (list 'with-arrays ds) ss (struct-copy place at [known (append (filter holds? ds) (place-known at))])))
+     (or (if-swept whole) (let ([parts (parts)]) (or (if-swept parts) whole parts)))]
+    [`(,(or 'let 'let*) ,(? list? bs) ,ss ...) (as (list (car s) bs) ss (struct-copy place at [vars (append (map car bs) (place-vars at))]))]
+    [`(begin ,ss ...) (as '(begin) ss)]
+    [`(,(or 'when 'unless) ,c ,ss ...) (as (list (car s) c) ss (told c (eq? (car s) 'when) ss at))]
+    [`(if ,c ,arms ...)
+     (inside (lambda (new) `(if ,c ,@new)) (joined (for/list ([a arms] [yes? '(#t #f)]) (as-one (derived a (told c yes? a at))))))]
+    [`(cond (,cs ,(and ess (not '=>)) ...) ...)
+     (inside (lambda (new) `(cond ,@new))
+             (joined (for/list ([c cs] [es ess] [k (in-naturals)])
+                       (as (list c) es (told c #t es (for/fold ([at at]) ([no (take cs k)]) (told no #f (append cs es) at)))))))]
+    [`(range-for ,b ,ss ...) (loop (list 'range-for b) ss)]
+    [`(,(or 'do 'let) ,bs ,x ,ss ...) (loop (list (car s) bs x) ss)]
+    [_ (result (list s) '() '())]))
+
+;; The declarations in the loop S that hold outside of it, too, for their arrays are those of
+;; outside and the shapes say the same in every round; and the tests that are to be asked first, for a declaration
+;; that nobody comes to promises nothing: each loop around it has a round.  (DECLARATIONS TEST ..)
+(define (promised s)
+  ;; PROMISES, each (DECLARATION TEST ..), that say the same outside of E
+  (define (lasting promises e)
+    (define bound (binders e))
+    (define changed (set-union bound (written-vars e)))
+    (define (assigned? x) (pair? (walk-collect (lambda (e) (match e [`(set! ,(== x) ,_) #t] [_ #f])) e)))
+    (for/list ([p promises] #:unless (or (set-member? bound (caar p)) (assigned? (caar p))
+                                         (not (set-empty? (set-intersect (free-symbols (cons (cadar p) (cdr p))) changed)))))
+      p))
+  ;; may TEST be asked for nothing?
+  (define (pure-test? test)
+    (match test [`(,(or '< '> '<= '>= '= 'not 'and 'or) ,ts ...) (andmap pure-test? ts)] [_ (pure? test)]))
+  (define (by ss) (append-map one ss))
+  (define (one s)
+    (define (rounds test ss)
+      (define asked (match test [`(< ,(? number? a) ,(? number? b)) #:when (< a b) '()] [_ (list test)]))
+      (for/list ([p (lasting (by ss) s)]) (cons (car p) (append asked (cdr p)))))
+    (match s
+      [`(with-arrays ,(? list? ds) ,ss ...) (append (map list ds) (by ss))]
+      [`(,(or 'let 'let*) ,(? list? bs) ,ss ...) (lasting (by ss) `(let ,bs))]
+      [`(begin ,ss ...) (by ss)]
+      [`(range-for (,_ ,n) ,ss ...) (rounds `(< 0 ,n) ss)]
+      [`(range-for (,_ ,from ,to) ,ss ...) (rounds `(< ,from ,to) ss)]
+      [`(do ((,vs ,(? pure? froms) . ,_) ...) (,(? pure-test? test) . ,_) ,ss ...)
+       (define first-values (map cons vs froms))
+       (rounds `(not ,(let at-first ([t test]) (cond [(assq t first-values) => cdr] [(pair? t) (map at-first t)] [else t]))) ss)]
+      [_ '()]))
+  (define all (remove-duplicates (one s)))
+  (cons (remove-duplicates (map car all)) (remove-duplicates (append-map cdr all))))
+
+;; The statement (with-arrays DS . SS), which stands at AT, derived, or #f; the tests FIRST are asked before all
+;; others.  Sweeps that are to be faster each under a test of its own do not wait for each other: the
+;; statements are split behind the first that is differenced, and a test, or a let, with the sweeps further in is
+;; entered; but no loop, which may have its tables in front of it.
+(define (derive-region ds ss at [first '()])
+  (define (region ss) `(with-arrays ,ds ,@ss))
+  (define (arm e) (if (pair? e) (region (list e)) e))
+  ;; the one statement with the declarations further in; they stay around it for what it asks, or binds, itself
+  (define (further-in)
+    (define new
+      (match ss
+        [(list `(,(and h (or 'let 'let* 'when 'unless)) ,(? pair? x) ,ss ...)) `(,h ,x ,(region ss))]
+        [(list `(begin ,ss ...)) `(begin ,(region ss))]
+        [(list `(if ,c ,arms ...)) `(if ,c ,@(map arm arms))]
+        [(list `(cond (,cs ,(and ess (not '=>)) ...) ...)) `(cond ,@(for/list ([c cs] [es ess]) `(,c ,@(map arm es))))]
+        [_ #f]))
+    (and new (inside region (derived new at))))
+  ;; the statements up to the first K, and those behind them
+  (define (parted k first?)
+    (define front (derived (region (take ss k)) (before (drop ss k) at)))
+    (and (first? front) (joined (list front (derived (region (drop ss k)) at)))))
+  (define (split)
+    (define last-one (- (length ss) 1))
+    (or (for/or ([k (in-range 1 (+ last-one 1))]) (parted k if-swept))
+        (and (> last-one 0) (parted last-one values))))
+  (define arms (match ss [(list `(,(or 'if 'when 'unless 'cond) . ,_)) (further-in)] [_ #f]))
+  (or (if-swept arms)
+      (match (derive-statements ss ds at first)
+        ;; a sweep that is none in its own arm is there for the calls that it would not be faster in
+        [(cons whole _) #:when (and arms (if-swept whole)) (and (pair? (result-log arms)) arms)]
+        [(cons whole (list _ _ _ ...)) #:when (null? first)
+         (define parts (or (split) (and (not arms) (further-in))))
+         (if (and parts (>= (swept parts) (swept whole))) parts whole)]
+        [(cons whole _) whole]
+        [_ #f])))
+
+;; The statements SS under the declarations DS derived together: a result, and the tests
+;; under which the sweeps of them are faster; or #f.  The tests FIRST are asked before all others.
+(define (derive-statements ss ds at first)
+  (match-define (place callers? known after vars facts) at)
+  (define decls0 (remove-duplicates (append ds known)))
+  (define (answer t) (match (assoc t facts) [(cons _ yes?) (if yes? 'yes 'no)] [_ #f]))
+  (match (and (text-tells-all? ss decls0) (declared-where-bound ss decls0))
     [#f #f]
     [(list wbody decls)
      (let* ([dims (decl-dims decls)]
             [exts (decl-extents decls)]
             [live (live-names wbody after callers?)]
             ;; a body already in the algebra raises to itself
-            [raised (or (raise-loops wbody dims exts) wbody)])
-       (and raised
-            ;; no sweep to difference (a body that only builds tables,
-            ;; a Gram say): the fixpoint's other rules still run, the
-            ;; outputs live
-            (for/or ([vb (let ([cs (scratch-candidates raised)])
-                           (if (null? cs) '((#f . #f)) cs))])
-              ;; A scratch that somebody reads later is restored; one
-              ;; that nobody does only if the with-arrays itself reads
-              ;; it after the sweep, which the driver decides ('auto).
-              ;; The coefficients are live whatever the caller sees.
-              (define-values (derived log+)
-                (derive-fixpoint/log wbody (car vb) (cdr vb)
-                                     #:restore? (if (memq (car vb) live) #t 'auto)
-                                     #:extents exts #:dims dims
-                                     #:live-out (remove-duplicates
-                                                 (if (cdr vb) (cons (cdr vb) live) live))))
-              (define-values (rounds log) (partition pair? log+))
-              (and (pair? (remove 'raise log))
-                   (let*-values ([(body mm?) (fold-matmul (tidy derived) decls)]
-                                 [(body freed) (distribute-fills body decls)])
-                     (define sizes (size-tests body raised dims exts))
-                     (define pays
-                       (if (car vb)
-                           (shape-tests (update-matrix raised (car vb)) dims)
-                           (cost-tests body raised dims exts params)))
-                     ;; the rules go by names: each must still be where one can see it
-                     (and sizes pays (names-apart? body)
-                          (cons (sink-bindings (rebuild decls (choice (append sizes rounds pays) body wbody0)) freed)
-                                (append log (if mm? '(matmul) '())
-                                        (if (pair? freed) '(distribute) '())
-                                        (cond [(car vb) '(guard)] [(pair? pays) '(cost-guard)] [else '()])))))))))]))
+            [raised (or (raise-loops wbody dims exts) wbody)]
+            [candidates (scratch-candidates raised)])
+       ;; no sweep to difference (a body that only builds tables,
+       ;; a Gram say): the fixpoint's other rules still run, the
+       ;; outputs live.  Else every scratch vector there is, each with the first
+       ;; of its coefficients, or if that leads nowhere each pair alone.
+       (for/or ([cs (if (null? candidates) '(()) (cons (remove-duplicates candidates #:key car) (map list candidates)))])
+         ;; A scratch that somebody reads later is restored; one
+         ;; that nobody does only if the with-arrays itself reads
+         ;; it after the sweep, which the driver decides ('auto).
+         ;; The coefficients are live whatever the caller sees.
+         (define-values (derived log+)
+           (derive-fixpoint/log wbody (remove-duplicates (map car cs)) #f
+                                #:restore? (lambda (v) (if (memq v live) #t 'auto))
+                                #:extents exts #:dims dims
+                                #:live-out (remove-duplicates (append (filter-map cdr cs) live))))
+         ;; the tests that the rules ask for, and what has fired
+         (define-values (asked log) (partition pair? log+))
+         (define-values (faster tests) (partition (lambda (t) (eq? (car t) 'pays)) asked))
+         (define swept? (memq 'differencing log))
+         (and (pair? (remove 'raise log))
+              (let*-values ([(body mm?) (fold-matmul (tidy derived) decls)]
+                            [(body freed) (distribute-fills body decls)])
+                (define sizes (size-tests body raised dims exts))
+                (define pays (if swept? (map cadr faster) (cost-tests body raised dims exts vars)))
+                ;; the rules go by names: each must still be where one can see it
+                (and sizes pays (names-apart? body)
+                     (let ([all (append first sizes tests pays)])
+                       (and (not (memq 'no (map answer all)))
+                            (cons (result (list `(with-arrays ,decls ,@(choice (filter (lambda (t) (not (answer t))) all) body ss)))
+                                          (append log (if mm? '(matmul) '())
+                                                  (if (pair? freed) '(distribute) '())
+                                                  (cond [swept? '(guard)] [(pair? pays) '(cost-guard)] [else '()]))
+                                          freed)
+                                  pays))))))))]))
 
 ;; The body: DERIVED where all TESTS hold, ORIGINAL elsewhere
 (define (choice tests derived original)
@@ -565,34 +689,6 @@
        (cond [(null? terms) 0] [(null? (cdr terms)) (car terms)] [else `(+ ,@terms)]))
      (list `(< ,(expr cd) ,(expr co)))]
     [else #f]))
-
-;; The matrix whose rows (or columns) update scratch V in the raised
-;; sweep, as (X . view): X and row of (array-dec! V (scale D (row X J)))
-;; or of the increment, X and col when the direction is a column.
-(define (update-matrix raised v)
-  (for/or ([e (walk-collect pair? raised)])
-    (match e
-      [`(,(or 'array-dec! 'array-inc!) ,(== v)
-         (scale ,_ (,(and view (or 'row 'col)) ,(? symbol? x) ,_)))
-       (cons x view)]
-      [`(,(or 'row-dec! 'row-inc! 'col-dec! 'col-inc!) ,(== v) ,_ ...
-         (scale ,_ (,(and view (or 'row 'col)) ,(? symbol? x) ,_)))
-       (cons x view)]
-      [_ #f])))
-
-;; The differencing trades the scratch, one direction of X long (N
-;; cells, or NTASK by N), for a memo of X times it, one cell per
-;; direction (P, or NTASK by P), plus the P-by-P Gram built once.  That
-;; pays only when P < N, and P and N are run-time values, so the derived
-;; body runs under (if (< P N) DERIVED ORIGINAL) and a wide X keeps the
-;; sweep as written.  Which declared extent is which depends on the
-;; view: a row of a (p n) matrix is n long and there are p of them; a
-;; column of an (n p) one likewise.  This is scikit-learn's
-;; precompute='auto' rule, the one lasso-auto.scm writes by hand.
-(define (shape-tests x+view dims)
-  (match (and x+view (assq (car x+view) dims))
-    [`(,_ (,d0 ,d1)) (list (if (eq? (cdr x+view) 'row) `(< ,d0 ,d1) `(< ,d1 ,d0)))]
-    [_ '()]))
 
 ;; ---- the file ----
 

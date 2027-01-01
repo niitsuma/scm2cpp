@@ -10,7 +10,9 @@
 ;;;; table was made of, a loop goes over a part of an axis.  Half of the functions
 ;;;; have no such statement, and most of the others none among the loops, so that
 ;;;; many are derived.  In some the shape of an array is said only around the loops,
-;;;; or where a vector is made.
+;;;; or where a vector is made, or all of them in an arm of a test or in a loop.  There may be two
+;;;; sweeps: in one loop or in two, in the arms of a test, along one matrix or two, and a loop that
+;;;; starts them again from Y.
 ;;;;
 ;;;; The sizes are small, P below N, for the derived branch to be the one that
 ;;;; runs, and the numbers are such that sums come out exact in any order.
@@ -157,6 +159,24 @@
                         (list 'vector-ref b j) (lambda (e) `(vector-set! ,b ,j ,e)) j s d))
   (define t (name 't))
   (if (chance 0.1) (count-to t 2 `(let ((,j (vector-ref idx ,t))) ,pass)) (count-to j (most-of 'p) pass)))
+;; .. along the two directions of XK, whose coefficients are C's first
+(define (sweep-xk r s d)
+  (define j (name 'j))
+  (count-to j 2 (step-of (lambda (i) `(vector-ref ,r ,i)) (lambda (i e) `(vector-set! ,r ,i ,e))
+                         `(vector-ref c ,j) (lambda (e) `(vector-set! c ,j ,e)) j s d #:along (lambda (j i) `(vector-ref xk ,(xk-place j i))))))
+;; The rounds of one sweep, or of two
+(define (rounds r s d)
+  (define (some k) (statements (random k) d s))
+  (define (pass) (choose [4 (sweep r 'b s (- d 1))] [2 (sweep r 'c s (- d 1))] [3 (sweep-xk r s (- d 1))]))
+  (define (loop . passes) (count-to (name 't) 'rounds `(begin ,@(some 2) ,@passes ,@(some 2))))
+  (define (test) `(> ,(value 1 s) ,(constant)))
+  (define (again) (let ([i (name 'i)]) (count-to i 'n `(vector-set! ,r ,i ,(pick `(vector-ref y ,i) `(* 0.5 (vector-ref ,r ,i)))))))
+  (choose [7 (list (loop (sweep r 'b s (- d 1))))]
+          [2 (list (loop (pass) (pass)))]
+          [2 `(,(loop (pass)) ,@(some 2) ,(loop (pass)))]
+          [1 (list `(if ,(test) ,(loop (pass)) ,(loop (pass))))]
+          [1 (list (loop `(if ,(test) ,(pass) ,(pass))))]
+          [2 (list (count-to (name 't) 2 (again) (loop (pass))))]))
 (define (sweep-rows s d)
   (define-values (j a) (values (name 'j) (name 'a)))
   (define read (pick a a a a 0 `(- 1 ,a))) ; the row that the step is made from
@@ -167,7 +187,7 @@
   (if (chance 0.5) (count-to j 'p (count-to a 2 pass)) (count-to a 2 (count-to j 'p pass))))
 ;; ... for one coordinate.  (AT i) is an element of the scratch as it is read,
 ;; (MOVED i) the one that (SET-AT! i E) gives the value E.
-(define (step-of at set-at! old-value set-value! j s d [moved at])
+(define (step-of at set-at! old-value set-value! j s d [moved at] #:along [x-at x-at])
   (define-values (i i2 rho old new) (values (name 'i) (name 'i) (name 'rho) (name 'old) (name 'new)))
   (define s1 (with (with s #:index (cons j 'p)) #:scalar rho))
   (define (perhaps s p) (if (chance p) (list (if (chance 0.4) (look at j s) (statement d s))) '()))
@@ -285,7 +305,7 @@
   (define odd-inside? (and odd? (chance 0.4)))
   (define own? (chance 0.5))            ; is the scratch vector the function's own?
   (set! by-rows? (and (not (eq? kind 'residual)) (chance 0.5)))
-  (set! xk-by-rows? (and (eq? kind 'rows) (chance 0.5)))
+  (set! xk-by-rows? (and (memq kind '(rows rounds)) (chance 0.5)))
   (set! local (if own? '(s) '()))
   (define s (scope (append local '(r y w)) '(b c) '(tot aux) '() odd?))
   (define s1 (struct-copy scope s [odd odd-inside?]))
@@ -294,20 +314,19 @@
     `((x ,(if by-rows? '(p n) '(n p))) (r (n)) (y (n)) (w (n)) (b (p)) (c (p)) (g (p p))
       ,@(if own? '((s (n))) '())
       ,@(match kind
-          ['rows `((xk ,(if xk-by-rows? '(2 n) '(n 2))))]
+          [(or 'rows 'rounds) `((xk ,(if xk-by-rows? '(2 n) '(n 2))))]
           ['series '((ts ((* 2 n))) (d (p n)))]
           ['local '((u (p n)))]
           ['residual '((ts (2 n)) (xk (2 p)) (e (2 n)) (e2 (n 2)))]
           [_ '()])))
   (define own-arrays (match kind ['series '((d (make-vector (* p n) 0.0)))] ['local '((u (make-vector (* p n) 1.0)))]
                                  ['residual '((e (make-vector (* 2 n) 0.0)) (e2 (make-vector (* n 2) 1.0)))] [_ '()]))
-  (define t (name 't))
   (define (some k s) (statements (random k) d s))
   (define loops
     (match kind
-      ['rounds `((do ((,t 0 (+ ,t 1))) ((= ,t rounds)) ,@(some 2 s1) ,(sweep r 'b s1 (- d 1)) ,@(some 2 s1)))]
+      ['rounds (rounds r s1 d)]
       ['sweep (list (sweep r 'b s1 (- d 1)))]
-      ['rows (list (count-to t 'rounds (sweep-rows s1 (- d 1))))]
+      ['rows (list (count-to (name 't) 'rounds (sweep-rows s1 (- d 1))))]
       ['series (series s1)]
       ['local (let ([rows (row-by-row s1)] [pass (list (sweep r 'b s1 (- d 1)))]) (if (chance 0.7) (append rows pass) (append pass rows)))]
       ['residual (residual s1 (- d 1))]
@@ -317,12 +336,19 @@
   (define with-shapes
     `(with-arrays ,(remove* later shapes)
        ,@(some 3 s1) ,@(if (null? later) loops `((with-arrays ,later ,@loops))) ,@(some 3 s1)))
+  ;; where they stand
+  (define place
+    (choose [8 with-shapes]
+            [1 `(if (> lam ,(pick 0.125 -1.0)) ,with-shapes ,(pick 0 (statement 0 s)))]
+            [1 `(,(pick 'when 'unless) (> n ,(pick 'p 0)) ,with-shapes)]
+            [1 `(cond ((> ,(value 0 s) 4.0) 0) (else ,with-shapes 0))]
+            [1 (count-to (name 't) 2 with-shapes)]))
   `(define (,f x y r b c w g m xk gk ts idx lam rounds n p)
      (let ((tot 0.0) (aux 1.0) ,@(if own? '((s (make-vector n 0.0))) '()) ,@own-arrays)
        ,@(if own? (list (count-to 'i 'n '(vector-set! s i (vector-ref y i)))) '())
        ,@(if (chance 0.4) (list (repeated s1)) '())
        ,@(if (chance 0.2) (statements 1 d s) '())
-       ,with-shapes
+       ,place
        ,@(if (chance 0.6) (statements 2 d s) '())
        ,@(if (and (pair? own-arrays) (chance 0.2)) (list (count! `(total ,(caar own-arrays) ,(pick 'n 'p)))) '())
        (+ tot aux))))

@@ -83,13 +83,20 @@
 ;; A function of the program, whatever it is called, may have one.
 (define (has-value? s)
   (define (own? h) (and (asked) (or (set-member? (sight-functions (asked)) h) (set-member? (sight-all (asked)) h))))
-  (match s
-    [`(do ,_ (,_ ,rs ...) ,_ ...) (and (pair? rs) (has-value? (last rs)))]
-    [`(,(or 'let 'let* 'letrec 'letrec* 'with-arrays) ,(? list?) ,_ ... ,e) (has-value? e)]
-    [`(begin ,_ ... ,e) (has-value? e)]
-    [`(,(or 'if 'when 'unless) ,_ ,es ...) (ormap has-value? es)]
-    [`(,(? symbol? h) ,_ ...) (or (own? h) (not (or (eq? h 'range-for) (regexp-match? #rx"!$" (symbol->string h)) (equal? s '(void)))))]
-    [_ (not (eqv? s 0))]))
+  ;; GOES-ON: the loops around S, a call of which is the next round
+  (let value? ([s s] [goes-on '()])
+    (define (any? es) (ormap (lambda (e) (value? e goes-on)) es))
+    (match s
+      [`(do ,_ (,_ ,rs ...) ,_ ...) (and (pair? rs) (any? (take-right rs 1)))]
+      [`(let ,(? symbol? f) ,_ ,_ ... ,e) (value? e (cons f goes-on))]
+      [`(,(or 'let 'let* 'letrec 'letrec* 'with-arrays) ,(? list?) ,_ ... ,e) (any? (list e))]
+      [`(begin ,_ ... ,e) (any? (list e))]
+      [`(,(or 'if 'when 'unless) ,_ ,es ...) (any? es)]
+      [`(cond (,_ ,ess ...) ...) (for/or ([es ess]) (or (null? es) (any? (take-right es 1))))]
+      [`(,(? symbol? h) ,_ ...)
+       (and (not (memq h goes-on))
+            (or (own? h) (not (or (eq? h 'range-for) (regexp-match? #rx"!$" (symbol->string h)) (equal? s '(void))))))]
+      [_ (not (eqv? s 0))])))
 
 ;; How often E mentions X, but where it binds X or declares its shape
 (define (mentions x e)
@@ -295,13 +302,17 @@
   (for ([e '((range-for (i n) (range-for (i p) (f i))) (begin (range-for (i n) (f i)) (g i)) (let ((n 2)) (let ((n (+ n 1))) n)) (let* ((a 1) (a 2)) a)
              (range-for (j p) (contract (i) (j) (x j i) (y i))) (do ((i 0 (+ i 1))) ((= i n)) (f (lambda (i) i))))])
     (check-false (names-apart? e)))
-  ;; numbers: what is computed with, an index, what is given to such a variable or gets its value
   ;; a value: of a loop, a block, an arm; none of an assignment; that of a function of the program
   (check-equal? (map has-value? '((do ((i 0 (+ i 1))) ((= i n) i)) (begin (f) s) (if a (set! b 1) (g)) (let loop ((i 0)) (if (= i n) i (loop (+ i 1))))
                                   (do ((i 0 (+ i 1))) ((= i n)) (f i)) (let ((s 0)) (set! s 1)) (array-inc! a b) 0))
                 '(#t #t #t #t #f #f #f #f))
+  ;; ... none of a loop that ends where an arm is missing; that of a clause, its test if it has nothing else
+  (check-equal? (map has-value? '((let loop ((i 0)) (if (< i n) (begin (f i) (loop (+ i 1))))) (let loop ((i 0)) (when (< i n) (loop (+ i 1))))
+                                  (cond (a (set! b 1)) (else 0)) (cond (a (set! b 1)) ((g b))) (cond (a (set! b 1) b) (else 0))))
+                '(#f #f #f #t #t))
   (check-equal? (in-function 'f '(v) '((note! v 1)) '((define (note! v k) k) (define (f v) (note! v 1))) (lambda () (map has-value? '((note! v 1) (vector-set! v 0 1.0)))))
                 '(#t #f))
+  ;; numbers: what is computed with, an index, what is given to such a variable or gets its value
   (check-equal? (numbers-in '(let ((a (vector-ref v i)) (b c)) (set! d (+ a 1)) (set! d e) (make-vector n 0.0) b)) (seteq 'a 'i 'd 'e 'n))
   (check-equal? (numbers-in '(begin (let ((q 1.0)) (f q)) (let ((q (g))) (f q)))) (seteq))
   (check-equal? (numbers-in '(begin (let ((q 1.0)) (f q)) (let ((q (* 2 r))) (f q)))) (seteq 'q 'r))

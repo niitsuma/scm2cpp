@@ -117,7 +117,7 @@
   (derive-fixpoint/log raw 'resid 'beta #:restore? 'auto
                        #:extents exts #:dims dims))
 (unless (equal? log
-                '(raise differencing merge lower lower precompute dead-fill))
+                '(raise differencing merge lower lower precompute merge dead-fill (pays (< p nobs))))
   (printf "NG: raw firing log ~s\n" log) (exit 1))
 (define ds (format "~s" derived))
 (when (regexp-match #rx"row x |array-set! x |vector-ref xnorm" ds)

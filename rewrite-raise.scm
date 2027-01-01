@@ -129,8 +129,9 @@
 
 ;; ---- the rules ----
 
+;; (an end that moves with the index is none that a range-for could have)
 (define (counting-do? e)
-  (match e [`(do ((,(? symbol? i) 0 (+ ,i2 1))) ((= ,i3 ,_)) ,_ ...) (and (eq? i i2) (eq? i i3))] [_ #f]))
+  (match e [`(do ((,(? symbol? i) 0 (+ ,i2 1))) ((= ,i3 ,N)) ,_ ...) (and (eq? i i2) (eq? i i3) (not (memq i (flatten N))))] [_ #f]))
 (define (range-for-of e) (match e [`(do ((,i . ,_)) ((= ,_ ,N)) ,body ...) `(range-for (,i ,N) ,@body)]))
 ;; E with R1 alone: the loops as the algebra has them
 (define (range-fors e) (tree-map (lambda (e) (if (counting-do? e) (range-for-of e) e)) e))

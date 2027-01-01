@@ -4,9 +4,11 @@
 ;;;; specific to the lasso; the driver tries each rule anywhere it can
 ;;;; and keeps whatever strictly went through.
 ;;;;
-;;;;   differencing   the sweep that admits incrementalize is replaced
-;;;;                  by its derived block (fires once: the derived
-;;;;                  block offers no further scratch update);
+;;;;   differencing   a loop that admits incrementalize is replaced by
+;;;;                  its derived block, which offers no further scratch
+;;;;                  update; the sweeps behind it along the same matrix
+;;;;                  go into the same block, and one in a loop, or in an
+;;;;                  arm, is found there;
 ;;;;   subset merge   a fill whose table is an index-restricted
 ;;;;                  instance of another's is dropped, its reads
 ;;;;                  redirected -- the column norms fold into the
@@ -27,7 +29,7 @@
 ;;;; refuse rather than half-fire: a failed lowering leaves its fill
 ;;;; exactly as written.
 
-(require (only-in (file "rewrite-incremental.scm") incrementalize)
+(require (only-in (file "rewrite-incremental.scm") incrementalize free-symbols)
          (only-in (file "sexp-walk.scm") subst walk-collect)
          (only-in (file "rewrite-precompute.scm")
                   precompute-const table-subset-plan apply-table-merge
@@ -38,7 +40,7 @@
          (only-in (file "rewrite-lagsum.scm") lag-lower lag-terms window-sum)
          (only-in (file "rewrite-contract.scm") contract-axis)
          (only-in (file "rewrite-cost.scm")
-                  program-cost program-space poly<? poly-eval)
+                  program-cost program-space poly<? outgrows? poly-eval)
          (only-in (file "rewrite-raise.scm") raise-loops))
 
 (provide derive-fixpoint/log
@@ -54,7 +56,8 @@
 
 ;; ---- differencing: the first statement incrementalize accepts ----
 
-;; restore? may be #t, #f, or 'auto.  Auto decides from the statement
+;; V is the scratch vector, or a list of them: each is tried where the ones
+;; before it have nothing.  (RESTORE? V) may be #t, #f, or 'auto.  Auto decides from the statement
 ;; list alone: restoration is owed exactly when some later statement
 ;; still reads the scratch vector.  For a kernel that declares its
 ;; scratch locally and never looks at it after the sweep -- the
@@ -63,10 +66,11 @@
 ;; remains the licence for kernels that do expose the scratch in
 ;; their signature.
 ;; Only sweep-shaped statements are offered: a range-for, a do loop or a
-;; named let.  A let or a begin in statement position is entered and its
+;; named let.  Any other form in statement position is entered and its
 ;; statements offered in turn, so a kernel whose sweep sits under a
 ;; (let ((stop 0)) ..) derives too, with the tables built in front of
-;; the sweep loop, not in front of the let.  The derived block is a
+;; the sweep loop, not in front of the let; and so is a loop that is none itself, whose sweeps
+;; then have a memo in each of its rounds.  The derived block is a
 ;; let, and must be -- with restoration on it contains a memo context
 ;; and an update of the scratch vector, which is exactly the shape
 ;; differencing looks for, and re-differencing its own emission
@@ -75,33 +79,68 @@
 ;; and its statements each lack one half of the shape (the fills read
 ;; the scratch but do not update it, the restoration updates it but
 ;; does not read it, the sweep no longer mentions it).
-(define (try-differencing stmts v shapes restore? [changing (seteq)] [only-if void])
-  (and v
-       (first-rewritten
-        stmts
-        (lambda (s after)
-          (and (match s [`(,(or 'range-for 'do) . ,_) #t] [`(let ,(? symbol?) . ,_) #t] [_ #f])
-               (incrementalize s v shapes
-                               #:restore? (if (eq? restore? 'auto) (positive? (mentions v after)) restore?)
-                               #:changing changing #:only-if only-if))))))
+;; Sweeps that stand one after the other along the same directions are one: they have the kernel, and the
+;; memo, in common.  A block that outgrows the sweep is none: that of a
+;; single round, say, in which nothing is asked for twice.
+(define (try-differencing stmts v shapes restore? [changing (seteq)] [only-if void] [pays-if void])
+  ;; one that binds V is the loop around it, and has another V in every round
+  (define (read-in? v es) (for/or ([e es]) (and (not (set-member? (binders e) v)) (positive? (mentions v e)))))
+  (define (sweep? s) (match s [`(,(or 'range-for 'do) . ,_) #t] [`(let ,(? symbol?) . ,_) #t] [_ #f]))
+  ;; the statements SS differenced together, as (BLOCK TESTS PAYS), or #f
+  (define (block ss v after)
+    (define tests '()) (define pays '())
+    (define new
+      (incrementalize (match ss [(list s) s] [_ `(begin ,@ss)]) v shapes #:changing changing
+                      #:restore? (match (restore? v) ['auto (read-in? v after)] [r r])
+                      #:only-if (lambda (ts) (set! tests ts)) #:pays-if (lambda (ts) (set! pays ts))))
+    (define (cost ss) (program-cost ss shapes '() #:loops #t))
+    (and new (set-empty? (set-intersect (free-symbols pays) changing)) (not (outgrows? (cost (list new)) (cost ss)))
+         (list new tests pays)))
+  (define (differenced ss after)
+    (and (sweep? (car ss))
+         (for/or ([v (if (list? v) v (list v))])
+           (define one (block (list (car ss)) v (append (cdr ss) after)))
+           ;; the sweeps of V that come next, with nothing between them that has to do with V, and what stands behind them
+           (define rows
+             (let loop ([k 1] [more (cdr ss)])
+               (match more
+                 ['() '()]
+                 [(cons s more) (cond [(zero? (mentions v s)) (loop (+ k 1) more)]
+                                      [(and (sweep? s) (set-member? (written-vars s) v)) (cons (+ k 1) (loop (+ k 1) more))]
+                                      [else '()])])))
+           (define together
+             (and one (for/or ([k (reverse rows)])
+                        (define all (block (take ss k) v (append (drop ss k) after)))
+                        (and all (equal? (caddr all) (caddr one)) (cons all (drop ss k))))))
+           (match (or together (and one (cons one (cdr ss))))
+             [(cons (list new tests pays) more) (only-if tests) (pays-if pays) (cons new more)]
+             [_ #f]))))
+  (and v (not (null? v)) (first-rewritten stmts differenced #:loops? #t)))
 
 ;; STMTS with the first statement that F has another for replaced by that one,
 ;; or #f.  The statements of a let, a begin or a with-arrays are offered after
-;; the form itself.  F is given a statement and those that run after it.
-(define (first-rewritten stmts f [after '()])
+;; the form itself, and if LOOPS? so are those of a loop and the arms of a test.  F is given the list that
+;; starts with the statement and what runs after that, and gives the list in its place, or #f.
+(define (first-rewritten stmts f [after '()] #:loops? [loops? #f])
   (match stmts
     ['() #f]
     [(cons s more)
      (define later (append more after))
-     (define (inside head ss) (let ([new (first-rewritten ss f later)]) (and new (append head new))))
-     (cond [(and (pair? s)
-                 (or (f s later)
-                     (match s
-                       [`(,(or 'let 'with-arrays) ,(? list? bs) ,ss ...) (inside (list (car s) bs) ss)]
-                       [`(begin ,ss ...) (inside '(begin) ss)]
-                       [_ #f])))
+     (define (inside head ss [later later]) (let ([new (first-rewritten ss f later #:loops? loops?)]) (and new (append head new))))
+     ;; an arm, or another place for one statement
+     (define (arm e) (let ([new (inside '() (list e))]) (and new (match new [(list e) e] [_ `(begin ,@new)]))))
+     (cond [(f stmts after)]
+           [(match s
+              [`(,(or 'let 'with-arrays) ,(? list? bs) ,ss ...) (inside (list (car s) bs) ss)]
+              [`(begin ,ss ...) (inside '(begin) ss)]
+              [(? (lambda (_) (not loops?))) #f]
+              [`(,(or 'do 'let) ,bs ,(? list? x) ,ss ...) (inside (list (car s) bs x) ss (cons s later))]
+              [`(range-for ,b ,ss ...) (inside (list (car s) b) ss (cons s later))]
+              [`(,(or 'when 'unless) ,c ,ss ...) (inside (list (car s) c) ss)]
+              [`(if ,c ,a ,b) (cond [(arm a) => (lambda (a) `(if ,c ,a ,b))] [(arm b) => (lambda (b) `(if ,c ,a ,b))] [else #f])]
+              [_ #f])
             => (lambda (new) (cons new more))]
-           [(first-rewritten more f after) => (lambda (new) (cons s new))]
+           [(first-rewritten more f after #:loops? loops?) => (lambda (new) (cons s new))]
            [else #f])]))
 
 ;; ---- the fills that say what an array is ----
@@ -149,6 +188,22 @@
           [(list? e) (map go e)]
           [else e])))
 
+;; E without the table X that nobody reads any more, where it is made there
+(define (without-table x e)
+  (define (block head ds ss) (if (null? ds) `(begin ,@ss) `(,head ,ds ,@ss)))
+  (let go ([e e])
+    (match e
+      [`(let ,(? list? bs) ,ss ...)
+       #:when (match (assq x bs) [(list _ `(make-vector . ,_)) #t] [_ #f])
+       (block 'let (filter (lambda (b) (not (eq? (car b) x))) bs)
+              (let without ([e ss])
+                (match e
+                  [`(with-arrays ,(? list? ds) ,ss ...) #:when (assq x ds) (block 'with-arrays (filter (lambda (d) (not (eq? (car d) x))) ds) (without ss))]
+                  [(? list?) (map without e)]
+                  [_ e])))]
+      [(? list?) (map go e)]
+      [_ e])))
+
 ;; A table that somebody reads when the statements are over stays, as does
 ;; one that is read before the other table is there, where nobody sees that
 ;; one (it is bound by a let that is over), or as a whole.
@@ -159,9 +214,10 @@
     (define now (or merged stmts))
     (define new
       (and (not (memq small live-out))
+           (positive? (mentions (cadr m) now))		; the other one may be gone by now
            (<= (mentions small (after-fill stmts small)) (mentions small (after-fill stmts (cadr m))))
            (drop-fills (apply-table-merge now (list m) defs) (list small))))
-    (if (and new (zero? (mentions small new)) (names-apart? new)) new merged)))
+    (if (and new (zero? (mentions small new)) (names-apart? new)) (without-table small new) merged)))
 
 ;; ---- const folds hoisted out of their loops ----
 
@@ -170,7 +226,7 @@
 ;; the driver may offer it every statement every round without
 ;; re-hoisting the builds it already emitted.
 (define (try-precompute stmts [shapes '()] [changing (seteq)] [only-if void])
-  (first-rewritten stmts (lambda (s after) (precompute-const s shapes changing only-if))))
+  (first-rewritten stmts (lambda (ss after) (let ([new (and (pair? (car ss)) (precompute-const (car ss) shapes changing only-if))]) (and new (cons new (cdr ss)))))))
 
 ;; ---- normalization + lag lowering on a fill element ----
 
@@ -400,8 +456,8 @@
 ;; with no firing means the program already was one.  The log names
 ;; each firing in order, so a caller can see which rules carried a
 ;; derivation and which had nothing to do.  After those it has the
-;; tests, (< 0 ITERS) say, that must hold at the start of the function
-;; for the result to be right.
+;; tests that must hold at the start of the function for the result to be right, (< 0 ITERS) say, and, as
+;; (pays (< P N)), those under which the differenced sweeps are to be faster than they were.
 (define (derive-fixpoint/log stmts v beta
                              #:restore? [restore? #t]
                              #:extents [base-exts '()]
@@ -413,15 +469,17 @@
   (define changing (set-union (binders stmts) (written-vars stmts)))
   (define tests '())
   (define (only-if ts) (set! tests (remove-duplicates (append tests ts))))
+  (define pays '())
+  (define (pays-if ts) (set! pays (remove-duplicates (append pays (for/list ([t ts]) `(pays ,t))))))
   (let loop ([stmts stmts] [fired '()] [fuel 20])
     (define (fire tag s) (loop s (cons tag fired) (sub1 fuel)))
     (define base-exts (remove-duplicates (append base-exts0 (nested-extents stmts))
                                          #:key car))
     (define shapes (shapes-of dims base-exts))
-    (cond [(zero? fuel) (values stmts (append (reverse fired) tests))]
+    (cond [(zero? fuel) (values stmts (append (reverse fired) tests pays))]
           [(raise-loops stmts dims base-exts)
            => (lambda (s) (fire 'raise s))]
-          [(try-differencing stmts v shapes restore? changing only-if)
+          [(try-differencing stmts v shapes (if (procedure? restore?) restore? (lambda (_) restore?)) changing only-if pays-if)
            => (lambda (s) (fire 'differencing s))]
           [(try-merge stmts outs shapes) => (lambda (s) (fire 'merge s))]
           [(try-precompute stmts (declared stmts shapes) changing only-if) => (lambda (s) (fire 'precompute s))]
@@ -431,5 +489,5 @@
            => (lambda (s) (fire 'lower s))]
           [(contract-axis stmts dims outs) => (lambda (s) (fire 'contract s))]
           [(try-dead-fill stmts outs) => (lambda (s) (fire 'dead-fill s))]
-          [else (values stmts (append (reverse fired) tests))])))
+          [else (values stmts (append (reverse fired) tests pays))])))
 

@@ -644,6 +644,8 @@ kernel_shows() {   # what the translator's log and the C++ must show
             [ $round = plain ] || need "MEMO-ROUNDS not memoised" grep -q '^derive: memo-rounds: memo$' "$f.log" || return;;
         derive-spellings)
             [ $round = plain ] || need "a spelling is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 11 ] || return;;
+        derive-sweeps)
+            [ $round = plain ] || need "a sweep is not derived" [ "$(grep '^derive: ' "$f.log" | grep -o differencing | wc -l)" = 8 ] || return;;
         changepoint)
             n=5; [ $round = tables ] || n=0
             need "the sums are not table reads under -I alone" [ "$(grep -c '^range-fold: ' "$f.log")" = $n ] || return;;
@@ -780,6 +782,9 @@ kernel derive-lag-gram "plain derive" 'lag-gram: prefix prefix lower cost-guard$
 kernel derive-traps "plain derive blas cublas" 'plain: differencing matmul guard$'
 # One descent in eleven spellings, each of which has to be derived.
 kernel derive-spellings "plain derive blas cublas" 'with-do: raise differencing matmul guard$'
+# Two sweeps in a function, along one matrix or two, in the arms of a test and in a loop that starts the
+# descent again: eight of them in six functions, and the tables of PATH stand in front of its loop.
+kernel derive-sweeps "plain derive blas cublas" 'path: raise differencing precompute merge matmul guard$'
 
 # ---- the -M wrappers, from Python ----
 # The Python path runs where numpy is: the moving-average covariance

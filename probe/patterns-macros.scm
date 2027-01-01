@@ -81,6 +81,9 @@
 (define (vector-moves v w) (for/sum ((x (in-vector v))) (set! v w) x))
 (define (later-bound n) (for*/fold ((acc 1)) ((i (in-range n)) (j (in-range acc))) (+ acc 1)))
 (define (no-clause x) (for/fold ((a 1)) () (+ a x)))
+;; the end of a loop stands outside of it: its I, and its S, are the function's
+(define (own-end v i) (range-for (i i) (vector-set! v i (* 2 (vector-ref v i)))) (range-for (i 1 (+ i 1)) (vector-set! v i (+ 1 (vector-ref v i)))) (vector-ref v i))
+(define (own-start s) (range-fold ((s 1) (k s)) (+ s k)))
 
 (define (main)
   (display (nine)) (newline)
@@ -114,4 +117,6 @@
   (display (both-move (vector 1 2 3))) (newline)
   (display (vector-moves (vector 1 2 3) (vector 10 20 30 40))) (newline)
   (display (later-bound 3)) (newline)
-  (display (no-clause 2)) (newline))
+  (display (no-clause 2)) (newline)
+  (let ((v (vector 1 2 3 4))) (display (own-end v 2)) (display " ") (display (vector-ref v 1)) (display " ") (display (vector-ref v 3)) (newline))
+  (display (own-start 4)) (newline))
