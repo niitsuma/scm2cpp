@@ -28,7 +28,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # 一度だけ。PLTCOLLECTS は不要
-$ ./run-tests.sh                         # PASS=498 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 428)
+$ ./run-tests.sh                         # PASS=501 FAIL=0 と出れば成功 (CUDA ツールキット、cblas.h、numpy がなければ 431)
 ```
 
 コレクションを登録したくない場合は `raco link` の代わりに `PLTCOLLECTS`
@@ -378,6 +378,34 @@ double の)、もとのリストは整数のままです。`reverse` も新し�
 スタックを使います。`(+ 1 (loop (cdr l)))` のように、次の回の値を使って何かする名前付き `let` も、C++ では
 そのような関数になるので同じです。普通の 8 MB なら 5 万要素ほどまで動きます。
 
+C++ では、宣言やループは文の位置にしか書けません。そこで、値の前に要るもの(`let` の変数、`begin` の文、
+ループ)は、その値を使う文の前に書きます。
+
+```scheme
+(define (spread a b n)
+  (/ (do ((i 0 (+ i 1))
+          (s 0.0 (+ s (let ((d (- (vector-ref a i) (vector-ref b i)))) (* d d)))))
+         ((= i n) s))
+     (let ((m (- n 1))) (* 2.0 m))))
+```
+
+```cpp
+std::int64_t i = 0;
+double s = 0.0;
+while (!(i == n)) {
+    double d = (a[i]-b[i]);
+    i = (i+1);
+    s = (s+(d*d));
+}
+std::int64_t m = (n-1);
+return (s/(2.0*m)) ;
+```
+
+評価の順は Scheme と同じです。前に出すことで隣の引数の値が変わるときは、その引数を `arg1`、`arg2` という変数に
+先に取っておきます。評価されるとは限らないもの(式の一部になっている `if` の枝の中、`and` の 2 つ目以降の項の中)、
+終わりが 2 か所以上あるループ、自分で作ったベクタを値にする `let` は、式の中に残します。C++ のラムダ式をその場で
+呼ぶ形です(`probe/patterns-in-front.scm`)。
+
 トップレベルの関数は、C++ の関数になります。本体の中で `let` や `define` が名前を付ける関数は、専用の構造体の値になり、
 その場所で宣言されます。名前のない lambda も同じです。
 
@@ -683,7 +711,7 @@ array-curry)または `(col a j)`(列、stride 付き)— 添字を増やした 
 
 ```console
 $ raco link --user vendor/rkanren    # まだなら一度だけ
-$ ./run-tests.sh                     # PASS=498 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
+$ ./run-tests.sh                     # PASS=501 FAIL=0 と報告 (cuBLAS、cblas.h、numpy、OpenMP がなければ少なくなる)。失敗があれば非ゼロ終了
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # 制限時間を延ばし、4 件ずつ並べ、ログ先を指定
 $ ./run-tests.sh --only derive-lasso # 名前が合う検査だけ
 $ ./run-tests.sh --quick             # 単体検査と小さなプログラムだけ

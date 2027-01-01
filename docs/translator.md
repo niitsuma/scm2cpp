@@ -29,7 +29,7 @@ $ sudo apt-get install racket astyle libboost-all-dev g++
 $ git clone https://github.com/niitsuma/scm2cpp.git
 $ cd scm2cpp
 $ raco link --user vendor/rkanren        # once; no PLTCOLLECTS needed
-$ ./run-tests.sh                         # should report PASS=498 FAIL=0 (428 without the CUDA toolkit, cblas.h and numpy)
+$ ./run-tests.sh                         # should report PASS=501 FAIL=0 (431 without the CUDA toolkit, cblas.h and numpy)
 ```
 
 If you would rather not register a collection, set `PLTCOLLECTS` instead
@@ -426,6 +426,38 @@ and so does a named `let` that does something with what its next round gives,
 `(+ 1 (loop (cdr l)))`, which is such a function in C++; the usual 8 MB are
 enough for some 50,000.
 
+C++ has declarations and loops where a statement stands, and not in the middle
+of an expression.  What a value needs before it -- the variables of a `let`, the
+statements of a `begin`, a loop -- therefore stands in front of the statement
+that the value is for:
+
+```scheme
+(define (spread a b n)
+  (/ (do ((i 0 (+ i 1))
+          (s 0.0 (+ s (let ((d (- (vector-ref a i) (vector-ref b i)))) (* d d)))))
+         ((= i n) s))
+     (let ((m (- n 1))) (* 2.0 m))))
+```
+
+```cpp
+std::int64_t i = 0;
+double s = 0.0;
+while (!(i == n)) {
+    double d = (a[i]-b[i]);
+    i = (i+1);
+    s = (s+(d*d));
+}
+std::int64_t m = (n-1);
+return (s/(2.0*m)) ;
+```
+
+The order is that of Scheme.  Where the arguments beside it would tell the
+difference they have variables of their own, `arg1`, `arg2`.  What may not be
+asked for stays in the expression -- in an arm of an `if` that is part of one,
+behind the first term of an `and` -- and so do a loop that ends in several
+places and a `let` whose value is a vector that it has made: each is a C++
+lambda expression there, called on the spot (`probe/patterns-in-front.scm`).
+
 A function of the top level is a C++ function.  One that a `let` or a `define`
 in a body names is an object of a struct of its own, declared where it stands,
 and so is a lambda without a name:
@@ -769,7 +801,7 @@ meaning; the call is the same product from a library).
 
 ```console
 $ raco link --user vendor/rkanren    # once, if you have not already
-$ ./run-tests.sh                     # reports PASS=498 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
+$ ./run-tests.sh                     # reports PASS=501 FAIL=0 (fewer without cuBLAS, cblas.h, numpy or OpenMP); exits non-zero on any failure
 $ TIMEOUT=600 ./run-tests.sh -j 4 /tmp/result.txt # longer budget, four checks at a time, chosen log
 $ ./run-tests.sh --only derive-lasso # the checks whose names match
 $ ./run-tests.sh --quick             # the unit checks and the small programs

@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=498 FAIL=0 (428 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=501 FAIL=0 (431 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=498 FAIL=0 (428 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=501 FAIL=0 (431 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -390,7 +390,8 @@ names its rounds. `scm2cpp-match.scm` carries `module+ test`
 submodules (`raco test scm2cpp-match.scm`, the suite's `match-unit`)
 for the examples.  The number of a type that is left open
 (`Unknown_type1Type`) is counted in each top-level form, and that of a
-name that a macro or a `case` makes in each function; that of a closure's
+name that a macro, a `case` or a rewriting makes (`k1`, `arg1`) in each
+function (`name-the-made`, `scope.scm`); that of a closure's
 struct (`lambda734`) is not, so a check leaves it out.
 `scribblings/scm2cpp.scrbl` is the manual of the provided interface
 (`read-source-forms`, `scm2cpp-match-list`, ...); its `eval:check`
@@ -707,12 +708,25 @@ call (`gram-ridge-solve`); the
    `rewrite-cxx.scm`) is a loop (`cloop`): its variables are declared before a
    `while`, and where it goes on they get their next values, in an order, or
    through a temporary, in which each reads what it should (`round-steps`);
-   where it ends there is a `return`, a `break`, or, in the middle of an
-   expression, the `return` of a closure called on the spot.  A loop at the
+   where it ends there is a `return`, a `break`, or nothing, where its one end
+   is the test of the `while`.  A loop at the
    end of a round may go on with the one around it, by a `break`.  Any other
    named let is a functor struct that calls itself, and so is one that
    `loop-to-be?` gives up: a table changes from round to round, or two variables
-   would have one vector.  A variable's C++ name comes from `cname` alone.  A `let` is
+   would have one vector.
+   What a value needs before it -- the variables of a `let`, the statements of a
+   `begin`, a loop with one end -- goes in front of the statement that the value is
+   for: each of the three writers of statements (`cstat-semi`, `cstat-ret`,
+   `cstat-round`) asks `unnested` first, which makes one such step
+   (`let-floating.scm`) and is asked again about what comes of it.  It relies on
+   `order-arguments` (`rewrite-cxx.scm`): by then arguments may be evaluated in any
+   order.  A `do` whose steps need something before them, or each other's old
+   values, is written as a named let (`do-in-rounds`).  What may not be asked for,
+   an arm of an `if` inside an expression, a later term of an `and`, stays where it
+   is, as does a loop with several ends: a lambda expression called on the spot
+   (`cclosure`).  So a new form that holds expressions needs an entry in
+   `evaluated-operators`, or its lets stay inside.
+   A variable's C++ name comes from `cname` alone.  A `let` is
    written without a block of its own, unless its names, in the block
    (`fn-declared`) or after the `let` (`code-after`), are other variables'
    too; a variable of a `let` or a loop that is spelled like one that the
@@ -888,7 +902,7 @@ array names.
 
 Two tools look for what nobody thought of.  `racket
 tools/random-programs.rkt 1-100` makes a hundred small programs of each
-of ten kinds, half of them with a few letters for the names of their
+of eleven kinds, half of them with a few letters for the names of their
 local variables, translates, compiles and runs them, and compares them
 with Racket (`--mode omp`: every loop parallel; `--mode cuda`: every loop
 on the device; `--kind kernels --mode derive`, or `blas`: the kernels

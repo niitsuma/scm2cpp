@@ -33,7 +33,7 @@
  mutation-summary row-alias-root
  top-function-forms top-other-forms
  ;; filling them
- compute-param-liveness! compute-mutation-summaries! compute-vector-params! types-by!
+ compute-param-liveness! compute-mutation-summaries! compute-vector-params! types-by! note-loop!
  ;; which names are one vector's
  alias-roots row-roots row-arrays value-names value-roots kind-by-type boxes-named boxes-by-call
  ;; the questions
@@ -126,6 +126,10 @@
 ;;[ja] 書き込みはその変数を通した書き込みとして数えるので、呼び出し自体は何も書かない。
 (define named-lets (make-hasheq))
 (define (named-let? f fn) (and fn (assq fn (hash-ref named-lets f '())) #t))
+;; ... and LOOP, as which a do of the function FN is written later on (do-in-rounds, scm2cpp-match.scm): XS
+;; are the variables of the do, whose vectors SECOND-NAMES has already
+;;[ja] do を後から名前付き let に書き直したときの名前を加える。変数は do のものなので second-names はそのままでよい。
+(define (note-loop! loop fn xs body) (hash-set! named-lets loop (list (list* fn xs body))))
 ;; Either table: name -> ((function . variable) ..), a name being bound in
 ;; several lets, and in several functions, where it is another variable.
 ;; What stands outside every function is main's, where C++ has it.  A
@@ -242,8 +246,7 @@
            (match (car bs)
              [`(,(? symbol? x) ,init)
               (let ([scope (append (map (lambda (b) (if (pair? b) (cadr b) b)) (cdr bs)) body)])
-                ;; a row that is no reference is a second name all the same: where
-                ;; the let is a call on the spot, C++ hands it the row itself
+                ;; a row that is no reference is a second name all the same
                 (cond [(row-alias? x init scope) (add-roots! row-alias-root fn x (list (vref-root init)))]
                       [(match init [`(vector-ref ,_ ,_) #t] [_ #f])
                        (when (vector-use? scope x) (add-roots! second-names fn x (value-roots init)))]
