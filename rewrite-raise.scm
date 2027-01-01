@@ -23,14 +23,16 @@
 ;;;;   R4  a self-update loop becomes array-inc!/array-dec! of it, or
 ;;;;       row-inc!/row-dec! when it walks one row of a declared matrix,
 ;;;;       col-inc!/col-dec! when it walks one column;
-;;;;       a *= or /= loop becomes array-mul!/array-div!, whose operand
-;;;;       may be a plain scalar as well as a vector expression;
+;;;;       a *= or /= loop becomes array-mul!/array-div!; the operand
+;;;;       may be one scalar for all elements as well as a vector
+;;;;       expression;
 ;;;;   R5  an accumulator initialized to zero and bumped once folds
 ;;;;       into its own binding;
 ;;;;   R6  a binding read exactly once disappears into the fill around
 ;;;;       it;
 ;;;;   R7  a slice spanning a vector's whole declared extent is the
-;;;;       vector, licensed by the extents table;
+;;;;       vector, licensed by the extents table, and one of a matrix
+;;;;       as long as a row of it, from 0, is that row;
 ;;;;   R8  a for/sum over a window -- (in-vector V lo hi), or (in-range
 ;;;;       a b) reading V at the counter plus or minus an offset --
 ;;;;       becomes array-sum of the slice it covers.  Read downwards
@@ -40,13 +42,16 @@
 ;;;;       from 0 to an end of any element is an array-sum, too;
 ;;;;   R9  a let that gives back its one variable is that value;
 ;;;;   R10 a loop of several assignments is a loop for each, where all of
-;;;;       these are raised and none asks for what another changes.
+;;;;       these are raised and none asks for what another changes;
+;;;;   R11 a row, or a column, that an array is updated along, and whose
+;;;;       number is computed from that of the round, gets a name for
+;;;;       the number: the rules know a row by a name.
 ;;;;
 ;;;; Rules apply bottom-up to a fixpoint; one driver firing raises
 ;;;; everything there is to raise.
 
 (require (only-in (file "rewrite-incremental.scm") pure?)
-         (only-in (file "out-of-sight.scm") names-written binders only-a-value?)
+         (only-in (file "out-of-sight.scm") names-written written-vars binders heads-in only-a-value?)
          (only-in (file "sexp-walk.scm")
                   walk-collect subst tree-map plus minus unit-offset)
          (only-in (file "rewrite-normalize.scm") elem->vexpr))
@@ -140,6 +145,27 @@
 ;; E with R1 alone: the loops as the algebra has them
 (define (range-fors e) (tree-map (lambda (e) (if (counting-do? e) (range-for-of e) e)) e))
 
+;; does it take a loop to compute E?
+(define (has-loop? e)
+  (define (loop? x)
+    (match x
+      [`(,(or 'array-sum 'array-dot 'array-reduce 'range-sum 'range-fold 'for/sum 'for*/sum 'for/fold 'for*/fold 'do) . ,_) #t]
+      [`(let ,(? symbol?) . ,_) #t]
+      [_ #f]))
+  (pair? (walk-collect loop? e)))
+;; The number, computed from I, of the row or column of a matrix that the statements SS of a loop over I
+;; update an array along; or #f.  It is the same wherever they ask for it.
+;;[ja] ループの文が配列を更新するのに使う行(列)の番号で、ループの添字 i から計算されるもの。なければ #f。文の途中で値は変わらない。
+(define (computed-number i ss)
+  (define changing (set-union (binders ss) (written-vars ss)))
+  (define (fixed? e)
+    (match e [(? symbol?) (not (set-member? changing e))] [`(,(or '+ '- '*) ,es ..1) (andmap fixed? es)] [_ (exact-integer? e)]))
+  (for/or ([e (walk-collect pair? ss)])
+    (match e
+      [`(,(or 'array-dec! 'array-inc! 'row-dec! 'row-inc! 'col-dec! 'col-inc!) ,_ ... (scale ,_ (,(or 'row 'col) ,_ ,(? pair? number))))
+       (and (positive? (occurrences number i)) (fixed? number) number)]
+      [_ #f])))
+
 (define (raise-step e dims base-exts)
   ;; the trailing and the leading extent of a declared array of rank
   ;; two or more: the width of a row, the height of a column
@@ -161,9 +187,50 @@
     (let ([r (rank a)])
       (and r (< (+ rest 1) r)
            (row-and-rest ix (list-ref (cadr (assq a dims)) (- r 1 rest))))))
+  ;; May the number S stand in a form for a loop, though that may have no round?  The layer leaves arithmetic in the
+  ;; loop and computes all else before it, once; that may read nothing then, an array without elements say.  Such a
+  ;; number is for rewrite-precompute.scm, which asks what has to hold, and then it has a name.
+  ;;[ja] 数 s を、ループを表す形の中に書いてよいか。層は四則演算と要素の読み出しだけならループの中に残し、それ以外はループの前で
+  ;;[ja] 1 度計算する。ループは 1 回も回らないかもしれないので、先に計算するものが要素を読んではならない(配列が空のことがある)。
+  ;;[ja] そういう数は rewrite-precompute.scm の規則が条件を調べて外へ出し、名前が付いてからここへ来る。
+  (define (early? s)
+    (or (subset? (heads-in s) '(+ - * / vector-ref array-ref))
+        (not (or (has-loop? s) (pair? (walk-collect (lambda (x) (or (memq x '(vector-ref array-ref)) (assq x base-exts) (assq x dims))) s))))))
+  ;; TERM for all I below N, as a vector expression, or #f
+  (define (view term i N)
+    (define v (elem->vexpr term i N dims))
+    (define numbers (append-map (lambda (x) (match x [`(scale ,s ,_) (list s)] [`(,(or 'row 'col 'slice) ,_ ,is ...) is] [_ '()])) (walk-collect pair? v)))
+    (and (andmap early? numbers) v))
+  ;; R4: the loop over I, below N, that gives each element (A IS ..) the value RHS, as one form, or #f: an update of the
+  ;; vector A, or along the last axis of a declared array, or the first, the other indices fixed, once R2 has read the
+  ;; flat index as axes: a row of a matrix, a column, a fiber of a tensor.  What is not the element has to be
+  ;; the same number for all of them, where the loop goes over all there are, or a vector expression.
+  ;;[ja] R4: 要素 (a is ..) に rhs を入れるループを、1 つの更新の形にしたもの。できなければ #f。ベクトル全体か、宣言された配列の最後の軸
+  ;;[ja] (行)または最初の軸(列)に沿った更新。足したり掛けたりするものは、ベクトルの式か、(ループが全要素を回るなら)全要素に共通の数。
+  (define (self-update i N a is rhs)
+    (define (along? length-of) (and (equal? (length-of a) N) (equal? (rank a) (length is)) (= 1 (count (lambda (x) (eq? x i)) is))))
+    (define-values (forms at all?)
+      (cond [(null? (cdr is)) ; (a matrix that is gone through by one index is no vector)
+             (values (if (rank a) '() '((- . array-dec!) (+ . array-inc!) (* . array-mul!) (/ . array-div!))) '() (equal? (assq a base-exts) (cons a N)))]
+            [(and (eq? (last is) i) (along? row-width)) (values '((- . row-dec!) (+ . row-inc!)) (drop-right is 1) #t)]
+            [(and (eq? (car is) i) (along? col-height)) (values '((- . col-dec!) (+ . col-inc!)) (cdr is) #t)]
+            [else (values '() '() #f)]))
+    (define (this? e) (equal? e `(,(if (null? at) 'vector-ref 'array-ref) ,a ,@is)))
+    (match rhs
+      [(or `(,op ,(? this?) ,term) `(,(and op (or '+ '*)) ,term ,(? this?)))
+       #:when (and (assq op forms) (zero? (occurrences (list term N) a)))
+       (define change (if (zero? (occurrences term i)) (and all? (only-a-value? term) (early? term) term) (view term i N)))
+       (and change `(,(cdr (assq op forms)) ,a ,@at ,change))]
+      [_ #f]))
   (match e
     ;; R1: the counting do
     [(? counting-do?) (range-for-of e)]
+    ;; R11: a row whose number is computed
+    [`(range-for (,(? symbol? i) ,N) ,ss ...)
+     #:when (computed-number i ss)
+     (define number (computed-number i ss))
+     (define j (gensym 'j))
+     `(range-for (,i ,N) (let ((,j ,number)) ,@(subst number j ss)))]
     ;; R2: flat indices
     [`(vector-ref ,(? symbol? a) ,(? pair? ix))
      #:when (and (row-width a) (row-and-rest ix (row-width a)))
@@ -196,93 +263,11 @@
                                 [`(- ,_ ,b) (values '- b)])]
                    ;; the end of the loop, too, is evaluated each time round
                    [(v) (and (zero? (occurrences (list term N) acc))
-                             (elem->vexpr term i N dims))])
+                             (view term i N))])
        (if v `(set! ,acc (,op ,acc (array-sum ,v))) e))]
     ;; R4: self-update
-    [`(range-for (,(? symbol? i) ,N)
-        (vector-set! ,(? symbol? a) ,i2 ,rhs))
-     #:when (eq? i i2)
-     (let-values
-         ([(op term)
-           (match rhs
-             [`(- (vector-ref ,a2 ,i3) ,t)
-              #:when (and (eq? a2 a) (eq? i3 i))
-              (values 'array-dec! t)]
-             [`(+ (vector-ref ,a2 ,i3) ,t)
-              #:when (and (eq? a2 a) (eq? i3 i))
-              (values 'array-inc! t)]
-             [`(+ ,t (vector-ref ,a2 ,i3))
-              #:when (and (eq? a2 a) (eq? i3 i))
-              (values 'array-inc! t)]
-             [`(* (vector-ref ,a2 ,i3) ,t)
-              #:when (and (eq? a2 a) (eq? i3 i))
-              (values 'array-mul! t)]
-             [`(* ,t (vector-ref ,a2 ,i3))
-              #:when (and (eq? a2 a) (eq? i3 i))
-              (values 'array-mul! t)]
-             [`(/ (vector-ref ,a2 ,i3) ,t)
-              #:when (and (eq? a2 a) (eq? i3 i))
-              (values 'array-div! t)]
-             [_ (values #f #f)])])
-       (cond
-         ;; (a matrix that is gone through by one index is no vector)
-         [(not (and op (not (rank a)) (zero? (occurrences (list term N) a)))) e]
-         ;; *= and /= by a loop-invariant scalar: the expansion takes
-         ;; the scalar itself, so no vector view is needed, and has a
-         ;; loop over the whole of A
-         [(and (memq op '(array-mul! array-div!))
-               (zero? (occurrences term i)) (only-a-value? term))
-          (if (equal? (assq a base-exts) (cons a N)) `(,op ,a ,term) e)]
-         [else
-          (let ([v (elem->vexpr term i N dims)])
-            (if v `(,op ,a ,v) e))]))]
-    ;; R4, the row shape: a[ts..,i] <- a[ts..,i] -+ term along the
-    ;; trailing axis, the other indices fixed, once R2 has read the
-    ;; flat index as axes: a row of a matrix, a fiber of a tensor
-    [`(range-for (,(? symbol? i) ,N)
-        (array-set! ,(? symbol? a) ,ts ... ,i2 ,rhs))
-     #:when (and (eq? i i2) (pair? ts) (not (memq i ts))
-                 (equal? (row-width a) N) (equal? (rank a) (+ 1 (length ts))))
-     (let-values
-         ([(op term)
-           (match rhs
-             [`(- (array-ref ,a2 ,ts2 ... ,i3) ,u)
-              #:when (and (eq? a2 a) (equal? ts2 ts) (eq? i3 i))
-              (values 'row-dec! u)]
-             [`(+ (array-ref ,a2 ,ts2 ... ,i3) ,u)
-              #:when (and (eq? a2 a) (equal? ts2 ts) (eq? i3 i))
-              (values 'row-inc! u)]
-             [`(+ ,u (array-ref ,a2 ,ts2 ... ,i3))
-              #:when (and (eq? a2 a) (equal? ts2 ts) (eq? i3 i))
-              (values 'row-inc! u)]
-             [_ (values #f #f)])])
-       (if (and op (zero? (occurrences (list term N) a)))
-           (let ([v (elem->vexpr term i N dims)])
-             (if v `(,op ,a ,@ts ,v) e))
-           e))]
-    ;; R4, the column shape: a[i,ts..] <- a[i,ts..] -+ term down the
-    ;; leading axis over the declared height, the other indices fixed
-    [`(range-for (,(? symbol? i) ,N)
-        (array-set! ,(? symbol? a) ,i2 ,ts ... ,rhs))
-     #:when (and (eq? i i2) (pair? ts) (not (memq i ts))
-                 (equal? (col-height a) N) (equal? (rank a) (+ 1 (length ts))))
-     (let-values
-         ([(op term)
-           (match rhs
-             [`(- (array-ref ,a2 ,i3 ,ts2 ...) ,u)
-              #:when (and (eq? a2 a) (eq? i3 i) (equal? ts2 ts))
-              (values 'col-dec! u)]
-             [`(+ (array-ref ,a2 ,i3 ,ts2 ...) ,u)
-              #:when (and (eq? a2 a) (eq? i3 i) (equal? ts2 ts))
-              (values 'col-inc! u)]
-             [`(+ ,u (array-ref ,a2 ,i3 ,ts2 ...))
-              #:when (and (eq? a2 a) (eq? i3 i) (equal? ts2 ts))
-              (values 'col-inc! u)]
-             [_ (values #f #f)])])
-       (if (and op (zero? (occurrences (list term N) a)))
-           (let ([v (elem->vexpr term i N dims)])
-             (if v `(,op ,a ,@ts ,v) e))
-           e))]
+    [`(range-for (,(? symbol? i) ,N) (vector-set! ,(? symbol? a) ,i2 ,rhs)) #:when (eq? i i2) (or (self-update i N a (list i) rhs) e)]
+    [`(range-for (,(? symbol? i) ,N) (array-set! ,(? symbol? a) ,is ..2 ,rhs)) (or (self-update i N a is rhs) e)]
     ;; R5: the accumulator folds into its binding.  The seed must be
     ;; the fold's own zero and the folded value must not read any
     ;; sibling binder -- let binds in parallel -- nor what the value of
@@ -326,13 +311,11 @@
     ;; ... and a sum from 0 of any element
     [(or `(for/sum ((,(? symbol? k) ,(or `(in-range ,n) `(in-range 0 ,n)))) ,t) `(range-sum (,(? symbol? k) ,n) ,t))
      #:when (zero? (occurrences n k))
-     (define v (elem->vexpr t k n dims))
+     (define v (view t k n))
      (if v `(array-sum ,v) e)]
-    ;; R7: the whole-extent slice
-    [`(slice ,(? symbol? a) 0 (+ 0 ,N))
-     #:when (cond [(assq a base-exts) => (lambda (b) (equal? (cdr b) N))]
-                  [else #f])
-     a]
+    ;; R7: the whole-extent slice, and the first row of a matrix
+    [`(slice ,(? symbol? a) 0 (+ 0 ,N)) #:when (equal? (assq a base-exts) (cons a N)) a]
+    [`(slice ,(? symbol? a) 0 (+ 0 ,N)) #:when (and (equal? (rank a) 2) (equal? (row-width a) N)) `(row ,a 0)]
     [_ e]))
 
 ;; Everything raisable, raised: iterate the rules to a fixpoint and

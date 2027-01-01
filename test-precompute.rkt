@@ -7,6 +7,24 @@
 
 (require (file "rewrite-precompute.scm") (only-in (file "rewrite-driver.scm") try-merge))
 
+;; ---------------- an entry of a table that is there ----------------
+
+;; G has the products of all the rows of X: one of two rows is read from it, whatever their numbers are, but for one
+;; that is asked for twice and is another the second time.  Not if G is over some of the rows, or has those of one alone.
+;;[ja] グラム行列 g があれば、2 つの行の積はそこから読む。添字の計算に副作用があるときや、g が一部の行しか持たないときは読まない。
+(define (entries e def) (read-entries e def '((x (p n)) (r (n)))))
+(define gram '(g (a b) (p p) (array-sum (* (row x a) (row x b)))))
+(for ([c `(((array-sum (* (row x j) (row x j)))                      ,gram (array-ref g j j))
+           ((+ 1.0 (array-sum (* (row x (- p k)) (row x 2))))        ,gram (+ 1.0 (array-ref g (- p k) 2)))
+           ((array-sum (* (row x (next! s)) (row x j)))              ,gram #f)
+           ((array-sum (* (row x j) r))                              ,gram #f)
+           ((array-sum (row x j))                                    ,gram #f)
+           ((array-sum (* (row x j) (row x j)))                      (g (a b) (q p) (array-sum (* (row x a) (row x b)))) #f)
+           ((array-sum (* (row x 2) (row x 2)))                      (h (a) (p) (array-sum (* (row x a) (row x a))))     (array-ref h 2))
+           ((array-sum (* (row x 2) (row x 1)))                      (h (a) (p) (array-sum (* (row x a) (row x a))))     #f))])
+  (define found (entries (car c) (cadr c)))
+  (unless (equal? found (or (caddr c) (car c))) (printf "NG: ~s read from ~s: ~s\n" (car c) (cadr c) found) (exit 1)))
+
 ;; ---------------- rule 1: the hoist ----------------
 
 ;; a const dot inside a sweep: x and y untouched, j the only coordinate
@@ -38,6 +56,11 @@
 (define c1b (map car (const-candidates loop1b shapes)))
 (unless (equal? c1b '((array-sum (* (row x j) y))))
   (printf "NG: growth misjudged around a per-iteration scalar: ~s\n" c1b)
+  (exit 1))
+;; .. and so does a vector: the sum times D is as long as D
+(define c1c (map car (const-candidates '(range-for (t n) (array-inc! d (scale (array-sum (col x 0)) d2)) (array-inc! d (* (array-sum y) d2)) (array-mul! d (* 0.5 (array-sum y)))) (cons '(d2 (p)) shapes))))
+(unless (equal? c1c '((array-sum (col x 0)) (array-sum y) (* 0.5 (array-sum y))))
+  (printf "NG: a vector is taken for a number: ~s\n" c1c)
   (exit 1))
 
 ;; refusal: the fold reads an array the loop writes

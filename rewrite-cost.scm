@@ -19,7 +19,8 @@
 ;;;; guessing; numeric evaluation decides such cases when the driver
 ;;;; is given sizes.
 
-(require (only-in (file "sexp-walk.scm") walk-collect))
+(require (only-in (file "sexp-walk.scm") walk-collect)
+         (only-in (file "rewrite-incremental.scm") one-number?))
 
 (provide program-cost program-space poly-add poly<=? poly<? outgrows? poly-eval expr->poly)
 
@@ -159,8 +160,12 @@
                  (seq b))]
       [`(if ,c ,t ,f)
        (poly-add (poly-const 1) (go t) (go f))]
-      [(or `(,(or 'array-inc! 'array-dec! 'array-mul! 'array-div!) ,_ ,v) `(,(or 'row-inc! 'row-dec! 'col-inc! 'col-dec!) ,_ ,_ ... ,v))
-       (poly-add (poly-const 1) (vlen v dims base-exts)
+      [(or `(,(and op (or 'array-inc! 'array-dec! 'array-mul! 'array-div!)) ,a ,v) `(,(and op (or 'row-inc! 'row-dec! 'col-inc! 'col-dec!)) ,a ,_ ... ,v))
+       ;; one number is for all elements that there are, and costs what the loop over them does
+       (define changed (match op [(or 'row-inc! 'row-dec!) `(row ,a 0)] [(or 'col-inc! 'col-dec!) `(col ,a 0)] [_ a]))
+       (poly-add (if (one-number? v (append dims base-exts))
+                     (vlen changed dims base-exts)
+                     (poly-add (poly-const 1) (vlen v dims base-exts)))
                  (expr-cost v dims base-exts))]
       [(? pair?)
        (poly-add (poly-const 1) (expr-cost e dims base-exts))]

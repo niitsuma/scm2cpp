@@ -179,6 +179,13 @@
 (define-kernel first-row
   (then (range-for (t n) (range-for (j p)
           (vector-set! c j (+ (vector-ref c j) (* (array-sum (row x 0)) (/ 1.0 (+ 8.0 (vector-ref d 0))))))))))
+;; times an element of D, which is no number that is the same for all: the sum alone is
+(define-kernel first-row-by-d
+  (sweeps p)
+  (then (range-for (j p) (vector-set! c j (+ (vector-ref c j) (* (vector-ref d j) (array-sum (row x 0))))))))
+(define-kernel last-row-by-d
+  (sweeps p)
+  (then (range-for (t n) (range-for (j p) (vector-set! c j (- (vector-ref c j) (* (array-sum (row x (- p 1))) (vector-ref d j))))))))
 (define-kernel all-but-one
   (then (range-for (t n) (range-for (j (- n 1)) (vector-set! w j (+ (vector-ref w j) (/ 1.0 (+ 8.0 (vector-ref r j)))))))))
 (define-kernel where-there-is-one
@@ -206,7 +213,7 @@
       (try some-of-rows some-rows onto-rows rows-and-lines factor-first one-name-twice)
       (try averages averages-touched some-averages norms norms-of-others norms-of-old-products norms-outside norms-after copied half half-touched)
       (try lags lag-given lags-if windows)
-      (try first-row all-but-one where-there-is-one)
+      (try first-row first-row-by-d last-row-by-d all-but-one where-there-is-one)
       0)))
 
 (define (main)

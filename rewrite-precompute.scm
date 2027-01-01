@@ -1,5 +1,5 @@
 #lang racket
-;;;; Two generic improvement rules, factored out of the derivation in
+;;;; Three generic improvement rules, factored out of the derivation in
 ;;;; rewrite-incremental.scm so they can fire anywhere, not only on the
 ;;;; expression that finite differencing happens to create.
 ;;;;
@@ -22,19 +22,24 @@
 ;;;; substitution: a map from the big table's index variables onto the
 ;;;; small one's that sends one defining expression to the other.
 ;;;;
-;;;; Both rules are cost-gated by construction rather than by a separate
-;;;; check: rule 1 only fires on expressions containing a fold, so one
+;;;; Rule 3, read-entries: a fold that is an entry of a table which is there
+;;;; already is read from it: the squared norm x_j . x_j that a step divides
+;;;; by, where G stands, is G[j,j], and no table is built for it.
+;;;;
+;;;; The rules are cost-gated by construction rather than by a separate
+;;;; check: rules 1 and 3 only fire on expressions containing a fold, so one
 ;;;; O(extent) reduction per visit becomes one read; rule 2 only ever
 ;;;; deletes a table.  Under the fixpoint driver (see the design note)
-;;;; these two alternate with normalization until nothing fires.
+;;;; these alternate with normalization until nothing fires.
 
 (require (only-in (file "rewrite-incremental.scm")
-                  coordinates free-symbols pure? pure-heads parts-in tests-for-early)
-         (only-in (file "out-of-sight.scm") written-vars binders has-value?)
+                  coordinates free-symbols pure? pure-heads parts-in tests-for-early axis-length one-number?)
+         (only-in (file "out-of-sight.scm") written-vars binders has-value? only-a-value?)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
 (provide precompute-const const-candidates
          table-subset-plan apply-table-merge
+         read-entries
          dead-fill-plan)
 
 ;; ---------------- rule 1: hoisting const folds ----------------
@@ -88,7 +93,8 @@
 ;; the build loop's fold has exactly its own coordinates -- and the
 ;; driver would never stop.
 ;;
-;; Each has the tests with it that its table needs (tests-for-early).
+;; Each has the tests with it that its table needs (tests-for-early), and is a number: in (scale (array-sum y) d),
+;; with an array D, the sum may have a name and not the whole.
 (define (const-candidates loop [shapes '()] [changing (seteq)] [firsts '()])
   (define written (written-vars loop))
   ;; an array that LOOP declares, a with-arrays right inside the let that binds
@@ -102,7 +108,7 @@
       (ormap (lambda (o) (not (set-member? fv o))) outer)))
   (define (go e loops tested? firsts)
     (define tests
-      (and (const-admissible? e written bound coords)
+      (and (const-admissible? e written bound coords) (one-number? e shapes)
            (redundant? e (map car loops))
            (tests-for-early e loops tested? (set->list (free-symbols e)) coords shapes changing)))
     (if tests (list (cons e tests)) (append-map (lambda (p) (apply go p)) (parts-in e loops tested? firsts))))
@@ -217,6 +223,30 @@
                           (list-ref as (index-of sidx (cdr (assq b sig))))))]
          [_ x]))
      e)))
+
+;; ---------------- rule: an entry of a table that is there ----------------
+
+;; E with each fold in it that the table T has, T = ELEM for all its indices IS, read from that: the norm of a row
+;; is on the diagonal of the Gram matrix, whatever number the row has.  An index of T is the number of a row, or a
+;; column, as long as the axis of T, so the one that is asked for is in T, too.
+;;[ja] 式 e の中の総和のうち、表 t の要素になっているものを、表から読む。行の 2 乗和は、その行の番号がどう決まったものでも、グラム行列の
+;;[ja] 対角要素である。t の添字は、t の軸と同じ長さの軸に沿って行や列を選ぶものに限るので、読む添字も t の中にある。
+(define (read-entries e def shapes)
+  (match-define (list t is ns elem) def)
+  ;; the indices for which P is E, with those that are known; + and * in any order
+  (define (indices p e known)
+    (define (both a b c d) (let ([half (indices a c known)]) (and half (indices b d half))))
+    (match* (p e)
+      [((? (lambda (p) (memq p is))) _) (match (assq p known) [(cons _ found) (and (equal? found e) known)] [_ (cons (cons p e) known)])]
+      [((list (and h (or '+ '*)) a b) (list h2 c d)) #:when (eq? h h2) (or (both a b c d) (both a b d c))]
+      [((cons a b) (cons c d)) (both a b c d)]
+      [(_ _) (and (equal? p e) known)]))
+  (define (read e)
+    (define found (and (pair? e) (eq? (car e) (car elem)) (only-a-value? e) (indices elem e '())))
+    (if found `(array-ref ,t ,@(for/list ([i is]) (cdr (assq i found)))) e))
+  (if (and (pair? elem) (memq (car elem) fold-heads) (andmap (lambda (i n) (equal? (axis-length i elem shapes) n)) is ns))
+      (tree-map read e)
+      e))
 
 ;; ---------------- rule: dropping dead fills ----------------
 

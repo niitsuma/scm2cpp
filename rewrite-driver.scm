@@ -32,7 +32,7 @@
 (require (only-in (file "rewrite-incremental.scm") incrementalize free-symbols bound-to unchanged)
          (only-in (file "sexp-walk.scm") subst walk-collect)
          (only-in (file "rewrite-precompute.scm")
-                  precompute-const table-subset-plan apply-table-merge
+                  precompute-const table-subset-plan apply-table-merge read-entries
                   dead-fill-plan)
          (only-in (file "rewrite-normalize.scm")
                   collect-fill-defs after-fill inline-normalize normalize-fold)
@@ -240,6 +240,17 @@
 ;; re-hoisting the builds it already emitted.
 (define (try-precompute stmts [shapes '()] [changing (seteq)] [only-if void])
   (first-rewritten stmts (lambda (ss after firsts) (let ([new (and (pair? (car ss)) (precompute-const (car ss) shapes changing only-if firsts))]) (and new (cons new (cdr ss)))))))
+
+;; ---- what a table has already ----
+
+;; A fold behind the fill of a table that has it, in the same list of statements, is read from there
+(define (try-entry stmts shapes)
+  (define defs (whole-fills stmts shapes))
+  (first-rewritten stmts #:loops? #t
+                   (lambda (ss after firsts)
+                     (for/or ([d defs] #:when (fill-of? (car ss) (list (car d))))
+                       (define more (read-entries (cdr ss) d shapes))
+                       (and (not (equal? more (cdr ss))) (cons (car ss) more))))))
 
 ;; ---- normalization + lag lowering on a fill element ----
 
@@ -503,6 +514,7 @@
            => (lambda (s) (fire 'differencing s))]
           [(try-merge stmts outs shapes) => (lambda (s) (fire 'merge s))]
           [(try-precompute stmts (declared stmts shapes) changing only-if) => (lambda (s) (fire 'precompute s))]
+          [(try-entry stmts (declared stmts shapes)) => (lambda (s) (fire 'entry s))]
           [(try-prefix stmts base-exts outs dims sizes)
            => (lambda (s) (fire 'prefix s))]
           [(try-lower stmts base-exts outs dims sizes)

@@ -47,7 +47,7 @@
 
 (require (only-in (file "rewrite-driver.scm") derive-fixpoint/log counts)
          (only-in (file "rewrite-lagsum.scm") never-negative?)
-         (only-in (file "rewrite-incremental.scm") free-symbols first-round)
+         (only-in (file "rewrite-incremental.scm") free-symbols first-round update-in update-j)
          (only-in (file "rewrite-raise.scm") raise-loops range-fors)
          (only-in (file "out-of-sight.scm")
                   mentions binders names-apart? names-written in-function changed-out-of-sight? used-out-of-sight?
@@ -80,22 +80,14 @@
 ;; ---- the scratch and the coefficients, read off the raised sweep ----
 
 ;; Candidate (v . beta) pairs, in order of appearance.  V is the target
-;; of a whole-vector or row decrement by a scaled row of some declared
-;; matrix; BETA is any vector written at the update's coordinate, or #f if there is none.
-(define (scratch-candidates raised)
+;; of an update that the differencing knows (update-in), with the shapes DECLS;
+;; BETA is any vector written at the update's coordinate, or #f if there is none.
+(define (scratch-candidates raised decls)
   (define updates
-    (filter values
-            (for/list ([e (walk-collect pair? raised)])
-              (match e
-                [`(,(or 'array-dec! 'array-inc!) ,(? symbol? v)
-                   (scale ,_ (,(or 'row 'col) ,_ ,(? symbol? j))))
-                 (cons v j)]
-                [`(,(or 'row-dec! 'row-inc! 'col-dec! 'col-inc!) ,(? symbol? v) ,_ ...
-                   (scale ,_ (,(or 'row 'col) ,_ ,(? symbol? j))))
-                 (cons v j)]
-                [_ #f]))))
+    (for*/list ([e (walk-collect pair? raised)] [found (in-value (update-in e decls))] #:when found)
+      (cons (car found) (update-j (cdr found)))))
   (define pairs
-    (for*/list ([u updates]
+    (for*/list ([u updates] #:when (symbol? (cdr u))
                [e (walk-collect pair? raised)]
                #:when (match e
                         [`(,(or 'vector-set! 'array-set!) ,(? symbol? b) ,(== (cdr u)) ,_)
@@ -610,7 +602,7 @@
             [live (live-names wbody after callers?)]
             ;; a body already in the algebra raises to itself
             [raised (or (raise-loops wbody dims exts) wbody)]
-            [candidates (scratch-candidates raised)])
+            [candidates (scratch-candidates raised decls)])
        ;; no sweep to difference (a body that only builds tables,
        ;; a Gram say): the fixpoint's other rules still run, the
        ;; outputs live.  Else every scratch vector there is, each with the first

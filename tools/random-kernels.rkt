@@ -102,6 +102,10 @@
    [2 (count-to i (most-of l) `(vector-set! ,v ,i ,(pick `(* ,(factor 0.5) ,ui) `(* ,vi ,(factor 0.5)) `(- ,vi ,ui) `(+ ,ui ,(one-of (scope-scalars s))) `(+ ,vi (* ,(factor 0.25) ,ui)))))]
    [1 (count-to i l `(vector-set! ,v ,i ,(value 2 (with s #:index (cons i l)))))]
    [2 (count-to i l `(set! tot (+ tot ,(pick ui `(* 0.5 (* ,vi ,ui)) `(* ,(factor (one-of (scope-scalars s))) ,ui)))))]
+   ;; an update by a sum that each element asks for, which may be the same for all of them
+   [1 (let ([sum (pick `(for/sum ((,j (in-range n))) (vector-ref ,(vector-of 'n s) ,j))
+                       `(let ((,acc 0.0)) ,(count-to j 'n `(set! ,acc (+ ,acc ,(x-at (pick 0 '(- p 1)) j)))) ,acc))])
+        (count-to i l `(vector-set! ,v ,i (,(pick '+ '-) ,vi (* ,(pick 0.125 ui) ,sum)))))]
    ;; a matrix by one index, all of it or the first elements
    [1 (let ([xi `(vector-ref x ,i)])
         (if (chance 0.5)
@@ -168,15 +172,41 @@
 ;; One pass over the coordinates J: from the product of the scratch and x_j a
 ;; new coefficient, and the scratch moved by what that moved.  The scratch is
 ;; the vector R, with the coefficients B[j], or the two rows A of XK, with
-;; G[j, a]; or J is one of the coordinates in IDX.
+;; G[j, a]; or J is one of the coordinates in IDX, goes from the last to the first, or has a number that is computed.
 ;;[ja] 座標 j の 1 回り: 作業配列と x_j の積から新しい係数を求め、係数が動いた分だけ作業配列を動かす。作業配列は
-;;[ja] ベクトル r(係数は b[j])か、xk の 2 つの行 a(係数は g[j, a])。j は idx にある座標だけのこともある。
+;;[ja] ベクトル r(係数は b[j])か、xk の 2 つの行 a(係数は g[j, a])。j は idx にある座標だけのことも、逆順のことも、番号を計算することもある。
 (define (sweep r b s d)
   (define j (name 'j))
-  (define pass (step-of (lambda (i) `(vector-ref ,r ,i)) (lambda (i e) `(vector-set! ,r ,i ,e))
-                        (list 'vector-ref b j) (lambda (e) `(vector-set! ,b ,j ,e)) j s d))
+  (define (pass [j j])
+    (if (chance 0.1)
+        (by-forms r b j)
+        (step-of (lambda (i) `(vector-ref ,r ,i)) (lambda (i e) `(vector-set! ,r ,i ,e)) (list 'vector-ref b j) (lambda (e) `(vector-set! ,b ,j ,e)) j s d)))
   (define t (name 't))
-  (if (chance 0.1) (count-to t 2 `(let ((,j (vector-ref idx ,t))) ,pass)) (count-to j (most-of 'p) pass)))
+  (choose [7 (count-to j (most-of 'p) (pass))]
+          [1 (count-to t 2 `(let ((,j (vector-ref idx ,t))) ,(pass)))]
+          [1 `(do ((,j (- p 1) (- ,j 1))) ((< ,j 0)) ,(pass))]
+          [1 (count-to t 'p (pass (pick `(- (- p 1) ,t) `(- p (+ ,t 1)))))]
+          [1 `(do ((,j 1 (+ ,j 1))) ((= ,j p)) ,(pass))]))
+;; The step for the coordinate J by the forms of the array layer
+(define (by-forms r b j)
+  (define-values (old new) (values (name 'old) (name 'new)))
+  (define along (if by-rows? `(row x ,j) `(col x ,j)))
+  `(let ((,old (vector-ref ,b ,j)))
+     (let ((,new (soft (+ ,old (* 0.125 (array-sum (* ,along ,r)))) lam)))
+       (vector-set! ,b ,j ,new)
+       (array-dec! ,r (scale (- ,new ,old) ,along)))))
+;; A step that is none of the coordinates': the scratch moves by one number, an intercept, or along a vector, or a row
+;; that is always the same.
+;;[ja] 座標とは別の 1 歩。作業配列の全要素を同じ数だけ動かす(切片)か、決まったベクトルや決まった行に沿って動かす。
+(define (free-step at set-at! s [moved at])
+  (define-values (i i2 acc) (values (name 'i) (name 'i) (name 'acc)))
+  (define v (pick 'w 'y))
+  (define along (choose [3 #f] [1 (lambda (i) `(vector-ref ,v ,i))] [1 (lambda (i) (x-at 0 i))]))
+  (define change (pick `(* 0.125 ,acc) `(* 0.125 ,acc) `(* 0.125 ,acc) (one-of (scope-scalars s)) 0.5))
+  `(let ((,acc 0.0))
+     ,(count-to i (most-of 'n) `(set! ,acc (+ ,acc ,(if along `(* ,(along i) ,(at i)) (at i)))))
+     ,@(if (chance 0.5) (list (count! acc)) '())
+     ,(count-to i2 (most-of 'n) (set-at! i2 `(,(pick '- '- '+) ,(moved i2) ,(if along `(* ,change ,(along i2)) change))))))
 ;; .. along the two directions of XK, whose coefficients are C's first
 (define (sweep-xk r s d)
   (define j (name 'j))
@@ -192,7 +222,8 @@
     (choose [4 (apply count-to t end ss)]
             [1 `(do ((,t 0 (+ ,t 1))) (,(pick `(>= ,t ,end) `(not (< ,t ,end)))) ,@ss)]
             [1 `(do ((,t 0 (+ ,t 1)) (,go ,(pick 1.0 1.0 0.125) (* 0.5 ,go))) ((or (= ,t ,end) (< ,go 0.25))) ,@ss)]))
-  (define (loop . passes) (until (name 't) 'rounds `(begin ,@(some 2) ,@passes ,@(some 2))))
+  (define (free) (if (chance 0.25) (list (free-step (lambda (i) `(vector-ref ,r ,i)) (lambda (i e) `(vector-set! ,r ,i ,e)) s)) '()))
+  (define (loop . passes) (until (name 't) 'rounds `(begin ,@(some 2) ,@(free) ,@passes ,@(free) ,@(some 2))))
   (define (test) `(> ,(value 1 s) ,(constant)))
   (define (again) (let ([i (name 'i)]) (count-to i 'n `(vector-set! ,r ,i ,(pick `(vector-ref y ,i) `(* 0.5 (vector-ref ,r ,i)))))))
   (choose [7 (list (loop (sweep r 'b s (- d 1))))]
@@ -205,17 +236,19 @@
   (define-values (j a) (values (name 'j) (name 'a)))
   (define read (pick a a a a 0 `(- 1 ,a))) ; the row that the step is made from
   (define place `(+ (* ,j p) ,a))
-  (define pass (step-of (lambda (i [a read]) `(vector-ref xk ,(xk-place a i))) (lambda (i e) `(vector-set! xk ,(xk-place a i) ,e))
-                        `(vector-ref g ,place) (lambda (e) `(vector-set! g ,place ,e)) j s d
-                        (lambda (i) `(vector-ref xk ,(xk-place a i)))))
-  (if (chance 0.5) (count-to j 'p (count-to a 2 pass)) (count-to a 2 (count-to j 'p pass))))
+  (define (at i [a read]) `(vector-ref xk ,(xk-place a i)))
+  (define (moved i) (at i a))
+  (define (set-at! i e) `(vector-set! xk ,(xk-place a i) ,e))
+  (define pass (step-of at set-at! `(vector-ref g ,place) (lambda (e) `(vector-set! g ,place ,e)) j s d moved))
+  (choose [2 (count-to j 'p (count-to a 2 pass))] [1 (count-to a 2 (count-to j 'p pass))] [1 (count-to a 2 (free-step at set-at! s moved) (count-to j 'p pass))]))
 ;; ... for one coordinate.  (AT i) is an element of the scratch as it is read,
 ;; (MOVED i) the one that (SET-AT! i E) gives the value E.
 (define (step-of at set-at! old-value set-value! j s d [moved at] #:along [x-at x-at])
   (define-values (i i2 rho old new) (values (name 'i) (name 'i) (name 'rho) (name 'old) (name 'new)))
   (define s1 (with (with s #:index (cons j 'p)) #:scalar rho))
   (define (perhaps s p) (if (chance p) (list (if (chance 0.4) (look at j s) (statement d s))) '()))
-  (define step `(+ ,old (* 0.125 ,rho)))
+  (define norm (and (chance 0.15) (name 'q))) ; the step is over the squared norm of the row, which is summed here
+  (define step (if norm `(/ (+ (* ,norm ,old) ,rho) (+ 1.0 ,norm)) `(+ ,old (* 0.125 ,rho))))
   (define down? (chance 0.7))
   (define change (let ([e (if down? `(- ,new ,old) `(- ,old ,new))]) (pick e e e `(* 0.5 ,e) `(* (vector-ref c ,j) ,e))))
   (define update
@@ -223,10 +256,11 @@
   `(let ((,rho ,(pick 0.0 0.0 0.0 `(vector-ref c ,j))) (,old ,old-value))
      ,(count-to i (most-of 'n) `(set! ,rho (+ ,rho (* ,(x-at j i) ,(at i)))))
      ,@(perhaps s1 0.25)
-     (let ((,new ,(pick `(soft ,step lam) step `(max 0.0 ,step) `(if (> ,rho lam) ,step ,old) `(soft (+ ,rho (* ,old 0.5)) lam))))
-       ,(set-value! new)
-       ,(if (chance 0.6) `(if (not (= ,new ,old)) ,update 0) update)
-       ,@(perhaps (with s1 #:scalar new) 0.25))))
+     ,(let ([moves `(let ((,new ,(pick `(soft ,step lam) step `(max 0.0 ,step) `(if (> ,rho lam) ,step ,old) `(soft (+ ,rho (* ,old 0.5)) lam))))
+                      ,(set-value! new)
+                      ,(if (chance 0.6) `(if (not (= ,new ,old)) ,update 0) update)
+                      ,@(perhaps (with s1 #:scalar new) 0.25))])
+        (if norm `(let ((,norm 0.0)) ,(count-to i 'n `(set! ,norm (+ ,norm (* ,(x-at j i) ,(x-at j i))))) ,moves) moves))))
 
 ;; Another reading of the scratch, beside that of the step: its products with
 ;; other rows of X, or with one, a sum, an element, all of it.
