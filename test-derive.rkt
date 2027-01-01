@@ -402,7 +402,7 @@
              ((1 ((< p n)))                       (when (> n p) (set! p (+ p 1)) (let ((k p)) ,(x-alone (rounds x)))))
              ;; declared in a loop, whose tables are made in front of it if it has a round
              ((1 ((< 0 m) (< p n)))               (range-for (h m) ,(all-declared again (rounds x))))
-             ((1 ((< 0 m) (not (or (= 0 q) (< 1.0 m))) (< p n)))
+             ((1 ((< 0 m) (not (= 0 q)) (not (< 1.0 m)) (< p n)))
               (range-for (h m) (do ((k 0 (+ k 1)) (e 1.0 (* 0.5 e))) ((or (= k q) (< e m))) ,(all-declared again (rounds x)))))
              ((1 ((< p n)))                       (range-for (h m) (if (> h 1) ,(all-declared again (rounds x)) 0)))
              ((1 ((< p n)))                       (range-for (h m) (let ((x (f h))) ,(x-alone '(vector-set! r 0 1.0) (rounds x)))))

@@ -43,6 +43,20 @@
     (printf "NG: /= not raised: ~s\n" (raise-loops dv '() '((r . n) (s . n))))
     (exit 1)))
 
+;; .. but where the number does something besides giving a value it does that once for each element
+;;[ja] 値を返すほかに何かする式は、要素ごとにそれをする。ループの外へは出さない。
+(for ([loop '((vector-set! r i (* (vector-ref r i) (next! s)))
+              (vector-set! r i (- (vector-ref r i) (* (next! s) (vector-ref v i))))
+              (vector-set! r i (+ (vector-ref r i) (* (begin (display c) c) (vector-ref v i))))
+              (set! total (+ total (* (next! s) (vector-ref v i)))))])
+  (define new (raise-loops `((do ((i 0 (+ i 1))) ((= i n)) ,loop)) '() '((r . n) (v . n))))
+  (unless (equal? new `((range-for (i n) ,loop)))
+    (printf "NG: what has an effect is raised: ~s\n" new) (exit 1)))
+
+;; .. and a matrix that is changed by one index stays as it is
+(for ([loop '((range-for (i nobs) (vector-set! x i (- (vector-ref x i) (vector-ref y i)))) (range-for (i (* p nobs)) (vector-set! x i (* 2.0 (vector-ref x i)))))])
+  (when (raise-loops (list loop) dims exts) (printf "NG: ~s is raised: ~s\n" loop (raise-loops (list loop) dims exts)) (exit 1)))
+
 ;; R3 + R2: accumulation over a flat row
 (define acc
   '((do ((i 0 (+ i 1))) ((= i n))

@@ -29,7 +29,7 @@
 ;;;; these two alternate with normalization until nothing fires.
 
 (require (only-in (file "rewrite-incremental.scm")
-                  coordinates free-symbols pure? pure-heads may-not-run? tests-for-early)
+                  coordinates free-symbols pure? pure-heads parts-in tests-for-early)
          (only-in (file "out-of-sight.scm") written-vars binders has-value?)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
@@ -82,14 +82,14 @@
 ;; of the differencing pass, with const-ness in place of linearity.
 ;;
 ;; The cost gate rides along: a candidate only counts when some
-;; enclosing loop coordinate is not one of its own axes, so the fold
+;; enclosing loop is not one over its own axes, so the fold
 ;; really is re-evaluated across iterations the table would absorb.
 ;; Without it the rule re-hoists every table build it just emitted --
 ;; the build loop's fold has exactly its own coordinates -- and the
 ;; driver would never stop.
 ;;
 ;; Each has the tests with it that its table needs (tests-for-early).
-(define (const-candidates loop [shapes '()] [changing (seteq)])
+(define (const-candidates loop [shapes '()] [changing (seteq)] [firsts '()])
   (define written (written-vars loop))
   ;; an array that LOOP declares, a with-arrays right inside the let that binds
   ;; it, has no shape where the table would stand
@@ -100,31 +100,25 @@
   (define (redundant? e outer)
     (let ([fv (free-symbols e)])
       (ormap (lambda (o) (not (set-member? fv o))) outer)))
-  (define (go e loops tested?)
+  (define (go e loops tested? firsts)
     (define tests
       (and (const-admissible? e written bound coords)
            (redundant? e (map car loops))
            (tests-for-early e loops tested? (set->list (free-symbols e)) coords shapes changing)))
-    (if tests
-        (list (cons e tests))
-        (match e
-          [`(range-for (,(? symbol? i) ,ns ...) ,body ...)
-           (append-map (lambda (b) (go b (cons (cons i ns) loops) tested?)) body)]
-          [(? list?) (append-map (lambda (b) (go b loops (or tested? (may-not-run? e)))) e)]
-          [_ '()])))
-  (remove-duplicates (go loop '() #f) #:key car))
+    (if tests (list (cons e tests)) (append-map (lambda (p) (apply go p)) (parts-in e loops tested? firsts))))
+  (remove-duplicates (go loop '() #f firsts) #:key car))
 
 ;; Hoist every candidate: scalars (no coordinate) become let bindings,
 ;; the rest become tables built by one loop nest per axis.  Returns #f
 ;; when nothing qualifies, else the rewritten block; ONLY-IF is given the
-;; tests that it needs.
-(define (precompute-const loop [shapes '()] [changing (seteq)] [only-if void])
+;; tests that it needs.  FIRSTS are what variables are where LOOP stands.
+(define (precompute-const loop [shapes '()] [changing (seteq)] [only-if void] [firsts '()])
   (define coords (coordinates loop))
   ;; one axis per coordinate name: emitted code reuses binder symbols
   ;; across sibling loops, and a duplicated axis would square or cube
   ;; the table while only its diagonal is ever touched
   (define order (remove-duplicates (loop-coord-order loop)))
-  (define found (const-candidates loop shapes changing))
+  (define found (const-candidates loop shapes changing firsts))
   (define cands (map car found))
   (define (axes-of c)
     (filter (lambda (i) (set-member? (free-symbols c) i)) order))

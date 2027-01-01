@@ -577,14 +577,17 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    sees an array sees its shape; one that a call may not come to, in an arm
    of a test or in a loop, promises nothing outside of that, and is derived
    there by itself -- or with the loop, if each loop around it has a round
-   (`promised`, a test that is asked before all others).  A rule may rely on what `with-arrays` promises, that an array
+   (`promised`, a test that is asked before all others; `first-round` says
+   which test, of a `do` that ends by any condition from the first values of
+   its variables).  A rule may rely on what `with-arrays` promises, that an array
    has that many elements and that an index written for an axis stays within
    it, and on nothing else: a loop may go over a part of an axis or
    have no round at all, a slice may be empty, and a number that is no
    extent may be 0 or less.  So what is computed before the loops needs
    `tests-for-early`, the sum of a window `window-sum` and the size of a table
    `size-tests`; their tests stand in front of the derived body beside the
-   guard.  A fill says what an array holds only if it goes over the
+   guard.  What is evaluated once, where it was evaluated in each round, may do
+   nothing but give a value (`only-a-value?`).  A fill says what an array holds only if it goes over the
    whole of it, and what it is made of must stay the same as long as
    somebody goes by that (`written-in?`).  A new rule asks all this, and
    `tools/random-programs.rkt --kind kernels --mode derive` looks for the one

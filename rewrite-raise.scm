@@ -46,7 +46,7 @@
 ;;;; everything there is to raise.
 
 (require (only-in (file "rewrite-incremental.scm") pure?)
-         (only-in (file "out-of-sight.scm") names-written binders)
+         (only-in (file "out-of-sight.scm") names-written binders only-a-value?)
          (only-in (file "sexp-walk.scm")
                   walk-collect subst tree-map plus minus unit-offset)
          (only-in (file "rewrite-normalize.scm") elem->vexpr))
@@ -225,12 +225,13 @@
               (values 'array-div! t)]
              [_ (values #f #f)])])
        (cond
-         [(not (and op (zero? (occurrences (list term N) a)))) e]
+         ;; (a matrix that is gone through by one index is no vector)
+         [(not (and op (not (rank a)) (zero? (occurrences (list term N) a)))) e]
          ;; *= and /= by a loop-invariant scalar: the expansion takes
          ;; the scalar itself, so no vector view is needed, and has a
          ;; loop over the whole of A
          [(and (memq op '(array-mul! array-div!))
-               (zero? (occurrences term i)))
+               (zero? (occurrences term i)) (only-a-value? term))
           (if (equal? (assq a base-exts) (cons a N)) `(,op ,a ,term) e)]
          [else
           (let ([v (elem->vexpr term i N dims)])
@@ -317,7 +318,7 @@
      #:when (and (eq? x x2) (zero? (occurrences (list lo hi) x)))
      `(array-sum (slice ,v ,lo ,hi))]
     [`(for/sum ((,(? symbol? k) (in-range ,bs ...))) (,(or 'vector-ref 'array-ref) ,(? symbol? v) ,ix))
-     #:when (and (<= 1 (length bs) 2) (zero? (occurrences bs k)) (not (eq? v k)))
+     #:when (and (<= 1 (length bs) 2) (zero? (occurrences bs k)) (not (eq? v k)) (only-a-value? ix))
      (let* ([lo (if (= (length bs) 2) (car bs) 0)]
             [hi (last bs)]
             [sl (window-slice v ix k lo hi)])

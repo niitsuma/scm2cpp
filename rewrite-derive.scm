@@ -47,7 +47,7 @@
 
 (require (only-in (file "rewrite-driver.scm") derive-fixpoint/log counts)
          (only-in (file "rewrite-lagsum.scm") never-negative?)
-         (only-in (file "rewrite-incremental.scm") free-symbols pure?)
+         (only-in (file "rewrite-incremental.scm") free-symbols first-round)
          (only-in (file "rewrite-raise.scm") raise-loops range-fors)
          (only-in (file "out-of-sight.scm")
                   mentions binders names-apart? names-written in-function changed-out-of-sight? used-out-of-sight?
@@ -543,23 +543,16 @@
     (for/list ([p promises] #:unless (or (set-member? bound (caar p)) (assigned? (caar p))
                                          (not (set-empty? (set-intersect (free-symbols (cons (cadar p) (cdr p))) changed)))))
       p))
-  ;; may TEST be asked for nothing?
-  (define (pure-test? test)
-    (match test [`(,(or '< '> '<= '>= '= 'not 'and 'or) ,ts ...) (andmap pure-test? ts)] [_ (pure? test)]))
   (define (by ss) (append-map one ss))
   (define (one s)
-    (define (rounds test ss)
-      (define asked (match test [`(< ,(? number? a) ,(? number? b)) #:when (< a b) '()] [_ (list test)]))
-      (for/list ([p (lasting (by ss) s)]) (cons (car p) (append asked (cdr p)))))
+    (define (rounds ss)
+      (define asked (first-round s))
+      (if asked (for/list ([p (lasting (by ss) s)]) (cons (car p) (append asked (cdr p)))) '()))
     (match s
       [`(with-arrays ,(? list? ds) ,ss ...) (append (map list ds) (by ss))]
       [`(,(or 'let 'let*) ,(? list? bs) ,ss ...) (lasting (by ss) `(let ,bs))]
       [`(begin ,ss ...) (by ss)]
-      [`(range-for (,_ ,n) ,ss ...) (rounds `(< 0 ,n) ss)]
-      [`(range-for (,_ ,from ,to) ,ss ...) (rounds `(< ,from ,to) ss)]
-      [`(do ((,vs ,(? pure? froms) . ,_) ...) (,(? pure-test? test) . ,_) ,ss ...)
-       (define first-values (map cons vs froms))
-       (rounds `(not ,(let at-first ([t test]) (cond [(assq t first-values) => cdr] [(pair? t) (map at-first t)] [else t]))) ss)]
+      [`(,(or 'range-for 'do) ,_ ,ss ...) (rounds ss)]
       [_ '()]))
   (define all (remove-duplicates (one s)))
   (cons (remove-duplicates (map car all)) (remove-duplicates (append-map cdr all))))

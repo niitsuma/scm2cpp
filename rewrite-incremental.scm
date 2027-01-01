@@ -46,7 +46,7 @@
          (only-in (file "out-of-sight.scm") written-vars binders has-value?))
 (provide incrementalize degree
          ;; analysis helpers, shared with rewrite-precompute.scm
-         coordinates free-symbols pure? pure-heads may-not-run? tests-for-early)
+         coordinates free-symbols pure? pure-heads may-not-run? first-round bound-to unchanged parts-in tests-for-early)
 
 ;; ---------------- facts about the sweep ----------------
 
@@ -108,7 +108,7 @@
 ;; a table is made of it before the loops, for every value of the coordinates, and
 ;; what it reads has to be there then.  It is if the declared SHAPES say so of
 ;; each index, or if the original reads it as well: with no test before E, and
-;; a first round of the loops around it, LOOPS, ((I BOUND ..) ..), but those
+;; a first round of the LOOPS around it (parts-in), but those
 ;; over its own coordinates AXES.  So these are the tests to ask before E is
 ;; evaluated early: none, or some, or #f if it cannot be.  CHANGING are the names
 ;; that mean nothing, or something else, at the start of the function.
@@ -118,14 +118,12 @@
 ;;[ja] まわりのループがどれも 1 回は動く)ときがそうである。その「1 回は動く」を関数の先頭で調べる条件の列を返す。
 ;;[ja] 条件が要らなければ空、早く計算してはいけなければ #f。
 (define (tests-for-early e loops tested? axes coords shapes changing)
-  (define tests
-    (remove-duplicates
-     (for/list ([l (reverse loops)] #:unless (memq (car l) axes))
-       (match (cdr l) [(list n) `(< 0 ,n)] [(list lo hi) `(< ,lo ,hi)]))))
+  (define tests (for/list ([l (reverse loops)] #:unless (memq (car l) axes)) (cdr l)))
   (cond [(read-inside? e coords shapes) '()]
-        [(and (not tested?) (andmap (lambda (t) (still? t changing)) tests))
-         (filter (lambda (t) (match t [`(< 0 ,(? number? n)) (<= n 0)] [_ #t])) tests)]
+        [(and (not tested?) (andmap (lambda (ts) (and ts (still? ts changing) (not (sees-element? ts)))) tests)) (remove-duplicates (append* tests))]
         [else #f]))
+;; A test that reads an element is for the place of the loop: where nobody comes to that, there may be no such element.
+(define (sees-element? e) (pair? (walk-collect (lambda (x) (memq x '(vector-ref array-ref))) e)))
 (define (read-inside? e coords shapes)
   (define (along? is ns)
     (and (= (length is) (length ns))
@@ -146,6 +144,72 @@
     [(cons h _) (and (memq h '(if cond when unless and or case do lambda delay cons-stream define
                                 for for* for/sum for/fold for/list for/vector range-sum range-fold)) #t)]
     [_ #f]))
+
+;; May E be asked for somewhere else?  It is made of tests, arithmetic and elements of arrays.
+(define (askable? e)
+  (match e [`(,(or '< '> '<= '>= '= 'not 'and 'or) ,es ...) (andmap askable? es)] [_ (or (boolean? e) (pure? e))]))
+;; What variables are where one comes to a place for the first time, ((X . VALUE) ..): E in those values; the ones
+;; that E does not change; and the ones that there are where the variables XS are bound to VS, or to nobody knows what.
+(define (at-first e firsts) (cond [(assq e firsts) => cdr] [(pair? e) (map (lambda (x) (at-first x firsts)) e)] [else e]))
+(define (unchanged firsts e)
+  (if (null? firsts) '() (let ([changed (written-vars e)]) (filter (lambda (b) (not (set-member? changed (car b)))) firsts))))
+(define (bound-to xs vs firsts)
+  (append (for/list ([x xs] [v (or vs '())] #:when (askable? v)) (cons x (at-first v firsts)))
+          (filter (lambda (b) (not (memq (car b) xs))) (unchanged firsts vs))))
+
+;; The tests that say in front of the loop E that it has a round: none where that is sure, #f where nobody can
+;; say, or it has none.  A do has one if its test says no to the first values of its variables; the body of a named
+;; let is evaluated whatever happens.
+;;[ja] ループ e が 1 回は回ることを、その前で確かめる条件の列。必ず回るなら空、確かめられないときと、回らないと分かっているときは #f。
+;;[ja] do は、変数の最初の値では終わりの条件が成り立たないとき。名前付き let の本体は、必ず 1 回は計算される。
+(define comparisons (hasheq '< < '> > '<= <= '>= >= '= =))
+(define (first-round e [firsts '()])
+  (define (known t)
+    (match t [(? boolean?) (if t 'yes 'no)] [`(,(app (lambda (h) (hash-ref comparisons h #f)) (? values h)) ,(? real? a) ,(? real? b)) (known (h a b))] [_ #f]))
+  ;; what has to hold for the answer of T to be ANSWER; #f: it never is
+  (define (for-answer answer t)
+    (define (each ts) (let ([found (map (curry for-answer answer) ts)]) (and (andmap values found) (append* found))))
+    (match* (answer t)
+      [(_ `(not ,t)) (for-answer (if (eq? answer 'yes) 'no 'yes) t)]
+      [('no `(or ,ts ...)) (each ts)]
+      [('yes `(and ,ts ...)) (each ts)]
+      [(_ _) (match (known t) [#f (list (if (eq? answer 'yes) t `(not ,t)))] [it (and (eq? it answer) '())])]))
+  (match e
+    [`(range-for (,_ ,n) . ,_) (for-answer 'yes (at-first `(< 0 ,n) firsts))]
+    [`(range-for (,_ ,from ,to) . ,_) (for-answer 'yes (at-first `(< ,from ,to) firsts))]
+    [`(do ((,vs ,(? askable? froms) . ,_) ...) (,(? askable? test) . ,_) . ,_) (for-answer 'no (at-first test (bound-to vs froms firsts)))]
+    [`(let ,(? symbol?) . ,_) '()]
+    [_ #f]))
+;; The parts of the form E that are evaluated, in their order, each as (PART LOOPS TESTED? FIRSTS), what E itself is given:
+;; the loops around it, the innermost first; may a test keep it from running; and what its variables are when one
+;; comes to it for the first time, as far as that is known.  A loop is (INDEX . TESTS) with those of
+;; first-round, and has the index #f where it is no range-for.  The ends of a range-for are of no interest.  Of the rounds
+;; of a range-for each may be asked about, so nothing that changes in it is known.
+;;[ja] 式 e の中で計算される部分を、書かれた順に。それぞれに、まわりのループ(添字と、1 回は回ることを確かめる条件)、条件のために
+;;[ja] 計算されないことがあるか、そこへ最初に来たときの変数の値(分かるものだけ)を添える。do の終わりの条件は、1 回も回らなくても
+;;[ja] 1 度は計算される。range-for は、どの回についても問われるので、その中で変わる変数の値は分からないものとする。
+(define (parts-in e loops tested? firsts)
+  (define still (unchanged firsts e))
+  (define (part x [loops loops] [tested? tested?] [firsts still]) (list x loops tested? firsts))
+  (define (inside i tests) (cons (cons i tests) loops))
+  (define (one-by-one ss loops firsts)
+    (for/fold ([parts '()] [firsts firsts] #:result (reverse parts)) ([s ss])
+      (values (cons (list s loops tested? firsts) parts) (unchanged firsts s))))
+  (match e
+    [`(range-for (,i . ,_) ,ss ...)
+     (define around (inside i (first-round e still)))
+     (map (lambda (s) (part s around tested? (bound-to (list i) #f still))) ss)]
+    [`(do ((,vs ,froms . ,steps) ...) (,test ,results ...) ,ss ...)
+     (define around (inside #f (first-round e firsts)))
+     (append (append-map (lambda (from step) (cons (part from) (map (lambda (x) (part x around)) step))) froms steps)
+             (cons (part test (inside #f '())) (map part results)) (one-by-one ss around (bound-to vs froms firsts)))]
+    [`(let ,(? symbol?) ((,vs ,froms) ...) ,ss ...) (append (map part froms) (one-by-one ss (inside #f '()) (bound-to vs froms firsts)))]
+    [`(let ((,xs ,vs) ...) ,ss ...) (append (map part vs) (one-by-one ss loops (bound-to xs vs firsts)))]
+    [`(let* (,b ,bs ...) ,ss ...) (parts-in `(let (,b) ,@(if (null? bs) ss `((let* ,bs ,@ss)))) loops tested? firsts)]
+    [`(,(or 'begin 'with-arrays) ,ss ...) (one-by-one ss loops firsts)]
+    [`(quote ,_) '()]
+    [(? list?) (map (lambda (x) (part x loops (or tested? (may-not-run? e)))) e)]
+    [_ '()]))
 
 ;; Degree of E in V: 0, 1, or 'nl. The terms of a sum must have one; a
 ;; product may carry at most one degree-one factor; scale demands a scalar left.
@@ -284,7 +348,7 @@
 ;;[ja] ループの中の極大な文脈。純粋で、V について一次で、V の読み方が 1 通りで、ほかに変わるものは座標 1 つだけ、
 ;;[ja] という式。座標はループの添字か、宣言された軸(長さはどれも同じ)の添字としてだけ使われる変数。後者は表から読んだ
 ;;[ja] 添字などでもよい: 元のプログラムがそこで行列の要素を読むのだから、メモの添字としても範囲の中にある。
-(define (maximal-contexts sweep v reading? fixed shapes changing)
+(define (maximal-contexts sweep v reading? fixed shapes changing firsts)
   (define tests '())
   (define coords (coordinates sweep))
   (define bound (binders sweep))
@@ -305,18 +369,15 @@
                                (context e (family (subst k '%K e*) n) (append at (list k))))]
                          [_ #f])))))))
   (define found
-    (let go ([e sweep] [loops '()] [tested? #f])
+    (let go ([e sweep] [loops '()] [tested? #f] [firsts firsts])
       (define c (context-of e))
       (define early
         (and c (tests-for-early e loops tested? (context-index c)
                                 (for/fold ([h coords]) ([i (context-index c)] [n (append fixed (axes (context-family c)))]) (hash-set h i n))
                                 shapes changing)))
       (cond [early (set! tests (append tests early)) (list c)]
-            [(or (not (list? e)) (null? e) (eq? (car e) 'quote)) '()]
-            [(update-of e v) => (lambda (u) (go (update-amount u) loops tested?))]
-            [else (match e
-                    [`(range-for (,i ,ns ...) ,ss ...) (append-map (lambda (x) (go x (cons (cons i ns) loops) tested?)) (cons ns ss))]
-                    [_ (append-map (lambda (x) (go x loops (or tested? (may-not-run? e)))) e)])])))
+            [(update-of e v) => (lambda (u) (go (update-amount u) loops tested? firsts))]
+            [else (append-map (lambda (p) (apply go p)) (parts-in e loops tested? firsts))])))
   (values found (remove-duplicates tests)))
 (define (axes f) (if (family-extent f) (list (family-extent f)) '()))
 ;; The length of the axes that E uses K as an index of, if it does nothing else with it, or #f
@@ -384,14 +445,14 @@
 ;; directions there are, and V's how many rows a matrix scratch has: the
 ;; memos and the kernels are made in these sizes, so an index that is in X, or
 ;; in V, is in them.  RESTORE?: V is read when the sweep is over.  ONLY-IF is
-;; given the tests that the result needs (tests-for-early), and PAYS-IF those under
+;; given the tests that the result needs (tests-for-early; FIRSTS are what variables are where the sweep stands), and PAYS-IF those under
 ;; which it is likely to be faster: a memo has one element for each direction where V
 ;; has one for each of its own.
 ;;[ja] ループ sweep から作業配列 V を差分化で除いたもの。できなければ #f。V の出てくる場所は、更新、文脈、カタログの
 ;;[ja] 2 乗ノルムのどれかでなければならない。SHAPES は宣言された形で、X の形が方向の数を、V の形が
 ;;[ja] (行列の作業配列の)行の数を決める。メモと核はこの大きさで作るので、X や V の中を指す添字は、メモの中も指す。
 ;;[ja] 正しさに要る条件は ONLY-IF に、速くなる見込みの条件(方向の数 < 長さ)は PAYS-IF に渡す。
-(define (incrementalize sweep v shapes #:restore? [restore? #t] #:changing [changing (seteq)] #:only-if [only-if void] #:pays-if [pays-if void])
+(define (incrementalize sweep v shapes #:restore? [restore? #t] #:changing [changing (seteq)] #:firsts [firsts '()] #:only-if [only-if void] #:pays-if [pays-if void])
   (define updates (updates-in sweep v))
   (define designs
     (for/list ([vx (remove-duplicates (map (lambda (u) (list (update-view u) (update-x u))) (map car updates)))])
@@ -415,7 +476,7 @@
        (andmap (lambda (u) (= (length (update-at (car u))) (length fixed))) updates)
        ;; a kernel has all the directions in it, so a round has to go along them all
        (for/and ([d designs]) (for/or ([u updates]) (and (eq? (update-x (car u)) (design-x d)) (member (design-count d) (cdr u)) #t)))
-       (difference sweep v (map car updates) designs fixed restore? shapes changing only-if pays-if)))
+       (difference sweep v (map car updates) designs fixed restore? shapes changing firsts only-if pays-if)))
 ;; the updates of V in E, each with the numbers of rounds of the loops around it
 (define (updates-in e v)
   (let walk ([e e] [rounds '()])
@@ -427,14 +488,14 @@
 
 ;; ... the updates being along DESIGNS, all by the row, the column or the whole
 ;; of V, whose other axes have the extents FIXED
-(define (difference sweep v updates designs fixed restore? shapes changing only-if pays-if)
+(define (difference sweep v updates designs fixed restore? shapes changing firsts only-if pays-if)
   (define part (part-of-v (update-op (car updates))))
   (define matrix? (pair? fixed))
   (define (reading? e)
     (if matrix?
         (match e [`(,(== part) ,(== v) ,(? symbol? is) ...) (= (length is) (length fixed))] [_ #f])
         (eq? e v)))
-  (define-values (ctxs tests) (maximal-contexts sweep v reading? fixed shapes changing))
+  (define-values (ctxs tests) (maximal-contexts sweep v reading? fixed shapes changing firsts))
   ;; the squared norm of V, licensed by the identity's own self-test, for the
   ;; vector shape only.  It rides on the dot products with the directions.
   (define norm `(array-sum (* ,v ,v)))

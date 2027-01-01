@@ -129,9 +129,9 @@
 ;; Under a test nothing says that the elements of the context are there for
 ;; every direction, unless the shapes do; elsewhere they are if a first round
 ;; of the sweeps reads them.
-(define (tests-of context)
+(define (tests-of context [rounds (lambda (sweep) sweep)] [changing (seteq)])
   (define tests 'none)
-  (and (incrementalize (sweep-with #:context context) 'resid shapes #:only-if (lambda (ts) (set! tests ts))) tests))
+  (and (incrementalize (rounds (sweep-with #:context context)) 'resid shapes #:changing changing #:only-if (lambda (ts) (set! tests ts))) tests))
 (for ([c '(((array-sum (* (row x j) resid)) ())
            ((* (vector-ref d j) (array-sum (* (row x j) resid))) ((< 0 iters)))
            ((* (vector-ref w 0) (array-sum (* (row x j) resid))) ((< 0 iters)))
@@ -139,6 +139,43 @@
            ((if (> j 0) (* (vector-ref d (- j 1)) (array-sum (* (row x j) resid))) 0.0) ()))])
   (unless (equal? (tests-of (car c)) (cadr c))
     (printf "NG: the tests for ~s: ~s\n" (car c) (tests-of (car c))) (exit 1)))
+;; What says in front of a loop that it has a round: nothing has to, this, or nothing can
+(for ([c '(((range-for (i n) 0) ((< 0 n)))        ((range-for (i 3) 0) ())      ((range-for (i 0) 0) #f)
+           ((range-for (i 2 n) 0) ((< 2 n)))      ((range-for (i 2 5) 0) ())    ((let loop ((t 0)) 0) ())
+           ((do ((t 0 (+ t 1))) ((>= t iters)) 0)                               ((not (>= 0 iters))))
+           ((do ((t 0 (+ t 1))) ((not (< t iters)) t) 0)                        ((< 0 iters)))
+           ((do ((t 0 (+ t 1)) (d 1.0 (* 0.5 d))) ((or (= t iters) (< d 0.001))) 0) ((not (= 0 iters))))
+           ((do ((t 0 (+ t 1)) (d w (* 0.5 d))) ((not (and (< t 9) (> d tol)))) 0) ((> w tol)))
+           ((do ((t 0 (+ t 1)) (go #t (> t tol))) ((not go)) 0)                 ())
+           ((do ((t 9 (- t 1))) ((= t 0)) 0)                                    ())
+           ((do ((t 9 (- t 1))) ((> t 0)) 0) #f)
+           ((do ((t 0 (+ t 1))) ((done? t)) 0) #f)
+           ((do ((t (read) (+ t 1))) ((= t 9)) 0) #f)
+           ((do ((t 0 (+ t 1))) ((or (>= t 0) (> w tol))) 0) #f)
+           ((if (> t 0) 1 2) #f))])
+  (unless (equal? (first-round (car c)) (cadr c))
+    (printf "NG: the first round of ~s: ~s\n" (car c) (first-round (car c))) (exit 1)))
+;; .. where it is known what a variable is that the loop does not bind
+(for ([c '((((go . #t)) ((not (>= 0 iters)))) (((go . #f)) #f) (((go . (< 0 q)) (iters . 4)) ((< 0 q))))])
+  (define found (first-round '(do ((t 0 (+ t 1))) ((or (>= t iters) (not go))) (set! go #f)) (car c)))
+  (unless (equal? found (cadr c)) (printf "NG: the first round with ~s: ~s\n" (car c) found) (exit 1)))
+;; .. and a context that reads one element, in a loop that ends by a condition.  Where nobody can say whether that has a round
+;; the element stays where it is; so it does where the test reads one, which may not be there if the loop is not come to.
+(for ([c '((((t 0 (+ t 1))) (>= t iters)                                       ((not (>= 0 iters)) (< 0 q)))
+           (((t 0 (+ t 1)) (d 1.0 (* 0.5 d))) (or (= t iters) (< d 0.001))      ((not (= 0 iters)) (< 0 q)))
+           (((t 0 (+ t 1))) (done? t)                                           ())
+           (((t 0 (+ t 1))) (> t (vector-ref w 0))                              ()))])
+  (define found (tests-of '(* (vector-ref w 0) (array-sum (* (row x j) resid))) (lambda (sweep) `(do ,(car c) (,(cadr c)) (range-for (k q) ,(last sweep))))))
+  (unless (equal? found (caddr c)) (printf "NG: the tests with the loop ~s: ~s\n" (cons 'do c) found) (exit 1)))
+;; .. be it by a variable that a let gives a value first.  In the later rounds of a range-for that is another one.
+;;[ja] 終わりの条件の変数に、ループの外の let が最初の値を与えているとき。range-for の 2 回目からは別の値になりうる。
+(define (until-still sweep) `(do ((t 0 (+ t 1))) ((or (>= t iters) (not go))) (set! go #f) ,(last sweep)))
+(for ([c `((,(lambda (sweep) `(let ((go #t)) ,(until-still sweep)))                    ((not (>= 0 iters))))
+           (,(lambda (sweep) `(let ((go (> (vector-ref w 0) 1.0))) ,(until-still sweep))) ())
+           (,(lambda (sweep) `(let ((go #t)) (range-for (u q) ,(until-still sweep))))  ())
+           (,(lambda (sweep) `(range-for (u q) (let ((go #t)) ,(until-still sweep))))  ((< 0 q) (not (>= 0 iters)))))])
+  (define found (tests-of '(* (vector-ref w 0) (array-sum (* (row x j) resid))) (car c) (seteq 'go)))
+  (unless (equal? found (cadr c)) (printf "NG: the tests with the let of ~s: ~s\n" ((car c) '(0)) found) (exit 1)))
 
 ;; matrix scratch: T tasks share one design matrix; resid is (T n),
 ;; read row-wise in the context and updated row-wise by row-dec!. The

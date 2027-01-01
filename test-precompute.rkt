@@ -172,6 +172,19 @@
            ((and (> j 0) (> (/ 1.0 (vector-ref y 0)) 2.0))))])
   (unless (equal? (candidates (car c)) (cdr c))
     (printf "NG: ~s gives the tables ~s\n" (car c) (candidates (car c))) (exit 1)))
+;; A loop that ends by a condition is one, too: what its rounds and its test ask for again is asked for once, and
+;; what it starts from, or gives back, it does not ask for again.
+(define (candidates-in-do from test step result)
+  (map car (const-candidates `(do ((t 0 (+ t 1)) (go ,from ,step)) ((or (= t iters) ,test) ,result) (range-for (j p) (vector-set! c j go)))
+                             shapes (seteq 't 'j 'c 'go 'm))))
+(define inverse '(/ 1.0 (vector-ref y 0)))
+(for ([c `(((1.0 (< go tol) go 0) ()) ((,inverse (< go tol) go ,inverse) ())
+           ((1.0 (< go tol) ,inverse 0) (,inverse)) ((1.0 (< go (array-sum (* y y))) go 0) ((array-sum (* y y)))))])
+  (unless (equal? (apply candidates-in-do (car c)) (cadr c))
+    (printf "NG: a do with ~s gives the tables ~s\n" (car c) (apply candidates-in-do (car c))) (exit 1)))
+(unless (equal? (const-candidates `(do ((t 0 (+ t 1))) ((>= t iters)) (range-for (j p) (vector-set! c j (array-sum (* (row x j) (row x j)))))) shapes (seteq 't 'j 'c))
+                '(((array-sum (* (row x j) (row x j))))))
+  (printf "NG: the norms in a loop that ends by a condition\n") (exit 1))
 ;; nor is a first round, where the end of the loop is not known at the start
 (unless (null? (const-candidates '(range-for (t m) (vector-set! c t (* (vector-ref c t) (/ 1.0 (vector-ref y 0))))) shapes (seteq 't 'c 'm)))
   (printf "NG: a test that cannot be asked at the start\n") (exit 1))

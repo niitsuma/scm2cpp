@@ -33,7 +33,7 @@
 ;;;; entry uses.
 
 (require (only-in (file "rewrite-incremental.scm") free-symbols pure? pure-heads)
-         (only-in (file "out-of-sight.scm") mentions binders written-in?)
+         (only-in (file "out-of-sight.scm") mentions binders written-in? only-a-value?)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
 (provide collect-fill-defs after-fill inline-normalize normalize-fold elem->vexpr)
@@ -122,13 +122,14 @@
 ;; element variable become slices, invariant factors become scale, +/-
 ;; carry through.  #f whenever a shape outside that language shows up.  DIMS
 ;; are the declared shapes: a row or a column is as long as its axis, so
-;; where n is anything else there is no view.
+;; where n is anything else there is no view.  The factors are evaluated once then, so
+;; they may do nothing but give a value.
 ;;[ja] 要素の式を、長さ n のベクタ全体の式に直す。dims は宣言された形。行や列の長さは軸の長さなので、n がそれと
-;;[ja] 違うとき(軸の一部だけのループ)はベクタの式にならない。
+;;[ja] 違うとき(軸の一部だけのループ)はベクタの式にならない。係数は 1 回しか計算されなくなるので、副作用があってもならない。
 (define (elem->vexpr e i n [dims '()])
   (define (invariant? x) (null? (walk-collect (lambda (y) (eq? y i)) x)))
   (define (whole? v axis) (match (assq v dims) [(list _ (? pair? ns)) (equal? (axis ns) n)] [_ #f]))
-  (let go ([e e])
+  (let go ([e (and (only-a-value? e) e)])
     (match e
       [`(vector-ref ,(? symbol? v) ,idx)
        (let ([c (shift-offset idx i)])

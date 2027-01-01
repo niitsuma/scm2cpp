@@ -96,10 +96,17 @@
   (define ui `(vector-ref ,u ,i))
   (define c (vector-of 'p s))
   (define (summed e) `(let ((,acc 0.0)) ,(count-to i (most-of 'n) `(set! ,acc (+ ,acc ,e))) (vector-set! ,c ,j ,acc)))
+  ;; a factor, which may count how often it is asked for
+  (define (factor x) (if (chance 0.1) `(bump! ,(vector-of l s) ,(index l s) ,(constant)) x))
   (choose
-   [2 (count-to i (most-of l) `(vector-set! ,v ,i ,(pick `(* 0.5 ,ui) `(* ,vi 0.5) `(- ,vi ,ui) `(+ ,ui ,(one-of (scope-scalars s))) `(+ ,vi (* 0.25 ,ui)))))]
+   [2 (count-to i (most-of l) `(vector-set! ,v ,i ,(pick `(* ,(factor 0.5) ,ui) `(* ,vi ,(factor 0.5)) `(- ,vi ,ui) `(+ ,ui ,(one-of (scope-scalars s))) `(+ ,vi (* ,(factor 0.25) ,ui)))))]
    [1 (count-to i l `(vector-set! ,v ,i ,(value 2 (with s #:index (cons i l)))))]
-   [2 (count-to i l `(set! tot (+ tot ,(pick ui `(* 0.5 (* ,vi ,ui)) `(* ,(one-of (scope-scalars s)) ,ui)))))]
+   [2 (count-to i l `(set! tot (+ tot ,(pick ui `(* 0.5 (* ,vi ,ui)) `(* ,(factor (one-of (scope-scalars s))) ,ui)))))]
+   ;; a matrix by one index, all of it or the first elements
+   [1 (let ([xi `(vector-ref x ,i)])
+        (if (chance 0.5)
+            (count-to i (pick 'n 'p '(* p n)) `(vector-set! x ,i ,(pick `(* ,xi 0.5) `(+ ,xi 1.0))))
+            (count-to i l (pick `(vector-set! x ,i (+ ,xi ,ui)) `(set! tot (+ tot (* ,xi ,ui)))))))]
    ;; the norms of X, the products of its rows with a vector, and with each other
    [2 (count-to j (most-of 'p) (summed `(* ,(x-at j i) ,(x-at j i))))]
    [1 (count-to j (most-of 'p) (summed `(* ,(x-at j i) (vector-ref ,(vector-of 'n s) ,i))))]
@@ -179,7 +186,13 @@
 (define (rounds r s d)
   (define (some k) (statements (random k) d s))
   (define (pass) (choose [4 (sweep r 'b s (- d 1))] [2 (sweep r 'c s (- d 1))] [3 (sweep-xk r s (- d 1))]))
-  (define (loop . passes) (count-to (name 't) 'rounds `(begin ,@(some 2) ,@passes ,@(some 2))))
+  ;; the loop over T that goes on until T is END, or stops as soon as a number that is halved is small: it may have no round
+  (define (until t end . ss)
+    (define go (name 'go))
+    (choose [4 (apply count-to t end ss)]
+            [1 `(do ((,t 0 (+ ,t 1))) (,(pick `(>= ,t ,end) `(not (< ,t ,end)))) ,@ss)]
+            [1 `(do ((,t 0 (+ ,t 1)) (,go ,(pick 1.0 1.0 0.125) (* 0.5 ,go))) ((or (= ,t ,end) (< ,go 0.25))) ,@ss)]))
+  (define (loop . passes) (until (name 't) 'rounds `(begin ,@(some 2) ,@passes ,@(some 2))))
   (define (test) `(> ,(value 1 s) ,(constant)))
   (define (again) (let ([i (name 'i)]) (count-to i 'n `(vector-set! ,r ,i ,(pick `(vector-ref y ,i) `(* 0.5 (vector-ref ,r ,i)))))))
   (choose [7 (list (loop (sweep r 'b s (- d 1))))]
@@ -187,7 +200,7 @@
           [2 `(,(loop (pass)) ,@(some 2) ,(loop (pass)))]
           [1 (list `(if ,(test) ,(loop (pass)) ,(loop (pass))))]
           [1 (list (loop `(if ,(test) ,(pass) ,(pass))))]
-          [2 (list (count-to (name 't) 2 (again) (loop (pass))))]))
+          [2 (list (until (name 't) 2 (again) (loop (pass))))]))
 (define (sweep-rows s d)
   (define-values (j a) (values (name 'j) (name 'a)))
   (define read (pick a a a a 0 `(- 1 ,a))) ; the row that the step is made from
@@ -315,6 +328,21 @@
             [1 (list (count! `(row-total ,(vector-of 'n s) ,(pick t 1 `(vector-ref idx 0)) n)))]))
   (apply count-to t 'p (append work (if (chance 0.6) (list (statement 1 s1)) '()))))
 
+;; A vector of the function's own, filled every time round, out of other arrays or what it has in it, and
+;; handed to a function: once, or in a loop that changes it before or after that.
+;;[ja] 関数自身のベクタ。回ごとに、ほかの配列や自分自身から作り直して、関数に渡す。渡すのは 1 度か、ループの中で、
+;;[ja] そこでは前かあとにそのベクタを書き換えることもある。
+(define (remade s)
+  (define-values (t i u v) (values (name 't) (name 'i) (name 'u) (name 'v)))
+  (define-values (vi other) (values `(vector-ref ,v ,i) `(vector-ref ,(vector-of 'n s) ,i)))
+  (define asked (count! `(row-total ,v ,(pick t 1) n)))
+  (define changed (pick `(bump! ,v ,(random N) ,(constant)) `(vector-set! ,v ,u ,(constant)) `(halve! ,v n)))
+  `(let ((,v (make-vector n 1.5)))
+     (with-arrays ((,v (n)))
+       ,(count-to t 'rounds
+                  (count-to i (most-of 'n) `(vector-set! ,v ,i ,(pick other (x-at 1 i) `(- 0.0 ,vi) `(- ,other ,vi) `(* ,vi ,(one-of (scope-scalars s))))))
+                  (choose [2 asked] [1 (count-to u 2 changed asked)] [1 (count-to u 2 asked changed)])))))
+
 (define (kernel f d)
   (define kind (choose [6 'rounds] [1 'sweep] [3 'loops] [3 'rows] [3 'series] [2 'local] [2 'residual]))
   (define odd? (chance 0.5))            ; before and after the loops
@@ -363,6 +391,7 @@
      (let ((tot 0.0) (aux 1.0) ,@(if own? '((s (make-vector n 0.0))) '()) ,@own-arrays)
        ,@(if own? (list (count-to 'i 'n '(vector-set! s i (vector-ref y i)))) '())
        ,@(if (chance 0.4) (list (repeated s1)) '())
+       ,@(if (chance 0.15) (list (remade s1)) '())
        ,@(if (chance 0.2) (statements 1 d s) '())
        ,place
        ,@(if (chance 0.6) (statements 2 d s) '())

@@ -239,7 +239,9 @@
 
 ;; The nearest statement before J in SS that is a fill of A covering
 ;; one of A's declarations, with nothing from it up to and including
-;; SS[J] writing what it reads: (values fill-stmt parsed adims) or #f.
+;; SS[J] writing A or what the fill reads, which is not A itself: (values fill-stmt parsed adims) or #f.
+;;[ja] 文の並び ss の j 番目より前で、a の全体を埋める最も近い文。その文から ss[j] まで(ss[j] も含む)に、a や、埋める値のもとが
+;;[ja] 書き換わらず、埋める値が a 自身から作られてもいないときに限る。
 (define (find-fill a ss j decls-of-a writes?)
   (let loop ([f (- j 1)])
     (cond
@@ -249,16 +251,12 @@
             (define adims (for/or ([d decls-of-a]) (and (fill-covers? fp d) d)))
             (define vars (map car (cadddr fp)))
             (define reads (remove* vars (remove-duplicates
-                                         (append (list a) (symbols-of (cadr fp)) (symbols-of (caddr fp))
+                                         (append (symbols-of (cadr fp)) (symbols-of (caddr fp))
                                                  (append-map (lambda (l) (symbols-of (cdr l))) (cadddr fp))))))
             (define after `(begin ,@(for/list ([b (in-range (+ f 1) (+ j 1))]) (list-ref ss b))))
             (define w (variant-set after writes?))
-            (if (and adims (not (for/or ([v reads]) (and (not (eq? v a)) (or (set-member? w v) (written-in? after v)))))
-                     (not (changed-out-of-sight? a))
-                     ;; a itself only by the statements before the use
-                     (not (set-member? (variant-set `(begin ,@(for/list ([b (in-range (+ f 1) j)]) (list-ref ss b)))
-                                                    writes?)
-                                       a)))
+            (if (and adims (not (memq a reads)) (not (for/or ([v (cons a reads)]) (or (set-member? w v) (written-in? after v))))
+                     (not (changed-out-of-sight? a)))
                 (values (list-ref ss f) fp adims)
                 (values #f #f #f)))]
       [else (loop (- f 1))])))
