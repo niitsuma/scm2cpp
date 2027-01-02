@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=531 FAIL=0 (451 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=536 FAIL=0 (454 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -377,7 +377,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=531 FAIL=0 (451 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=536 FAIL=0 (454 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -616,14 +616,21 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    `tools/random-programs.rkt --kind kernels --mode derive` looks for the one
    that does not.
    The loop nests the differencing hoists are folded to contractions
-   (`fold-matmul` in `rewrite-derive.scm`, one rule: a nest of
+   (`fold-matmul` in `rewrite-products.scm`, one rule: a nest of
    `range-for`s around a dot product of two views, or around a fiber
    update by a scaled view, becomes `(contract (k ..) (i ..) (a la ..)
    (b lb ..))` -- numpy's einsum, every index named on the axis it
    runs over, with one more operand for each vector of weights; `(row a j ..)` puts the summed index last, `(col a j ..)`
    first). The Gram, the memo build and the restore of every kernel,
    at any rank and with the operands cut either way, are the same
-   rule. `array-macros.scm` expands a contraction to its nest (the
+   rule.  A contraction has places for arrays only.  So a number that all terms
+   of a sum have goes behind it, but not in an array of the program's own under
+   `--derive` alone, whose elements are those of the loops to the last digit
+   (`digits?`); and an operand that is made of a row, a row without its mean
+   say, is written down in a matrix first (`operand-table`, `operand` in the
+   log; `probe/derive-operands.scm`): in front of the loops as long as nothing
+   there changes what it is made of (`still-good?`), not under `--cost memory`,
+   and only where a product loops over more than the operand itself. `array-macros.scm` expands a contraction to its nest (the
    Gram to the upper triangle plus mirror); `matmul` is its two-index
    sugar for hand-written kernels. `--blas` / `--cublas`
    (`rewrite-blas.scm`, run when `SCM2CPP_BLAS` is set on the source with

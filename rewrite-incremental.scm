@@ -62,7 +62,7 @@
                   factors quotient-of same-value? amount-and-direction multiples one-number? extent-of))
 (provide incrementalize degree linear-part rest-part
          ;; analysis helpers, shared with rewrite-precompute.scm
-         coordinates free-symbols pure? pure-heads may-not-run? first-round bound-to unchanged parts-in tests-for-early axis-length
+         coordinates free-symbols pure? pure-heads may-not-run? first-round bound-to unchanged parts-in tests-for-early read-inside? axis-length
          directions-in)
 
 ;; ---------------- facts about the sweep ----------------

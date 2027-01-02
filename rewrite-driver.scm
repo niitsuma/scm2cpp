@@ -46,7 +46,7 @@
 
 (provide derive-fixpoint/log
          try-differencing try-merge try-precompute try-entry try-prefix try-lower try-dead-fill
-         speculation-ok? counts)
+         speculation-ok? memory-objective? counts)
 
 (define (walk-sites e)
   (let loop ([e e] [acc '()])

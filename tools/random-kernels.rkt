@@ -13,7 +13,8 @@
 ;;;; or where a vector is made, or all of them in an arm of a test or in a loop.  There may be two
 ;;;; sweeps: in one loop or in two, in the arms of a test, along one matrix or two, and a loop that
 ;;;; starts them again from Y.  The elements of the scratch may have weights, or be what is missing
-;;;; from a vector, and the rows means that are taken off.  All of the scratch may be multiplied by a
+;;;; from a vector, and what a step goes along is not always the row: it may be without its mean, over a
+;;;; number of its own, or squared.  All of the scratch may be multiplied by a
 ;;;; number, between two sweeps or in a step.
 ;;;;
 ;;;; The sizes are small, P below N, for the derived branch to be the one that
@@ -24,8 +25,9 @@
 ;;[ja] 導出される関数も多く残るように、半分の関数にはそうした文がなく、残りの多くもループの中には置かない。
 ;;[ja] 配列の形を、ループのまわりか、ベクトルを作る場所だけで、または条件の枝やループの中で宣言する関数もある。
 ;;[ja] 掃引は 2 つのこともある: 1 つのループの中、続けて 2 つのループ、条件の 2 つの枝、1 つまたは 2 つの行列に沿って、
-;;[ja] さらに y からやり直す外側のループの中。作業配列の要素に重みがあること、あるベクトルとの差として使われること、行から平均を引く
-;;[ja] こともある。作業配列の全体を、掃引のあいだや 1 歩の中で定数倍することもある。
+;;[ja] さらに y からやり直す外側のループの中。作業配列の要素に重みがあること、あるベクトルとの差として使われることもある。1 歩が沿う
+;;[ja] のは行そのものとは限らず、平均を引いた行、行ごとの数で割った行、2 乗した行のこともある。作業配列の全体を、掃引のあいだや
+;;[ja] 1 歩の中で定数倍することもある。
 ;;[ja] 大きさは P < N(導出した側の枝が動く)で、値は足す順序によらず正確に求まるものにしてある。
 
 (require "random-choice.rkt")
@@ -117,9 +119,12 @@
    ;; the norms of X, the products of its rows with a vector, and with each other
    [2 (count-to j (most-of 'p) (summed `(* ,(x-at j i) ,(x-at j i))))]
    [1 (count-to j (most-of 'p) (summed `(* ,(x-at j i) (vector-ref ,(vector-of 'n s) ,i))))]
-   [1 (let ([k (name 'k)])
+   [1 (let* ([k (name 'k)]
+             [m (vector-of 'p s)]       ; numbers of the rows, their means, say
+             [at (choose [3 x-at] [2 (lambda (j i) `(- ,(x-at j i) (vector-ref ,m ,j)))] [1 (lambda (j i) `(* (vector-ref ,m ,j) ,(x-at j i)))])]
+             [term (choose [4 `(* ,(at j i) ,(at k i))] [1 `(* ,(x-at j i) ,(at k i))] [1 `(* 0.5 (* ,(at j i) ,(at k i)))])])
         (count-to j (most-of 'p) (count-to k (most-of 'p) `(let ((,acc 0.0))
-                                         ,(count-to i 'n `(set! ,acc (+ ,acc (* ,(x-at j i) ,(x-at k i)))))
+                                         ,(count-to i 'n `(set! ,acc (+ ,acc ,term)))
                                          (vector-set! g (+ (* ,j p) ,k) ,acc)))))]
    ;; the norms and the products of the same rows, which IDX may name, one after the other; the products where one may not come to them
    ;;[ja] 同じ行(番号が idx にあることもある)のノルムと積の表を続けて作る。積のほうは、通らないかもしれない場所で作ることもある。
@@ -218,7 +223,14 @@
 (define (weighing j s row-at)
   (define v (vector-of 'n s))
   (define w (if (and row-at (chance 0.6)) row-at (lambda (i) `(vector-ref ,v ,i))))
-  (define mean `(vector-ref ,(pick 'b 'c 'c 'c) ,j))
+  ;; the element X of row J as one of another row, by numbers of row J alone
+  (define number `(vector-ref ,(pick 'b 'c 'c 'c) ,j))
+  (define over (pick 2.0 4.0 0.5 `(+ 1.0 (abs ,number))))
+  (define other (choose [3 (lambda (x) `(- ,x ,number))]
+                        [2 (lambda (x) `(/ (- ,x ,number) ,over))]
+                        [1 (lambda (x) `(/ ,x ,over))]
+                        [1 (lambda (x) `(* ,number ,x))]
+                        [1 (lambda (x) `(* ,x ,x))]))
   (define (plain x r i) (pick `(* ,x ,r) `(* ,x ,r) `(* ,r ,x)))
   (define (row x i) x)
   (choose [12 (values plain row #f)]
@@ -226,7 +238,8 @@
           [2 (values plain (lambda (x i) (pick `(* ,(w i) ,x) `(* ,x ,(w i)))) #f)]
           [1 (values (lambda (x r i) `(/ (* ,x ,r) (+ 1.0 (* ,(w i) ,(w i))))) row #f)]
           [1 (values (lambda (x r i) (pick `(* ,x (- ,(w i) ,r)) `(* ,x (* 0.5 (- ,(w i) ,r))))) row #t)]
-          [1 (values (lambda (x r i) `(* (- ,x ,mean) ,r)) (pick row (lambda (x i) `(- ,x ,mean))) #f)]))
+          [1 (values (lambda (x r i) (pick `(* 2.0 (* ,x ,r)) `(* ,x ,(pick 2.0 0.5) ,r))) row #f)]
+          [3 (values (lambda (x r i) (pick `(* ,(other x) ,r) `(* ,r ,(other x)) `(* 0.5 (* ,(other x) ,r)))) (pick row (lambda (x i) (other x)) (lambda (x i) (other x))) #f)]))
 ;; A step that is none of the coordinates': the scratch moves by one number, an intercept, or along a vector, or a row
 ;; that is always the same.
 ;;[ja] 座標とは別の 1 歩。作業配列の全要素を同じ数だけ動かす(切片)か、決まったベクトルや決まった行に沿って動かす。

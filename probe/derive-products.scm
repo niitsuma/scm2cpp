@@ -131,6 +131,33 @@
     (vector-set! t q (two-of g (* m m))))
   0)
 
+;; the covariances of the rows of X, M being their means, beside a descent along these rows: for that the rows without
+;; their means are written down in a table (derive-operands.scm), and G is made of it as well
+(define (covariances g x r b m rounds n p)
+  (with-arrays ((g (p p)) (x (p n)) (r (n)) (b (p)) (m (p)))
+    (do ((j 0 (+ j 1))) ((= j p))
+      (do ((k 0 (+ k 1))) ((= k p))
+        (let ((s 0.0))
+          (do ((i 0 (+ i 1))) ((= i n))
+            (set! s (+ s (* (- (vector-ref x (+ (* j n) i)) (vector-ref m j)) (- (vector-ref x (+ (* k n) i)) (vector-ref m k))))))
+          (vector-set! g (+ (* j p) k) s))))
+    (do ((t 0 (+ t 1))) ((= t rounds))
+      (do ((j 0 (+ j 1))) ((= j p))
+        (let ((rho 0.0))
+          (do ((i 0 (+ i 1))) ((= i n)) (set! rho (+ rho (* (- (vector-ref x (+ (* j n) i)) (vector-ref m j)) (vector-ref r i)))))
+          (vector-set! b j (+ (vector-ref b j) (* 0.0001 rho)))
+          (do ((i 0 (+ i 1))) ((= i n))
+            (vector-set! r i (- (vector-ref r i) (* (* 0.0001 rho) (- (vector-ref x (+ (* j n) i)) (vector-ref m j)))))))))
+    0))
+(define (covariances-by-hand g x m n p)
+  (do ((j 0 (+ j 1))) ((= j p))
+    (do ((k 0 (+ k 1))) ((= k p))
+      (let ((s 0.0))
+        (do ((i 0 (+ i 1))) ((= i n))
+          (set! s (+ s (* (- (vector-ref x (+ (* j n) i)) (vector-ref m j)) (- (vector-ref x (+ (* k n) i)) (vector-ref m k))))))
+        (vector-set! g (+ (* j p) k) s))))
+  0)
+
 (define (of-size m n k)
   (let ((a (make-vector (* m k) 0.0)) (u (make-vector (* k m) 0.0)) (b (make-vector (* k n) 0.0)) (v (make-vector (* n k) 0.0))
         (w (make-vector k 0.0)) (y (make-vector (* m n) 0.0)) (z (make-vector (* m n) 0.0))
@@ -148,6 +175,7 @@
       (in-rounds s y a v w m n k r) (in-a-round t a w m k r)
       (rounds-by-hand s2 t2 z h a v w (make-vector k 0.0) m n k r)
       (show-differing s s2 9) (show-differing t t2 9))
+    (covariances g a w (make-vector m 0.0) c 5 k m) (covariances-by-hand h a c2 k m) (show-differing g h (* m m))
     (newline)))
 
 ;; the vector that is written is one of the operands, by another name: the loops read what they have written

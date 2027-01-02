@@ -648,14 +648,17 @@ kernel_shows() {   # what the translator's log and the C++ must show
         derive-spellings)
             [ $round = plain ] || need "a spelling is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 12 ] || return;;
         matmul|derive-products)
-            case $probe-$round in matmul-derive) n=26;; *-derive) n=19;; *-omp) n=20;; *) n=0;; esac
+            case $probe-$round in matmul-derive) n=26;; *-derive) n=21;; *-omp) n=22;; *) n=0;; esac
             need "other products are calls of scm2cpp-loops.hpp" [ "$(grep -o 'scm2cpp::loops::' "$f.hpp" | wc -l)" = $n ] || return;;
         derive-sweeps)
             [ $round = plain ] || need "a sweep is not derived" [ "$(grep '^derive: ' "$f.log" | grep -o differencing | wc -l)" = 9 ] || return
             [ $round = plain ] || need "a table is made again" [ "$(grep -c '^derive: \(path\|halved\): .* precompute merge ' "$f.log")" = 2 ] || return;;
-        derive-steps|derive-weights|derive-scaled)
-            case $probe in derive-steps) n=8;; derive-weights) n=9;; *) n=7;; esac
-            [ $round = plain ] || need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = $n ] || return;;
+        derive-steps|derive-weights|derive-scaled|derive-operands)
+            case $probe in derive-steps|derive-operands) n=8;; derive-weights) n=9;; *) n=7;; esac
+            [ $round = plain ] && return
+            need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = $n ] || return
+            [ $probe != derive-operands ] || need "a product is not one call" \
+                [ "$(grep -oE 'scm2cpp::(loops::|blas_)(gemm|gemv|syrk)\(' "$f.hpp" | wc -l)" = 25 ] || return;;
         changepoint)
             n=5; [ $round = tables ] || n=0
             need "the sums are not table reads under -I alone" [ "$(grep -c '^range-fold: ' "$f.log")" = $n ] || return;;
@@ -808,6 +811,10 @@ kernel derive-weights "plain derive blas cublas" 'in-product: raise differencing
 # All of the scratch times a number, by itself or in one statement with a step: weights that decay, a step back
 # into a ball, a gradient that has the vector itself in it.
 kernel derive-scaled "plain derive blas cublas" 'by-margins: raise differencing matmul guard$'
+# Along rows that are made of others: without their means and over their deviations, squared, the difference of
+# two; for several targets, or with means that are others in every outer round.  Each is written down in a table,
+# and no product stays a nest of loops: 25 calls in eight functions.
+kernel derive-operands "plain derive omp blas cublas" 'standardised: raise differencing precompute merge operand matmul guard$'
 
 # ---- the -M wrappers, from Python ----
 # The Python path runs where numpy is: the moving-average covariance
