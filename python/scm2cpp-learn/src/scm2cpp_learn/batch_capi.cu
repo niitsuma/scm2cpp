@@ -53,6 +53,7 @@ extern "C" int scm2cpp_batch_descend(const double* g, int n_grams,
   double *dg = 0, *dc = 0, *db = 0, *dp = 0, *dl = 0;
   cudaError_t e = cudaSuccess;
   #define TRY(call) do { e = (call); if (e != cudaSuccess) goto done; } while (0)
+  cudaGetLastError();  // an earlier call's failure is not this one's
   TRY(cudaMalloc(&dg, gsz));
   TRY(cudaMalloc(&dc, bsz));
   TRY(cudaMalloc(&db, bsz));
@@ -66,6 +67,10 @@ extern "C" int scm2cpp_batch_descend(const double* g, int n_grams,
   scm2cpp_batch_kernel<<<(batch + 127) / 128, 128>>>(
       dg, g_stride, dc, db, dp, dl, l1_ratio, cap, chunk, tol, nobs, p,
       batch);
+  // a launch that is refused (the library has no code that this device or
+  // its driver takes) is told here only: what follows would succeed, and
+  // beta would come back as it was sent
+  TRY(cudaGetLastError());
   TRY(cudaDeviceSynchronize());
   TRY(cudaMemcpy(beta, db, bsz, cudaMemcpyDeviceToHost));
   TRY(cudaMemcpy(c, dc, bsz, cudaMemcpyDeviceToHost));
@@ -384,6 +389,7 @@ extern "C" int scm2cpp_cv_descend(const double* g, int n_grams, double* c,
   size_t gsz = g_stride * sizeof(double) * (size_t)n_grams;
   size_t bsz = (size_t)batch * width * sizeof(double);
   int block = 0;
+  cudaGetLastError();  // an earlier call's failure is not this one's
   TRY(cudaGetDevice(&dev));
   TRY(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin,
                              dev));

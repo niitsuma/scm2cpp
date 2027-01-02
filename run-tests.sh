@@ -787,6 +787,10 @@ kernel sparse "plain omp"             # A'A from CSR and CSC in blocks of rows, 
 kernel dtw plain                      # dynamic time warping: the cost matrix whole and packed over a window, the
                                       # warp path, the window of the multi-grid solver; each line is what the
                                       # dtw of the darts library gives
+kernel moving-averages "plain omp"    # what scm2cpp-tfs does with a series: Gram matrix, products with the target
+                                      # and fitted values of a design of moving averages, rolling sum, deviation,
+                                      # minimum and maximum, each against its definition, for prices, for values
+                                      # of 2^40 in front of the windows or among them, and for a NaN
 kernel changepoint "plain tables"     # change points under the least-squares cost: the segmentation of least
                                       # penalised cost and binary segmentation, the cost written as sums over the
                                       # segment; -I must turn the five sums into reads of running-sum tables

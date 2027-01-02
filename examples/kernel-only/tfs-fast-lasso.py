@@ -12,9 +12,9 @@ them in place: nothing is copied at the boundary, and an array a
 function writes comes back written.
 
 The class below is the whole point of the covariance route.  The design
-matrix is never formed: build_S turns the base series into lag sums,
-build_P into cross-products with the target, and build_G assembles the
-Gram matrix and the initial correlations from those.  Everything after
+matrix is never formed: build_G makes the Gram matrix from the series,
+adding up its lagged products along both windows, and build_c the
+initial correlations from the series and the target.  Everything after
 that costs O(p) per coordinate rather than O(n), so a whole
 regularization path is cheap once the Gram matrix exists -- and because
 cov_descend resumes exactly where it left off, the path can be walked
@@ -40,21 +40,16 @@ class TemporalLasso:
     """
 
     def __init__(self, series, wmax, nobs):
-        self.wmax, self.nobs, self.p = wmax, nobs, wmax
-        ps = np.ascontiguousarray(np.cumsum(series, dtype=np.float64))
-        self.ps, self.n = ps, ps.size
-        self._s = np.zeros((wmax + 1) * (wmax + 1))
-        self._pv = np.zeros(wmax + 1)
+        self.nobs, self.p = nobs, wmax
+        self.x = np.ascontiguousarray(series, dtype=np.float64)
         self.g = np.zeros(self.p * self.p)
         self.c0 = np.zeros(self.p)
-        lc.build_S(ps, self._s, np.zeros(self.n), np.zeros(self.n + 1),
-                   self.n, nobs, wmax)
+        lc.build_G(self.x, self.g, nobs, wmax)
 
     def fit_path(self, y, lambdas, tol=1e-8, chunk=20, cap=100000):
         """Coefficients for each lambda, warm-started down the path."""
-        lc.build_P(self.ps, np.ascontiguousarray(y, dtype=np.float64),
-                   self._pv, self.nobs, self.wmax)
-        lc.build_G(self._s, self._pv, self.g, self.c0, self.wmax, self.p)
+        lc.build_c(self.x, np.ascontiguousarray(y, dtype=np.float64),
+                   self.c0, self.nobs, self.p)
         beta, c = np.zeros(self.p), self.c0.copy()
         out = np.empty((len(lambdas), self.p))
         for i, lam in enumerate(lambdas):

@@ -11,6 +11,6 @@
 #include <vector>
 #include <algorithm>
 
-extern "C" int scm2cpp_tfs_predict(double* ps, double* beta, double* yhat, int nobs, int wmax, int p) {
-  return tfs_predict(ps, beta, yhat, nobs, wmax, p);
+extern "C" std::int64_t scm2cpp_tfs_predict(double* x, double* beta, double* yhat, std::int64_t nobs, std::int64_t wmax, std::int64_t p) {
+  return tfs_predict(x, beta, yhat, nobs, wmax, p);
 }

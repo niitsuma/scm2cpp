@@ -457,10 +457,10 @@ Array arguments are passed as pointers into the caller's numpy buffers
 -- the parameters are `scm2cpp::span` views -- so the kernel reads and
 writes them in place and nothing is copied at the boundary.
 
-`examples/kernel-only/tfs-fast-lasso.py` wraps four of the generated
-functions in a small class.  The design matrix is never formed: `build_S` turns
-the base series into lag sums, `build_P` into cross-products with the
-target, `build_G` assembles the Gram matrix, and `cov_descend` then
+`examples/kernel-only/tfs-fast-lasso.py` wraps three of the generated
+functions in a small class.  The design matrix is never formed: `build_G` makes
+the Gram matrix from the base series, `build_c` the cross-products with the
+target, and `cov_descend` then
 costs O(p) per coordinate instead of O(n).  Because the descent resumes
 exactly where it stopped, a whole regularization path is walked warm,
 each lambda starting from the previous solution:

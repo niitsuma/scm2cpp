@@ -5,16 +5,13 @@ from sklearn.linear_model import Lasso
 
 def tfs_lasso(x, wmax, nobs, sweeps, lam):
     """Raw series to coefficients; the design matrix is never formed."""
-    ps = np.ascontiguousarray(np.cumsum(x)); n = ps.size
-    p = wmax
-    s  = np.zeros((wmax+1)*(wmax+1)); q = np.zeros(n); cs = np.zeros(n+1)
-    pv = np.zeros(wmax+1); g = np.zeros(p*p); c = np.zeros(p); beta = np.zeros(p)
+    ps = np.cumsum(x); p = wmax
+    g = np.zeros(p*p); c = np.zeros(p); beta = np.zeros(p)
     t = wmax+np.arange(nobs); ws = np.arange(1,wmax+1)
     X = np.stack([(ps[t]-ps[t-w])/w for w in ws],axis=1)   # only to build y
     y = np.ascontiguousarray(2.0*X[:,4]-1.5*X[:,19]); del X
-    lc.build_S(ps, s, q, cs, n, nobs, wmax)
-    lc.build_P(ps, y, pv, nobs, wmax)
-    lc.build_G(s, pv, g, c, wmax, p)
+    lc.build_G(x, g, nobs, wmax)
+    lc.build_c(x, y, c, nobs, wmax)
     lc.cov_descend(g, c, beta, lam, sweeps, nobs, p)
     return beta, y
 

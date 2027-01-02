@@ -11,9 +11,9 @@
 #include <vector>
 #include <algorithm>
 
-extern "C" int scm2cpp_rolling_min(double* x, int* q, double* out, int n, int w) {
+extern "C" std::int64_t scm2cpp_rolling_min(double* x, int* q, double* out, std::int64_t n, std::int64_t w) {
   return rolling_min(x, q, out, n, w);
 }
-extern "C" int scm2cpp_rolling_max(double* x, int* q, double* out, int n, int w) {
+extern "C" std::int64_t scm2cpp_rolling_max(double* x, int* q, double* out, std::int64_t n, std::int64_t w) {
   return rolling_max(x, q, out, n, w);
 }

@@ -4,15 +4,19 @@ Feature j is the mean of the last j+1 observations, for j in
 0..wmax-1.  The matrix that would hold those features is never formed,
 at any step:
 
-* the Gram matrix comes from the series' prefix sums in O(n p) time,
-  where forming X and multiplying it out would cost O(n p^2) time and
-  O(n p) space;
+* the Gram matrix comes from the series itself, its products with its
+  own past added up along both windows, in O(n p) time, where forming X
+  and multiplying it out would cost O(n p^2) time and O(n p) space;
 * the descent then costs O(p) per coordinate instead of O(n), and is
   exactly resumable, so a path is walked warm and a grid of lambdas
   goes to a GPU at once;
-* prediction reads window means straight off the prefix sums, skipping
-  every window the penalty dropped -- a sparse fit predicts in time
-  proportional to its own support rather than to p.
+* prediction weighs the last values of the series by the coefficients of
+  the windows that reach them, one pass over the rows for each, as far
+  back as the longest window the fit kept.
+
+Nothing is subtracted on the way, so the answers have the digits that an
+explicit X would give them, for prices that wander far from zero and for
+long series as well.
 
     from scm2cpp_tfs import TemporalLasso
 
@@ -33,6 +37,7 @@ from ._generated import _autocov_loader as _ac
 from ._generated import _lasso_cov_loader as _cov
 from ._generated import _levinson_loader as _lev
 from ._generated import _rolling_minmax_loader as _roll
+from ._generated import _rolling_sums_loader as _sums
 from ._generated import _tfs_predict_loader as _pred
 from ._libfind import load_batch_lib
 
@@ -40,7 +45,7 @@ __all__ = ["TemporalLasso", "TemporalRidge", "TemporalAR",
            "TemporalLogistic", "TemporalGroupLasso", "cuda_available",
            "rolling_min", "rolling_max", "rolling_sum",
            "rolling_mean", "rolling_std"]
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 _BATCH = load_batch_lib()
 _DP = ctypes.POINTER(ctypes.c_double)
@@ -62,7 +67,7 @@ def _scale(beta):
 
 
 def cuda_available():
-    """True when the GPU batch path was built and a device answers."""
+    """True when the GPU batch path was built and a device runs it."""
     if _BATCH is None:
         return False
     g, c, b = np.ones(1), np.zeros(1), np.zeros(1)
@@ -76,14 +81,14 @@ def cuda_available():
 class TemporalLasso:
     """Lasso over the moving averages of one series.
 
-    Construct once per series -- the lag sums are built here, and they
-    do not depend on the target -- then fit as many targets and
+    Construct once per series -- the Gram matrix is built here, and it
+    does not depend on the target -- then fit as many targets and
     lambdas as you like.
 
     Parameters
     ----------
     series : array of length at least wmax + nobs
-        The base sequence.  Only its prefix sums are kept.
+        The base sequence.  A copy is kept.
     wmax : int
         The longest candidate window, and so the number of features.
     nobs : int
@@ -95,36 +100,31 @@ class TemporalLasso:
 
     def __init__(self, series, wmax, nobs):
         series = np.ascontiguousarray(series, dtype=np.float64)
+        if wmax < 1 or nobs < 1:
+            raise ValueError(f"wmax = {wmax} and nobs = {nobs}; each has to "
+                             "be 1 or more")
         if series.size < wmax + nobs:
             raise ValueError(
                 f"series has {series.size} points; wmax + nobs = "
                 f"{wmax + nobs} are needed")
         self.wmax, self.nobs, self.p = int(wmax), int(nobs), int(wmax)
-        self.ps = np.ascontiguousarray(np.cumsum(series))
-        self.n = self.ps.size
-        self._s = np.zeros((self.wmax + 1) * (self.wmax + 1))
-        self._pv = np.zeros(self.wmax + 1)
+        self.x, self.n = series.copy(), series.size
         self.g = np.zeros(self.p * self.p)
         self.c0 = np.zeros(self.p)
-        self._for = None
-        _cov.build_S(self.ps, self._s, np.zeros(self.n),
-                     np.zeros(self.n + 1), self.n, self.nobs, self.wmax)
+        self._y = None            # the target that c0 is for
+        _cov.build_G(self.x, self.g, self.nobs, self.wmax)
 
     # ------------------------- target-dependent -------------------------
 
     def _prepare(self, y):
-        """Cross-products and the Gram matrix, rebuilt only for a new y."""
+        """The cross-products with y, made again only for a new one."""
         y = np.ascontiguousarray(y, dtype=np.float64)
         if y.size != self.nobs:
             raise ValueError(f"y has {y.size} rows; nobs = {self.nobs}")
-        key = (y.__array_interface__["data"][0], float(y.sum()))
-        if self._for != key:
-            _cov.build_P(self.ps, y, self._pv, self.nobs, self.wmax)
-            _cov.build_G(self._s, self._pv, self.g, self.c0,
-                         self.wmax, self.p)
-            self._for = key
+        if self._y is None or not np.array_equal(self._y, y):
+            _cov.build_c(self.x, y, self.c0, self.nobs, self.wmax)
+            self._y = y.copy()
         return y
-
 
     # ------------------------- choosing lambdas -------------------------
 
@@ -244,16 +244,13 @@ class TemporalLasso:
         resid = y - fitted
         n = self.nobs
         n_blocks = int(np.ceil(n / L))
-        w = np.arange(1, self.p + 1, dtype=np.float64)
         corrs = np.empty((B, self.p))
         for b in range(B):
             starts = rng.integers(0, n, size=n_blocks)
             idx = (starts[:, None] + np.arange(L)[None, :]).ravel() % n
             ystar = fitted + resid[idx[:n]]
-            _cov.build_P(self.ps, np.ascontiguousarray(ystar),
-                         self._pv, n, self.wmax)
-            corrs[b] = (self._pv[0] - self._pv[1:]) / w
-        self._for = None          # _pv was clobbered; drop the cache
+            _cov.build_c(self.x, np.ascontiguousarray(ystar), corrs[b],
+                         n, self.wmax)
         import ctypes
         betas = np.zeros((B, self.p))
         c = np.ascontiguousarray(corrs)
@@ -285,17 +282,17 @@ class TemporalLasso:
     # --------------------------- using a fit ---------------------------
 
     def predict(self, beta):
-        """Fitted values, read off the prefix sums.
+        """Fitted values, off the series.
 
-        Costs one pass over the rows times the number of windows the
-        fit actually kept, so a sparse solution is cheap; no design
-        matrix is formed here either.
+        Costs one pass over the rows for each place that the longest
+        window of the fit reaches back; no design matrix is formed here
+        either.
         """
         beta = np.ascontiguousarray(beta, dtype=np.float64)
         if beta.size != self.p:
             raise ValueError(f"beta has {beta.size} entries; p = {self.p}")
         yhat = np.zeros(self.nobs)
-        _pred.tfs_predict(self.ps, beta, yhat, self.nobs, self.wmax, self.p)
+        _pred.tfs_predict(self.x, beta, yhat, self.nobs, self.wmax, self.p)
         return yhat
 
     def score(self, y, beta):
@@ -433,9 +430,9 @@ class TemporalRidge:
     """Ridge over the moving averages of one series.
 
     The same design-free construction as TemporalLasso -- the Gram
-    matrix comes from the series' prefix sums in O(n p) -- followed by
-    the closed-form ridge solve: one eigendecomposition, then O(p^2)
-    per alpha.  The objective matches scikit-learn's ``Ridge`` with
+    matrix comes from the series in O(n p) -- followed by the
+    closed-form ridge solve: one eigendecomposition, then O(p^2) per
+    alpha.  The objective matches scikit-learn's ``Ridge`` with
     ``fit_intercept=False``.
     """
 
@@ -447,9 +444,9 @@ class TemporalRidge:
 
     def _solver(self, y):
         self._t._prepare(y)
-        if self._for != self._t._for:
+        if self._for is not self._t._y:
             self._ridge = CovRidge(gram=self._t.g, corr=self._t.c0)
-            self._for = self._t._for
+            self._for = self._t._y
         return self._ridge
 
     def alpha_grid(self, y, num=100, eps=1e-6):
@@ -465,7 +462,7 @@ class TemporalRidge:
         return self._solver(y).fit_path(alphas)
 
     def predict(self, beta):
-        """Fitted values off the prefix sums; no design matrix."""
+        """Fitted values off the series; no design matrix."""
         return self._t.predict(beta)
 
     def score(self, y, beta):
@@ -584,33 +581,26 @@ class TemporalLogistic:
 
     The same objective and majorization as ``scm2cpp_learn``'s
     CovLogistic, with every pass design-free: the fixed quadratic
-    G/4 comes from the prefix-sum Gram construction, eta = X beta is
-    the prediction kernel reading window means off the prefix sums,
-    and the gradient X'(y - mu) is the cross-product builder applied
-    to the current residual y - mu.  Nothing ever forms X.
+    G/4 comes from TemporalLasso's Gram matrix, eta = X beta is its
+    prediction, and the gradient X'(y - mu) is the cross-product
+    builder applied to the current residual y - mu.  Nothing ever
+    forms X.
     """
 
     def __init__(self, series, wmax, nobs):
         self._t = TemporalLasso(series, wmax, nobs)
         self.wmax, self.nobs, self.p = self._t.wmax, self._t.nobs, self._t.p
-        t = self._t
-        # the y-independent half: S once, then G via a zero target
-        # (build_G also assembles c, discarded here)
-        zero = np.zeros(nobs)
-        _cov.build_P(t.ps, zero, t._pv, t.nobs, t.wmax)
-        _cov.build_G(t._s, t._pv, t.g, t.c0, t.wmax, t.p)
-        self.g4 = np.ascontiguousarray(t.g / 4.0)
+        self.g4 = np.ascontiguousarray(self._t.g / 4.0)
 
     def _corr(self, v):
-        """X'v off the prefix sums: the build_P family, then assembly."""
-        t = self._t
-        _cov.build_P(t.ps, np.ascontiguousarray(v, dtype=np.float64),
-                     t._pv, t.nobs, t.wmax)
-        w = np.arange(1, self.p + 1, dtype=np.float64)
-        return (t._pv[0] - t._pv[1:]) / w
+        """X'v, off the series."""
+        c = np.empty(self.p)
+        _cov.build_c(self._t.x, np.ascontiguousarray(v, dtype=np.float64), c,
+                     self.nobs, self.wmax)
+        return c
 
     def predict_link(self, beta):
-        """eta = X beta, read off the prefix sums."""
+        """eta = X beta, off the series."""
         return self._t.predict(beta)
 
     def predict_proba(self, beta):
@@ -673,12 +663,11 @@ class TemporalLogistic:
 # ----------------------- rolling statistics -----------------------
 #
 # Statistics of every window of a series, for one window length or a
-# whole batch of them at once.  Sum, mean and std ride prefix sums --
-# a numpy one-liner each, stated as such -- while min and max use the
-# translated monotone-deque kernel, O(n) per window where re-scanning
-# costs O(n w).  Output follows pandas: same length as the input,
-# NaN over the first w-1 rows; a list of windows gives one row per
-# window.
+# whole batch of them at once, by translated kernels that take O(n) per
+# window length where re-scanning costs O(n w): a monotone deque for min
+# and max, two running sums that meet inside the window for sum, mean
+# and std.  Output follows pandas: same length as the input, NaN over
+# the first w-1 rows; a list of windows gives one row per window.
 
 def _as_windows(windows):
     if np.isscalar(windows):
@@ -694,17 +683,19 @@ def _check(x, ws):
     return x
 
 
-def _minmax(fn, x, windows):
+def _rolling(x, windows, statistic):
+    """statistic(x, out, n, w), which fills the complete windows of out."""
     ws, single = _as_windows(windows)
     x = _check(x, ws)
-    n = x.size
-    q = np.zeros(n, dtype=np.int32)
-    out = np.full((len(ws), n), np.nan)
-    for k, w in enumerate(ws):
-        valid = np.zeros(n - w + 1)
-        fn(x, q, valid, n, w)
-        out[k, w - 1:] = valid
+    out = np.full((len(ws), x.size), np.nan)
+    for row, w in zip(out, ws):
+        statistic(x, row[w - 1:], x.size, w)
     return out[0] if single else out
+
+
+def _minmax(fn, x, windows):
+    q = np.zeros(np.size(x), dtype=np.int32)
+    return _rolling(x, windows, lambda x, out, n, w: fn(x, q, out, n, w))
 
 
 def rolling_min(x, windows):
@@ -718,18 +709,16 @@ def rolling_max(x, windows):
 
 
 def rolling_sum(x, windows):
-    """Sum over each trailing window, off one prefix pass."""
-    ws, single = _as_windows(windows)
-    x = _check(x, ws)
-    ps = np.concatenate(([0.0], np.cumsum(x)))
-    out = np.full((len(ws), x.size), np.nan)
-    for k, w in enumerate(ws):
-        out[k, w - 1:] = ps[w:] - ps[:-w]
-    return out[0] if single else out
+    """Sum over each trailing window; pandas-shaped output.
+
+    Only the window's own values are in it: a large value, or a NaN,
+    spoils the windows that it is in and no other.
+    """
+    return _rolling(x, windows, _sums.rolling_sum)
 
 
 def rolling_mean(x, windows):
-    """Mean over each trailing window, off one prefix pass."""
+    """Mean over each trailing window, from rolling_sum."""
     ws, single = _as_windows(windows)
     r = rolling_sum(x, ws)
     r /= np.asarray(ws, dtype=np.float64)[:, None]
@@ -739,31 +728,14 @@ def rolling_mean(x, windows):
 def rolling_std(x, windows, ddof=1):
     """Standard deviation over each trailing window.
 
-    Two prefix passes, over the globally centered series -- variance
-    is shift-invariant, and centering first is what keeps the
-    sum-of-squares formula from cancelling itself on data with a
-    large mean.
-
-    Precision: min and max are exact and sum and mean agree with
-    pandas to 1e-9; std inherits the rounding of prefix sums over the
-    whole series, so a window whose own variance is tiny can be off
-    by around 1e-6 relative.  If those windows matter, pandas'
-    per-window online algorithm is the right tool for that column.
+    From the window's own values alone, like rolling_sum, and as their
+    distances from one of them: a calm stretch of a long or large series
+    keeps its digits, and a window of equal values has the deviation 0.
     """
-    ws, single = _as_windows(windows)
-    x = _check(x, ws)
-    xc = x - x.mean()
-    p1 = np.concatenate(([0.0], np.cumsum(xc)))
-    p2 = np.concatenate(([0.0], np.cumsum(xc * xc)))
-    out = np.full((len(ws), x.size), np.nan)
-    for k, w in enumerate(ws):
-        if w <= ddof:
-            continue
-        s1 = p1[w:] - p1[:-w]
-        s2 = p2[w:] - p2[:-w]
-        v = (s2 - s1 * s1 / w) / (w - ddof)
-        out[k, w - 1:] = np.sqrt(np.maximum(v, 0.0))
-    return out[0] if single else out
+    def std(x, out, n, w):
+        if w > ddof:
+            _sums.rolling_std(x, out, n, w, ddof)
+    return _rolling(x, windows, std)
 
 
 class CovGroupLasso:
@@ -911,10 +883,10 @@ class TemporalGroupLasso:
 
     def _prep(self, y):
         self._t._prepare(y)
-        if self._for != self._t._for:
+        if self._for is not self._t._y:
             self._solver = CovGroupLasso(gram=self._t.g, corr=self._t.c0,
                                          nobs=self.nobs, groups=self.groups)
-            self._for = self._t._for
+            self._for = self._t._y
         return self._solver
 
     def lambda_max(self, y):
@@ -940,5 +912,5 @@ class TemporalGroupLasso:
         return out
 
     def predict(self, beta):
-        """Fitted values off the prefix sums; no design matrix."""
+        """Fitted values off the series; no design matrix."""
         return self._t.predict(beta)

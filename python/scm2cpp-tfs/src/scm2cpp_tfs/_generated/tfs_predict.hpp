@@ -5,21 +5,33 @@
 #include	<vector>
 #include	"scm2cpp.hpp"
 
-SCM2CPP_FN int 
- tfs_predict( scm2cpp::cspan<double> ps  ,  scm2cpp::cspan<double> beta  ,  scm2cpp::span<double> yhat  ,  int  nobs  ,  int  wmax  ,  int  p );
+std::int64_t
+tfs_predict( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> beta,  scm2cpp::span<double> yhat,  std::int64_t  nobs,  std::int64_t  wmax,  std::int64_t  p );
 
 
-  
- SCM2CPP_FN inline int 
- tfs_predict( scm2cpp::cspan<double> ps  ,  scm2cpp::cspan<double> beta  ,  scm2cpp::span<double> yhat  ,  int  nobs  ,  int  wmax  ,  int  p ) 
- {  for( int r = 0 ; !(r == nobs) ; r = (r+1) ){ double acc = 0.0;int t = (wmax+r); for( int j = 0 ; !(j == p) ; j = (j+1) ){ double b = beta[j]; if( b == 0.0 ) {  0  ;
- } else {  int w = (j+1); acc = (acc+(b*((ps[t]-ps[(t-w)])/(1.0*w))))  ;
-  ;
- }  ;
-  ;
-}  ;
- yhat[ r ] = acc   ;
-  ;
-}  ;
-  return 0 ;}
+
+inline std::int64_t
+tfs_predict( scm2cpp::cspan<double> x,  scm2cpp::cspan<double> beta,  scm2cpp::span<double> yhat,  std::int64_t  nobs,  std::int64_t  wmax,  std::int64_t  p )
+{   std::vector<double> h(p,0.0);
+    double acc = 0.0;
+    for( std::int64_t u = (p-1) ; u >= 0 ; u -= 1 ) {
+        acc = (acc+(beta[u]/(u+1.0)))  ;
+        h[ u ] = acc   ;
+    }
+    for( std::int64_t from = 0 ; from < nobs ; from += 1024 ) {
+        std::int64_t to = scm2cpp::min2( (from+1024), nobs );
+        for( std::int64_t r = from ; r < to ; r += 1 ) {
+            yhat[ r ] = 0.0   ;
+        }
+        for( std::int64_t u = 0 ; u < p ; u += 1 ) {
+            double hu = h[u];
+            if( !(hu == 0.0) ) {
+                for( std::int64_t r = from ; r < to ; r += 1 ) {
+                    yhat[ r ] = (yhat[r]+(hu*x[((wmax+r)-u)]))   ;
+                }
+            }
+        }
+    }
+    return 0 ;
+}
 #endif // TFS_PREDICT_HPP

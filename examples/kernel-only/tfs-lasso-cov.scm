@@ -1,18 +1,29 @@
 ;; Lasso over moving-average features by covariance updates.
 ;;
 ;; The design matrix is not arbitrary: column j is the moving average of
-;; the base sequence at window j+1, so X[row][j] = (ps[t]-ps[t-w])/w with
-;; t = wmax+row. Two consequences are used here.
+;; the base series x at window j+1, the mean of x[t], x[t-1], .., x[t-j]
+;; with t = wmax+row. Two consequences are used here.
 ;;
 ;; First, the Gram matrix G = X^T X and the vector c = X^T y are built from
-;; the prefix sums rather than from X. Writing S(a,b) for the inner product
-;; of ps shifted by a and by b over the observation window,
+;; the series rather than from X. Writing
 ;;
-;;   G[j][k] = (S(0,0) - S(0,wk) - S(wj,0) + S(wj,wk)) / (wj*wk)
+;;   S(u,v) = sum_row x[t-u] * x[t-v]    P(u) = sum_row x[t-u] * y[row]
 ;;
-;; and fixing the lag d = b-a makes S(a,a+d) a sliding-window sum, so one
-;; prefix-sum pass per lag gives every entry. That is O(n*p) work, not the
-;; O(n*p^2) a general Gram matrix costs, and X is never formed.
+;; an entry adds them up over its windows,
+;;
+;;   G[j][k] = sum_{u<=j} sum_{v<=k} S(u,v) / ((j+1)*(k+1))
+;;   c[j]    = sum_{u<=j} P(u) / (j+1)
+;;
+;; which is a running sum along each axis, and fixing the lag d = v-u makes
+;; S(u,u+d) the sum of x[s]*x[s-d] over nobs places s in a row, so one pass
+;; over the series gives every entry. That is O(n*p) work, not the O(n*p^2)
+;; a general Gram matrix costs, and X is never formed.
+;;
+;; Nothing is subtracted on the way. The same entries are differences of
+;; prefix sums, the series' own and those of its products, and that is how
+;; they were made here at first; but prefix sums grow with the series while
+;; an entry does not. For a price around 100 the coefficients had three
+;; digits left after 1800 rows, one after 20,000 and none after 100,000.
 ;;
 ;; Second, the solver keeps c = X^T r rather than the residual r itself,
 ;; so each coordinate step is O(p) and does not touch the n observations.
@@ -21,59 +32,82 @@
 ;; and only the three builders below know about the moving averages.
 ;;
 ;; Everything after the preparation is therefore independent of n.
+;;
+;; NOBS and WMAX are 1 or more, and X has NOBS + WMAX values or more.
 
 (include "lasso-cov.scm")
 
-;; S(a,b) for every pair, as a flat (wmax+1)^2 array. One pass per lag.
-(define (build-S ps s q cs n nobs wmax)
-  (do ((d (- 0 wmax) (+ d 1)))
-      ((= d (+ wmax 1)))
-    (do ((i 0 (+ i 1))) ((= i n))
-      (vector-set! q i 0.0))
-    (if (< d 0)
-        (do ((i 0 (+ i 1))) ((= i (+ n d)))
-          (vector-set! q i (* (vector-ref ps i) (vector-ref ps (- i d)))))
-        (do ((i d (+ i 1))) ((= i n))
-          (vector-set! q i (* (vector-ref ps i) (vector-ref ps (- i d))))))
-    (vector-set! cs 0 0.0)
-    (do ((i 0 (+ i 1))) ((= i n))
-      (vector-set! cs (+ i 1) (+ (vector-ref cs i) (vector-ref q i))))
-    (do ((a 0 (+ a 1)))
-        ((= a (+ wmax 1)))
-      (let ((b (+ a d)))
-        (if (< b 0)
-            0
-            (if (> b wmax)
-                0
-                (let ((m (- wmax a)))
-                  (vector-set! s (+ (* a (+ wmax 1)) b)
-                               (- (vector-ref cs (+ m nobs))
-                                  (vector-ref cs m)))))))))
+;; S(u,v) for every pair, as a flat wmax^2 array.
+;;
+;; For a lag d = v-u it is the sum of x[e]*x[e-d] over nobs places e in a
+;; row, wmax-u to wmax-u+nobs-1: as u grows, the sum moves back along the
+;; series. The sums that start at b, or up to nobs-1 places before it, all
+;; have b or the place before it inside, so each is made of two running sums
+;; that start there, one forward and one backward. RUN has those of all lags
+;; side by side. Where nobs >= wmax one b serves every sum; fewer rows than
+;; columns take more of them, nobs places apart.
+(define (build-S x s nobs wmax)
+  (let ((run (make-vector wmax 0.0)))
+    (do ((b wmax (- b nobs)))
+        ((<= b 0))
+      ;; forward from b: at e the sum for u = wmax+nobs-1-e is complete
+      (do ((d 0 (+ d 1))) ((= d b))
+        (vector-set! run d 0.0))
+      (do ((e b (+ e 1)))
+          ((= e (+ b nobs)))
+        (let ((xe (vector-ref x e))
+              (u (- (+ wmax nobs) (+ e 1))))
+          (do ((d 0 (+ d 1))) ((= d b))
+            (vector-set! run d (+ (vector-ref run d)
+                                  (* xe (vector-ref x (- e d))))))
+          (do ((v u (+ v 1))) ((>= v wmax))
+            (vector-set! s (+ (* u wmax) v) (vector-ref run (- v u))))))
+      ;; backward from b-1: at e the sum for u = wmax-e is complete
+      (do ((d 0 (+ d 1))) ((= d b))
+        (vector-set! run d 0.0))
+      (do ((e (- b 1) (- e 1)))
+          ((or (= e 0) (= e (- b nobs))))
+        (let ((xe (vector-ref x e))
+              (u (- wmax e)))
+          (do ((v u (+ v 1))) ((= v wmax))
+            (let ((d (- v u)))
+              (vector-set! run d (+ (vector-ref run d)
+                                    (* xe (vector-ref x (- e d)))))
+              (vector-set! s (+ (* u wmax) v)
+                           (+ (vector-ref s (+ (* u wmax) v))
+                              (vector-ref run d)))))))))
+  ;; S(u,v) = S(v,u)
+  (do ((u 1 (+ u 1))) ((>= u wmax))
+    (do ((v 0 (+ v 1))) ((= v u))
+      (vector-set! s (+ (* u wmax) v) (vector-ref s (+ (* v wmax) u)))))
   0)
 
-;; P(k) = sum_row ps[wmax+row-k] * y[row], for c = X^T y.
-(define (build-P ps y pv nobs wmax)
-  (do ((k 0 (+ k 1)))
-      ((= k (+ wmax 1)))
+;; G = X^T X: the running sums of S along both axes, over the two lengths.
+(define (build-G x g nobs wmax)
+  (build-S x g nobs wmax)
+  (do ((j 1 (+ j 1))) ((>= j wmax))
+    (do ((k 0 (+ k 1))) ((= k wmax))
+      (vector-set! g (+ (* j wmax) k)
+                   (+ (vector-ref g (+ (* (- j 1) wmax) k))
+                      (vector-ref g (+ (* j wmax) k))))))
+  (do ((j 0 (+ j 1))) ((= j wmax))
     (let ((acc 0.0))
-      (do ((r 0 (+ r 1))) ((= r nobs))
-        (set! acc (+ acc (* (vector-ref ps (- (+ wmax r) k))
-                            (vector-ref y r)))))
-      (vector-set! pv k acc)))
+      (do ((k 0 (+ k 1))) ((= k wmax))
+        (set! acc (+ acc (vector-ref g (+ (* j wmax) k))))
+        (vector-set! g (+ (* j wmax) k) (/ acc (* (+ j 1.0) (+ k 1.0)))))))
   0)
 
-(define (build-G s pv g c wmax p)
-  (let ((s00 (vector-ref s 0)))
-    (do ((j 0 (+ j 1)))
-        ((= j p))
-      (let ((wj (+ j 1)))
-        (do ((k 0 (+ k 1)))
-            ((= k p))
-          (let ((wk (+ k 1)))
-            (vector-set! g (+ (* j p) k)
-                         (/ (- (+ s00 (vector-ref s (+ (* wj (+ wmax 1)) wk)))
-                               (+ (vector-ref s wk)
-                                  (vector-ref s (* wj (+ wmax 1)))))
-                            (* wj wk)))))
-        (vector-set! c j (/ (- (vector-ref pv 0) (vector-ref pv wj)) wj)))))
+;; c = X^T y: P, then its running sum, over the length.
+(define (build-c x y c nobs wmax)
+  (do ((u 0 (+ u 1))) ((= u wmax))
+    (vector-set! c u 0.0))
+  (do ((row 0 (+ row 1))) ((= row nobs))
+    (let ((t (+ wmax row))
+          (yr (vector-ref y row)))
+      (do ((u 0 (+ u 1))) ((= u wmax))
+        (vector-set! c u (+ (vector-ref c u) (* yr (vector-ref x (- t u))))))))
+  (let ((acc 0.0))
+    (do ((j 0 (+ j 1))) ((= j wmax))
+      (set! acc (+ acc (vector-ref c j)))
+      (vector-set! c j (/ acc (+ j 1.0)))))
   0)

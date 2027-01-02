@@ -74,21 +74,23 @@ cp_pelt( scm2cpp::cspan<double> x,  scm2cpp::span<double> f,  scm2cpp::span<int>
     cp_load(x,y,r,n,d)  ;
     f[ 0 ] = 0.0   ;
     t = ( ( e0 < n ) ? (e0) : (n) )  ;
-    std::int64_t rangefold_n6 = std::int64_t((y).size());
-    std::vector<double> rangefold_tab1((rangefold_n6+1),0.0);
-    for( std::int64_t rangefold_i8 = 0 ; rangefold_i8 < rangefold_n6 ; rangefold_i8 += 1 ) {
-        rangefold_tab1[ (rangefold_i8+1) ] = y[rangefold_i8]   ;
-    }
-    for( std::int64_t rangefold_i8 = 1 ; rangefold_i8 < (rangefold_n6+1) ; rangefold_i8 += 1 ) {
-        rangefold_tab1[ rangefold_i8 ] = (rangefold_tab1[(rangefold_i8-1)]+rangefold_tab1[rangefold_i8])   ;
+    std::int64_t rangefold_n12 = std::int64_t((y).size());
+    std::vector<double> rangefold_tab1((rangefold_n12+1),0.0);
+    double rangefold_row14 = 0.0;
+    for( std::int64_t rangefold_i13 = 0 ; rangefold_i13 < rangefold_n12 ; rangefold_i13 += 1 ) {
+        double rangefold_x15 = y[rangefold_i13];
+        double rangefold_sum17 = (rangefold_row14+rangefold_x15);
+        rangefold_tab1[ (rangefold_i13+1) ] = rangefold_sum17   ;
+        rangefold_row14 = rangefold_sum17  ;
     }
     std::int64_t rangefold_n3 = std::int64_t((r).size());
     std::vector<double> rangefold_tab2((rangefold_n3+1),0.0);
-    for( std::int64_t rangefold_i5 = 0 ; rangefold_i5 < rangefold_n3 ; rangefold_i5 += 1 ) {
-        rangefold_tab2[ (rangefold_i5+1) ] = r[rangefold_i5]   ;
-    }
-    for( std::int64_t rangefold_i5 = 1 ; rangefold_i5 < (rangefold_n3+1) ; rangefold_i5 += 1 ) {
-        rangefold_tab2[ rangefold_i5 ] = (rangefold_tab2[(rangefold_i5-1)]+rangefold_tab2[rangefold_i5])   ;
+    double rangefold_row5 = 0.0;
+    for( std::int64_t rangefold_i4 = 0 ; rangefold_i4 < rangefold_n3 ; rangefold_i4 += 1 ) {
+        double rangefold_x6 = r[rangefold_i4];
+        double rangefold_sum8 = (rangefold_row5+rangefold_x6);
+        rangefold_tab2[ (rangefold_i4+1) ] = rangefold_sum8   ;
+        rangefold_row5 = rangefold_sum8  ;
     }
     for( std::int64_t z = 0 ; done != 1 ; z = 0 ) {
         for( std::int64_t z2 = 0 ; nxt <= (t-minsize) ; z2 = 0 ) {
@@ -158,13 +160,14 @@ cp_binseg( scm2cpp::cspan<double> x,  scm2cpp::span<int> sa,  scm2cpp::span<int>
     sb[ 0 ] = n   ;
     sm[ 0 ] = -2   ;
     sg[ 0 ] = 0.0   ;
-    std::int64_t rangefold_n10 = std::int64_t((y).size());
-    std::vector<double> rangefold_tab9((rangefold_n10+1),0.0);
-    for( std::int64_t rangefold_i12 = 0 ; rangefold_i12 < rangefold_n10 ; rangefold_i12 += 1 ) {
-        rangefold_tab9[ (rangefold_i12+1) ] = y[rangefold_i12]   ;
-    }
-    for( std::int64_t rangefold_i12 = 1 ; rangefold_i12 < (rangefold_n10+1) ; rangefold_i12 += 1 ) {
-        rangefold_tab9[ rangefold_i12 ] = (rangefold_tab9[(rangefold_i12-1)]+rangefold_tab9[rangefold_i12])   ;
+    std::int64_t rangefold_n22 = std::int64_t((y).size());
+    std::vector<double> rangefold_tab21((rangefold_n22+1),0.0);
+    double rangefold_row24 = 0.0;
+    for( std::int64_t rangefold_i23 = 0 ; rangefold_i23 < rangefold_n22 ; rangefold_i23 += 1 ) {
+        double rangefold_x25 = y[rangefold_i23];
+        double rangefold_sum27 = (rangefold_row24+rangefold_x25);
+        rangefold_tab21[ (rangefold_i23+1) ] = rangefold_sum27   ;
+        rangefold_row24 = rangefold_sum27  ;
     }
     for( std::int64_t z = 0 ; done != 1 ; z = 0 ) {
         for( std::int64_t q = 0 ; q != ns ; q += 1 ) {
@@ -175,7 +178,7 @@ cp_binseg( scm2cpp::cspan<double> x,  scm2cpp::span<int> sa,  scm2cpp::span<int>
                 double bg = 0.0;
                 double whole = 0.0;
                 for( std::int64_t j = 0 ; j < d ; j += 1 ) {
-                    double s = ( ( (0 <= ((j*n)+a) && ((j*n)+a) <= ((j*n)+b) && ((j*n)+b) <= (std::int64_t((rangefold_tab9).size())-1)) ) ? ((rangefold_tab9[(((long long)j*n)+b)]-rangefold_tab9[(((long long)j*n)+a)])) : (cp_sum(y,std::int64_t(((j*n)+a)),std::int64_t(((j*n)+b)))) );
+                    double s = ( ( (0 <= ((j*n)+a) && ((j*n)+a) <= ((j*n)+b) && ((j*n)+b) <= (std::int64_t((rangefold_tab21).size())-1)) ) ? ((rangefold_tab21[(((long long)j*n)+b)]-rangefold_tab21[(((long long)j*n)+a)])) : (cp_sum(y,std::int64_t(((j*n)+a)),std::int64_t(((j*n)+b)))) );
                     whole = (whole+(s*s))  ;
                 }
                 whole = (whole/(b-a))  ;
@@ -183,8 +186,8 @@ cp_binseg( scm2cpp::cspan<double> x,  scm2cpp::span<int> sa,  scm2cpp::span<int>
                     double pl = 0.0;
                     double pr = 0.0;
                     for( std::int64_t j = 0 ; j < d ; j += 1 ) {
-                        double sl = ( ( (0 <= ((j*n)+a) && ((j*n)+a) <= ((j*n)+m) && ((j*n)+m) <= (std::int64_t((rangefold_tab9).size())-1)) ) ? ((rangefold_tab9[(((long long)j*n)+m)]-rangefold_tab9[(((long long)j*n)+a)])) : (cp_sum(y,std::int64_t(((j*n)+a)),std::int64_t(((j*n)+m)))) );
-                        double sr = ( ( (0 <= ((j*n)+m) && ((j*n)+m) <= ((j*n)+b) && ((j*n)+b) <= (std::int64_t((rangefold_tab9).size())-1)) ) ? ((rangefold_tab9[(((long long)j*n)+b)]-rangefold_tab9[(((long long)j*n)+m)])) : (cp_sum(y,std::int64_t(((j*n)+m)),std::int64_t(((j*n)+b)))) );
+                        double sl = ( ( (0 <= ((j*n)+a) && ((j*n)+a) <= ((j*n)+m) && ((j*n)+m) <= (std::int64_t((rangefold_tab21).size())-1)) ) ? ((rangefold_tab21[(((long long)j*n)+m)]-rangefold_tab21[(((long long)j*n)+a)])) : (cp_sum(y,std::int64_t(((j*n)+a)),std::int64_t(((j*n)+m)))) );
+                        double sr = ( ( (0 <= ((j*n)+m) && ((j*n)+m) <= ((j*n)+b) && ((j*n)+b) <= (std::int64_t((rangefold_tab21).size())-1)) ) ? ((rangefold_tab21[(((long long)j*n)+b)]-rangefold_tab21[(((long long)j*n)+m)])) : (cp_sum(y,std::int64_t(((j*n)+m)),std::int64_t(((j*n)+b)))) );
                         pl = (pl+(sl*sl))  ;
                         pr = (pr+(sr*sr))  ;
                     }

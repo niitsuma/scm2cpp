@@ -1,90 +1,97 @@
 ;; Lasso over moving-average features of several series at once.
 ;;
 ;; With m series the design matrix has m*wmax columns, one for each pair of
-;; a series c and a window w: X[row][(c,w)] = (ps_c[t]-ps_c[t-w])/w. The
-;; covariance form carries over unchanged, because expanding a Gram entry
+;; a series c and a window w: X[row][(c,w)] is the mean of the last w values
+;; of series c, x_c[t] back to x_c[t-w+1] with t = wmax+row. The covariance
+;; form of tfs-lasso-cov.scm carries over unchanged, because a Gram entry
 ;;
-;;   G[(c,w)][(c',w')] = (S(c,c',0,0) - S(c,c',0,w') - S(c,c',w,0)
-;;                        + S(c,c',w,w')) / (w*w')
+;;   G[(c,w)][(c',w')] = sum_{u<w} sum_{v<w'} S(c,u,c',v) / (w*w')
+;;   S(c,u,c',v)       = sum_row x_c[t-u] * x_c'[t-v]
 ;;
-;; leaves inner products of two prefix-sum arrays, now possibly of
-;; different series. Fixing the lag makes each a sliding-window sum as
-;; before, so one prefix-sum pass per (series pair, lag) gives every entry:
-;; O(m^2 * wmax * n) rather than the O(n * (m*wmax)^2) of forming the
-;; matrix, the same factor of wmax as in the single-series case.
+;; still adds up products of two series, now possibly different ones. Fixing
+;; the lag makes each S a sum over nobs places in a row as before, so one
+;; pass per pair of series gives every entry: O(m^2 * wmax * n) rather than
+;; the O(n * (m*wmax)^2) of forming the matrix, the same factor of wmax as in
+;; the single-series case, and again nothing is subtracted.
 ;;
-;; The prefix sums of all m series are held end to end in one array, series
-;; c occupying [c*n, (c+1)*n), because the subset has no arrays of arrays.
-;; S is indexed likewise: (c*m + c')*(wmax+1)^2 + a*(wmax+1) + b.
+;; The m series are held end to end in one array, series c occupying
+;; [c*n, (c+1)*n), because the subset has no arrays of arrays. Column
+;; c*wmax + w-1 of G is the pair (c,w).
 
 (include "soft-threshold.scm")
 
-;; S(c,c2,a,b) = sum_row ps_c[wmax+row-a] * ps_c2[wmax+row-b], every entry.
-(define (build-S-multi ps s q cs n nobs wmax m)
-  (let ((w1 (+ wmax 1)))
-    (with-arrays ((ps (m n))
-                  (s (m m w1 w1)))
-      (range-for (si m)
-        (range-for (sj m)
-          (range-for (dd (+ (* 2 wmax) 1))
-            (let ((d (- dd wmax)))
-              (range-for (i n) (vector-set! q i 0.0))
-              (if (< d 0)
-                  (range-for (i (+ n d))
-                    (vector-set! q i (* (array-ref ps si i)
-                                        (array-ref ps sj (- i d)))))
-                  (range-for (i d n)
-                    (vector-set! q i (* (array-ref ps si i)
-                                        (array-ref ps sj (- i d))))))
-              (vector-set! cs 0 0.0)
-              (range-for (i n)
-                (vector-set! cs (+ i 1) (+ (vector-ref cs i) (vector-ref q i))))
-              (range-for (a w1)
-                (let ((b (+ a d)))
-                  (if (< b 0)
-                      0
-                      (if (> b wmax)
-                          0
-                          (let ((mm (- wmax a)))
-                            (array-set! s si sj a b
-                                        (- (vector-ref cs (+ mm nobs))
-                                           (vector-ref cs mm))))))))))))
+;; S(c,u,c2,v) for v >= u, every pair of series in both orders, which is all
+;; of it: S(c,u,c2,v) = S(c2,v,c,u). The sums for one pair are build-S's.
+(define (build-S-multi x s n nobs wmax m)
+  (let ((run (make-vector wmax 0.0)))
+    (with-arrays ((x (m n)) (s (m wmax m wmax)) (run (wmax)))
+      (range-for (c m)
+        (range-for (c2 m)
+          (do ((b wmax (- b nobs)))
+              ((<= b 0))
+            ;; forward from b: at e the sum for u = wmax+nobs-1-e is complete
+            (range-for (d b) (array-set! run d 0.0))
+            (range-for (e b (+ b nobs))
+              (let ((xe (array-ref x c e))
+                    (u (- (+ wmax nobs) (+ e 1))))
+                (range-for (d b)
+                  (array-inc! run d (* xe (array-ref x c2 (- e d)))))
+                (if (< u wmax)
+                    (range-for (v u wmax)
+                      (array-set! s c u c2 v (array-ref run (- v u))))
+                    0)))
+            ;; backward from b-1: at e = b-i the sum for u = wmax-e is complete
+            (range-for (d b) (array-set! run d 0.0))
+            (range-for (i 1 (min b nobs))
+              (let* ((e (- b i))
+                     (xe (array-ref x c e))
+                     (u (- wmax e)))
+                (range-for (v u wmax)
+                  (let ((d (- v u)))
+                    (array-inc! run d (* xe (array-ref x c2 (- e d))))
+                    (array-inc! s c u c2 v (array-ref run d)))))))))
+      (range-for (c m)
+        (range-for (u wmax)
+          (range-for (c2 m)
+            (range-for (v u)
+              (array-set! s c u c2 v (array-ref s c2 v c u))))))
       0)))
 
-;; P(c,k) = sum_row ps_c[wmax+row-k] * y[row].
-(define (build-P-multi ps y pv n nobs wmax m)
-  (with-arrays ((ps (m n))
-                (pv (m (+ wmax 1))))
-    (range-for (si m)
-      (range-for (k (+ wmax 1))
-        (array-set! pv si k
-                    (range-sum (r nobs)
-                               (* (array-ref ps si (- (+ wmax r) k))
-                                  (vector-ref y r))))))
+;; G = X^T X: the running sums of S along both windows, over their lengths.
+(define (build-G-multi x g n nobs wmax m)
+  (build-S-multi x g n nobs wmax m)
+  (with-arrays ((g (m wmax m wmax)))
+    (range-for (c m)
+      (range-for (j 1 wmax)
+        (range-for (c2 m)
+          (range-for (k wmax)
+            (array-set! g c j c2 k (+ (array-ref g c (- j 1) c2 k)
+                                      (array-ref g c j c2 k)))))))
+    (range-for (c m)
+      (range-for (j wmax)
+        (range-for (c2 m)
+          (range-fold ((acc 0.0) (k wmax))
+            (let ((sum (+ acc (array-ref g c j c2 k))))
+              (array-set! g c j c2 k (/ sum (* (+ j 1.0) (+ k 1.0))))
+              sum)))))
     0))
 
-;; Column index of the pair (series c, window w).
-(define (build-G-multi s pv g xty wmax m p)
-  (let ((w1 (+ wmax 1)))
-    (with-arrays ((s (m m w1 w1))
-                  (pv (m w1))
-                  (g (p p)))
-      (range-for (i p)
-        (let ((ci (quotient i wmax))
-              (wi (+ (remainder i wmax) 1)))
-          (range-for (j p)
-            (let ((cj (quotient j wmax))
-                  (wj (+ (remainder j wmax) 1)))
-              (array-set! g i j
-                          (/ (- (+ (array-ref s ci cj 0 0)
-                                   (array-ref s ci cj wi wj))
-                                (+ (array-ref s ci cj 0 wj)
-                                   (array-ref s ci cj wi 0)))
-                             (* wi wj)))))
-          (vector-set! xty i (/ (- (array-ref pv ci 0)
-                                   (array-ref pv ci wi))
-                                wi))))
-      0)))
+;; X^T y: P(c,u) = sum_row x_c[t-u]*y[row], then its running sum over u,
+;; over the length.
+(define (build-c-multi x y xty n nobs wmax m)
+  (with-arrays ((x (m n)) (xty (m wmax)))
+    (range-for (c m)
+      (range-for (u wmax) (array-set! xty c u 0.0))
+      (range-for (row nobs)
+        (let ((t (+ wmax row))
+              (yr (vector-ref y row)))
+          (range-for (u wmax)
+            (array-inc! xty c u (* yr (array-ref x c (- t u)))))))
+      (range-fold ((acc 0.0) (j wmax))
+        (let ((sum (+ acc (array-ref xty c j))))
+          (array-set! xty c j (/ sum (+ j 1.0)))
+          sum)))
+    0))
 
 ;; The sweeps, unchanged: each coordinate is O(p) and touches no observation.
 (define (cov-descend-multi g c beta lam iters nobs p)
@@ -93,9 +100,11 @@
       (range-for (j p)
         (let ((gjj (array-ref g j j))
               (old (vector-ref beta j)))
-          (let ((bnew (/ (soft-threshold (+ (array-ref c j) (* old gjj))
-                                         (* lam (* 1.0 nobs)))
-                         gjj)))
+          (let ((bnew (if (> gjj 0.0)
+                          (/ (soft-threshold (+ (array-ref c j) (* old gjj))
+                                             (* lam (* 1.0 nobs)))
+                             gjj)
+                          0.0)))
             (vector-set! beta j bnew)
             (let ((d (- bnew old)))
               (array-dec! c (scale d (row g j))))))))

@@ -481,8 +481,8 @@
 ;;;; mutation-summary says which parameters a function MAY WRITE; this pass
 ;;;; says which of those writes anyone can SEE. A written parameter whose
 ;;;; final contents no caller ever reads is not an output but a workspace
-;;;; the caller happens to be allocating -- build-S's q and cs are the
-;;;; standing examples -- and a rewrite is free to treat it as internal:
+;;;; the caller happens to be allocating -- the deque of rolling-min, say
+;;;; -- and a rewrite is free to treat it as internal:
 ;;;; allocate it inside, drop the final restoration the derivation
 ;;;; performs for visibility, shrink the ABI. The --derive hook
 ;;;; (derive-source-maybe) consumes it: a scratch that is not an output

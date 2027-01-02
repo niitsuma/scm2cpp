@@ -20,14 +20,15 @@ the problem, as scikit-learn's `precompute='auto'` does (below).
 Everything prefixed `tfs-` is specific to temporal feature
 selection -- a design whose columns are moving averages of one base
 series at every window -- and exploits that shape: `tfs-lasso-cov.scm`
-builds the Gram matrix from prefix sums without forming the design,
+builds the Gram matrix from the series without forming the design,
 `tfs-lasso-fused.scm` recomputes elements of the design instead of
 storing it, `tfs-lasso-cov-multi.scm` does the former for several
 series, `tfs-lasso-cov-arrays.scm` is `tfs-lasso-cov.scm` in the array
 layer, `tfs-fast-lasso.py` / `tfs-lasso-cov-check.py` /
 `tfs-lasso-cov-multi-check.py` call them from Python, and
-`tfs-predict.scm`, `autocov.scm`, `levinson.scm`, `rolling-minmax.scm`
-are the other series operations the `scm2cpp-tfs` package ships.
+`tfs-predict.scm`, `autocov.scm`, `levinson.scm`, `rolling-minmax.scm`,
+`rolling-sums.scm` are the other series operations the `scm2cpp-tfs`
+package ships.
 
 Inference reads the array parameters off how they are used: indexing with
 `vector-ref` says the parameter is a vector, and what is done with the
@@ -136,32 +137,37 @@ any X.
 That needs the Gram matrix `G = X'X`, which for a general design costs
 O(n*p^2) to form -- more than the sweeps it saves. For the
 moving-average design it does not, and that is what `tfs-lasso-cov.scm`
-adds (`build-S`, `build-P`, `build-G`, over `lasso-cov.scm` by
-include).
-Writing `S(a,b)` for the inner product of `ps` shifted by `a` and by `b`,
+adds (`build-G` and `build-c`, over `lasso-cov.scm` by include).
+Writing `S(u,v)` for the inner product of the series `u` places back with
+the series `v` places back,
 
-    G[j][k] = (S(0,0) - S(0,wk) - S(wj,0) + S(wj,wk)) / (wj*wk)
+    G[j][k] = sum_{u<=j} sum_{v<=k} S(u,v) / ((j+1)*(k+1))
 
-and fixing the lag `d = b-a` makes `S(a,a+d)` a sliding-window sum, so
-one prefix-sum pass per lag yields every entry: O(n*p). `X'y` comes from
-the same kind of pass. Measured on its own, building the Gram matrix this
-way beat forming it from X by 26x at p=50 and 680x at p=200 -- the ratio
-grows with p, as O(p) predicts.
+is a running sum along each axis, and fixing the lag `d = v-u` makes
+`S(u,u+d)` a sum over `nobs` places in a row that moves with `u`, so one
+pass per lag yields every entry: O(n*p). `X'y` comes from the same kind of
+pass. Measured on its own at n=1800, building the Gram matrix this way
+beat forming it from X by 126x at p=50 and 433x at p=200.
 
-Measured end to end from Python, on an idle machine, against
-scikit-learn on the same problem (`-O3 -march=native`; all three agree
-to 1e-10 or better):
+Each such sum is made of two running sums that meet inside it. The
+difference of two prefix sums would be it as well, and was how these
+kernels began; but a prefix sum is as large as everything before it, and
+for a price around 100 the coefficients had three digits left after 1,800
+rows and none after 100,000 (`probe/moving-averages.scm` compares with the
+definition).
+
+Measured end to end from Python on one core, 80 windows and 120 sweeps,
+against scikit-learn's `Lasso` on a design made before the clock starts
+(`-O3 -march=native`; all three agree to 1e-10 or better):
 
 | n | fused | covariance | scikit-learn |
 |---|---|---|---|
-| 4,000 | 87.7 ms | **1.77 ms** | 23.7 ms |
-| 20,000 | 494.3 ms | **7.48 ms** | 141,753 ms |
-| 50,000 | 603.4 ms | **17.86 ms** | 131,871 ms |
+| 4,000 | 58.0 ms | **0.34 ms** | 21.8 ms |
+| 20,000 | 290.8 ms | **0.93 ms** | 117.9 ms |
+| 50,000 | 804.1 ms | **2.41 ms** | 582.2 ms |
 
 The sweeps themselves are under 0.1 ms at every size; what remains is the
-O(n*p) preparation. scikit-learn's times at the larger sizes are not a
-convergence artefact -- it stops after 35 iterations and returns the same
-coefficients -- but they are one library on one problem, and should be
+O(n*p) preparation. It is one library on one problem, and should be
 read as "this shape of problem is bad for a general solver", not as a
 general ranking.
 
@@ -237,25 +243,22 @@ device.
 
 The same construction with m series instead of one. The design matrix now
 has m*wmax columns, one per pair of a series and a window, and a Gram
-entry expands into inner products of two prefix-sum arrays that may
-belong to different series:
+entry adds up inner products of two series that may be different ones:
 
-    G[(c,w)][(c',w')] = (S(c,c',0,0) - S(c,c',0,w') - S(c,c',w,0)
-                         + S(c,c',w,w')) / (w*w')
+    G[(c,w)][(c',w')] = sum_{u<w} sum_{v<w'} S(c,u,c',v) / (w*w')
 
-Fixing the lag makes each a sliding-window sum exactly as before, so one
-prefix-sum pass per (series pair, lag) gives every entry: O(m^2*wmax*n)
-against the O(n*(m*wmax)^2) of forming the matrix -- the same factor of
-wmax the single-series case saves.
+Fixing the lag makes each a sum that moves along the series exactly as
+before, so one pass per (series pair, lag) gives every entry:
+O(m^2*wmax*n) against the O(n*(m*wmax)^2) of forming the matrix -- the
+same factor of wmax the single-series case saves.
 
-The prefix sums of all series are held end to end in one array, series c
+All series are held end to end in one array, series c
 occupying [c*n, (c+1)*n), because the subset has no arrays of arrays.
 
 ```python
-ps = np.concatenate([np.cumsum(x) for x in xs])
-tfs_lasso_cov_multi.build_S_multi(ps, s, q, cs, n, nobs, wmax, m)
-tfs_lasso_cov_multi.build_P_multi(ps, y, pv, n, nobs, wmax, m)
-tfs_lasso_cov_multi.build_G_multi(s, pv, g, c, wmax, m, p)
+x = np.concatenate(xs)
+tfs_lasso_cov_multi.build_G_multi(x, g, n, nobs, wmax, m)
+tfs_lasso_cov_multi.build_c_multi(x, y, c, n, nobs, wmax, m)
 tfs_lasso_cov_multi.cov_descend_multi(g, c, beta, lam, sweeps, nobs, p)
 ```
 
@@ -264,14 +267,13 @@ window 9 generate the target, it recovers both with the other coefficients
 two to three orders of magnitude smaller, and agrees with scikit-learn to
 2e-12. `tfs-lasso-cov-multi-check.py` runs that check.
 
-Timings taken on a loaded machine, so read them as an order of magnitude
-rather than a measurement:
+On one core, as above, 200 sweeps:
 
 | series | wmax | columns | n | scm2cpp | scikit-learn |
 |---|---|---|---|---|---|
-| 3 | 12 | 36 | 400 | 0.4 ms | 9.6 ms |
-| 5 | 20 | 100 | 2,000 | 5.6 ms | 59.8 ms |
-| 8 | 20 | 160 | 4,000 | 37.4 ms | 272.4 ms |
+| 3 | 12 | 36 | 400 | 0.18 ms | 2.0 ms |
+| 5 | 20 | 100 | 2,000 | 1.2 ms | 20.6 ms |
+| 8 | 20 | 160 | 4,000 | 3.7 ms | 74.4 ms |
 
 One caution about the subset, met while writing this: a loop variable
 named c alongside a parameter named c in another function was renamed

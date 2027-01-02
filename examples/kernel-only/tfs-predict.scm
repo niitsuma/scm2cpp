@@ -1,31 +1,43 @@
 ;; Prediction for a moving-average design, without the design.
 ;;
-;; The fitted values are X beta, and column j of X is the mean of the
-;; last j+1 observations -- so a row of X beta is a sum of window means
-;; read straight off the series' prefix sums.  Forming X to multiply by
-;; it would cost O(n p) space and a pass over all of it; this costs
-;; nothing but the coefficients that are not zero, which after a lasso
-;; fit is most of the point: the sum skips every window the penalty
-;; already dropped, exactly, so a sparse solution predicts in time
-;; proportional to its own support rather than to p.
+;; The fitted values are X beta, and column j of X is the mean of the last
+;; j+1 observations. Adding up the coefficients of all windows that reach
+;; back u places,
 ;;
-;; PS is the inclusive prefix sum of the base series, BETA the p
-;; coefficients, YHAT the NOBS fitted values.  Row r reads the window
-;; ending at WMAX + r, so every index stays inside PS.
+;;   h[u] = sum_{j>=u} beta[j] / (j+1)
+;;
+;; makes a row of X beta a sum over the values themselves, h[u] * x[t-u]
+;; with t = wmax+row. Forming X to multiply by it would cost O(n p) space;
+;; this costs one pass over the rows for each u, and none for those behind
+;; the longest window with a coefficient, where h is zero. No number is
+;; taken from another: window means read as differences of prefix sums would
+;; lose the digits that the prefix sums grow by.
+;;
+;; The rows go by 1024 at a time, which stay in the cache over the passes.
+;;
+;; X is the base series, BETA the p coefficients, YHAT the NOBS fitted
+;; values. Row r reads the values up to WMAX + r, so every index stays
+;; inside X.
 
-(define (tfs-predict ps beta yhat nobs wmax p)
-  (do ((r 0 (+ r 1)))
-      ((= r nobs))
-    (let ((acc 0.0)
-          (t (+ wmax r)))
-      (do ((j 0 (+ j 1)))
-          ((= j p))
-        (let ((b (vector-ref beta j)))
-          (if (= b 0.0)
-              0
-              (let ((w (+ j 1)))
-                (set! acc (+ acc (* b (/ (- (vector-ref ps t)
-                                            (vector-ref ps (- t w)))
-                                         (* 1.0 w)))))))))
-      (vector-set! yhat r acc)))
-  0)
+(define (tfs-predict x beta yhat nobs wmax p)
+  (let ((h (make-vector p 0.0))
+        (acc 0.0))
+    (do ((u (- p 1) (- u 1)))
+        ((< u 0))
+      (set! acc (+ acc (/ (vector-ref beta u) (+ u 1.0))))
+      (vector-set! h u acc))
+    (do ((from 0 (+ from 1024)))
+        ((>= from nobs))
+      (let ((to (min (+ from 1024) nobs)))
+        (do ((r from (+ r 1))) ((= r to))
+          (vector-set! yhat r 0.0))
+        (do ((u 0 (+ u 1)))
+            ((= u p))
+          (let ((hu (vector-ref h u)))
+            (if (= hu 0.0)
+                0
+                (do ((r from (+ r 1))) ((= r to))
+                  (vector-set! yhat r
+                               (+ (vector-ref yhat r)
+                                  (* hu (vector-ref x (- (+ wmax r) u)))))))))))
+    0))

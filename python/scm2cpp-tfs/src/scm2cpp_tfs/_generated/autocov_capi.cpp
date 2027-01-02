@@ -11,6 +11,6 @@
 #include <vector>
 #include <algorithm>
 
-extern "C" int scm2cpp_autocov(double* x, double* r, int n, int p) {
+extern "C" std::int64_t scm2cpp_autocov(double* x, double* r, std::int64_t n, std::int64_t p) {
   return autocov(x, r, n, p);
 }

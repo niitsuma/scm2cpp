@@ -168,7 +168,7 @@
 ;; ---- the flagship kernel ----
 ;; Every definition of examples/kernel-only/tfs-lasso-cov.scm, typed together.
 ;; This is the check the whole exercise was for: the shapes are right --
-;; build-S takes four vectors and three numbers, cov-descend three and four
+;; build-c takes three vectors and two numbers, cov-descend three and four
 ;; -- and it finishes, which it did not before the substitution carried a
 ;; hash of itself. It runs in the unified numeric reading, where arithmetic
 ;; unifies rather than branching and the answer is therefore the principal
@@ -184,12 +184,10 @@
                        [(pair? t) (cons (loop (car t)) (loop (cdr t)))]
                        [else t])))]
        [want '((soft-threshold . (-> (num num) num))
-               (build-S . (-> ((vec unsized num) (vec unsized num) (vec unsized num)
-                               (vec unsized num) num num num) num))
-               (build-P . (-> ((vec unsized num) (vec unsized num) (vec unsized num)
+               (build-S . (-> ((vec unsized num) (vec unsized num) num num) num))
+               (build-G . (-> ((vec unsized num) (vec unsized num) num num) num))
+               (build-c . (-> ((vec unsized num) (vec unsized num) (vec unsized num)
                                num num) num))
-               (build-G . (-> ((vec unsized num) (vec unsized num) (vec unsized num)
-                               (vec unsized num) num num) num))
                (cov-descend . (-> ((vec unsized num) (vec unsized num) (vec unsized num)
                                    num num num num) num))
                (enet-descend . (-> ((vec unsized num) (vec unsized num) (vec unsized num)

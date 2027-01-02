@@ -12,8 +12,9 @@ $ pip install scm2cpp-tfs
 ```
 
 Installing needs a C++17 compiler and nothing else.  If `nvcc` is on
-the path, the batched GPU solver is built as well; without it the
-package installs and works the same, minus that one method.
+the path, the batched GPU solver is built as well, for the GPU of that
+machine.  Without it, or where the GPU does not take its code
+(`cuda_available()` is `False` then), the same calls run on the CPU.
 
 ```python
 import numpy as np
@@ -36,17 +37,26 @@ model.score(y, beta)         # R^2
 Feature *j* is the mean of the last *j+1* observations, for *j* in
 0..wmax-1.  The matrix that would hold those features is never built:
 
-* **the Gram matrix** comes from the series' prefix sums in O(n p)
-  time -- forming X and multiplying it out would cost O(n p^2) time
-  and O(n p) space;
+* **the Gram matrix** comes from the series in O(n p) time: its
+  products with its own past, added up along both windows -- forming X
+  and multiplying it out would cost O(n p^2) time and O(n p) space;
 * **the descent** costs O(p) per coordinate instead of O(n), and is
   exactly resumable, so a path is walked warm and a grid of lambdas
   goes to a GPU at once;
-* **prediction** reads window means straight off the prefix sums and
-  skips every window the penalty dropped, so a sparse fit predicts in
-  time proportional to its own support.  Against numpy that has to
-  form the design first, `predict` is about 20x faster at p=200,
-  n=1800.
+* **prediction** weighs the last values of the series by the
+  coefficients of the windows that reach them, one pass over the rows
+  for each place that the longest window kept reaches back.  Against
+  numpy that has to form the design first, at p=200 and n=1800,
+  `predict` is 36x faster with a coefficient for every window and
+  about 100x with the twelve that a lasso kept, the longest of them 46.
+
+Nothing is subtracted on the way, so the answers have the digits that
+an explicit X would give them.  Up to version 0.7.0 they were
+differences of prefix sums, which grow with the series while the
+answers do not: for a price around 100 the coefficients had three
+digits left after 1,800 rows, one after 20,000 and none after 100,000,
+and a value of 1e8 anywhere spoiled all windows behind it.  For a
+series of that kind, fit again with a later version.
 
 ## Elastic net and ridge
 
@@ -55,7 +65,7 @@ on the same kernels and the same GPU path; `l1_ratio=1` is bit-for-bit
 the lasso.  `TemporalRidge` is the closed-form companion: the same
 design-free Gram matrix, one eigendecomposition, then O(p^2) per
 alpha -- a two-thousand-alpha ridge path over two hundred windows
-takes tens of milliseconds.
+takes 14 milliseconds.
 
 ## Choosing lambda
 
@@ -69,12 +79,12 @@ it something where they are not, standardize first.
 ## Logistic regression with L1
 
 `TemporalLogistic` classifies from the same windows, still with no
-design matrix anywhere: the fixed quadratic G/4 comes from the
-prefix-sum Gram construction, the linear predictor is the prediction
+design matrix anywhere: the fixed quadratic G/4 comes from the same
+Gram construction, the linear predictor is the prediction
 kernel, and the gradient X'(y - mu) is the cross-product builder
 applied to the current residual.  Objectives agree with
-scikit-learn's L1 `LogisticRegression` to 2e-16; a 15-lambda path
-over 100 windows and 3000 rows takes 0.16 s.
+scikit-learn's L1 `LogisticRegression` to 6e-16; a 15-lambda path
+over 100 windows and 3000 rows takes 0.1 s.
 
 ```python
 clf = TemporalLogistic(series, wmax=100, nobs=3000)
@@ -136,11 +146,14 @@ rolling_min(x, 20)                  # one window
 rolling_mean(x, range(1, 201))      # one row per window
 ```
 
-Min and max run on a translated monotone-deque kernel, O(n) per
-window, and match pandas exactly; sum, mean and std ride prefix sums
-(std's precision note is in its docstring).  Over all windows 1..200
-on a 100k-point series: min 2.9x pandas, mean 6.6x -- constant-factor
-wins, stated as such, since the output itself is O(n w).
+Each kernel takes O(n) per window length.  Min and max run on a
+monotone deque and match pandas exactly, windows with missing values
+(NaN) included.  Sum, mean and std add up two running sums that meet
+inside the window: what stands outside of it, a large value or a
+missing one, is not in the answer, and a calm stretch of a long or large
+series keeps its digits.  Over all windows 1..200 on a 100k-point
+series: min and max 2.5x pandas, sum 4.6x, mean 3.8x, std 3.7x --
+constant-factor wins, stated as such, since the output itself is O(n w).
 
 ## Bootstrap: is the selection stable?
 
@@ -169,7 +182,7 @@ lookback windows explain tomorrow's move:
 $ pip install scm2cpp-tfs pandas
 $ python3 pandas_demo.py
 rows 1821, candidate windows 120, GPU yes
-chosen lambda 4.35e-05 (9 of 120 windows kept)
+chosen lambda 1.13e-07 (9 of 120 windows kept)
 
 selected windows (largest coefficient first); the target was built from 5 and 60:
  window  coefficient
@@ -188,6 +201,8 @@ committed to `python/scm2cpp-tfs/`.  That repository also derives the
 covariance-update solver automatically from a naive one by finite
 differencing.  To refresh the committed C++ after changing the Scheme,
 run `regenerate.sh` -- that step, and only that step, needs Racket.
+`check-tfs.py` compares an installed package with designs, windows and
+sums written out.
 
 ## License
 

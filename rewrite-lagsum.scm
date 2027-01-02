@@ -245,8 +245,8 @@
 ;; ---------------- the terms ----------------
 
 ;; A sum over the LEN products of V from A on with W from B on; SITE is how it is written.  The bases are
-;; free to differ: a mixed pair like (ps, y) is the build-P family
-;; of the covariance kernel just as (ps, ps) is its build-S.  Where a factor is a vector of window sums
+;; free to differ: a mixed pair like (ps, y) is a term of the products with a target just as
+;; (ps, ps) is one of the Gram matrix.  Where a factor is a vector of window sums
 ;; the term is the sum of such sums for all U below COUNT, at most MOST, U being a coordinate of its own that is in
 ;; A, or B: SUMS has (U MOST COUNT) for each.  A, B, LEN, MOST and COUNT are linear forms.
 (struct term (site v w a b len sums))
