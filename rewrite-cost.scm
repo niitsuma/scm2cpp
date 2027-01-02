@@ -148,6 +148,7 @@
        (sum-over i (poly-add (expr->poly hi)
                              (poly-mul (poly-const -1) (expr->poly lo)))
                  (expr->poly hi) (seq b))]
+      [`(%anew . ,_) (poly-const 0)]    ; once in a while (rewrite-incremental.scm)
       [`(begin ,b ...) (seq b)]
       [`(with-arrays ,_ ,b ...) (seq b)]
       [`(,(or 'let 'let*) ,(? list? binds) ,b ...)

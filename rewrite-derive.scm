@@ -194,10 +194,12 @@
   (for/list ([x (names-written wbody)] #:when (or (callers? x) (positive? (mentions x after)))) x))
 
 ;; (* p) for a rank-one table's cell count is what the driver writes;
-;; the emitter wants the plain operand.
+;; the emitter wants the plain operand.  And (%anew V STATEMENT ..), which
+;; has told the rules what these are for, is a block (rewrite-incremental.scm).
 (define (tidy e)
   (match e
     [`(* ,x) (tidy x)]
+    [`(%anew ,_ . ,ss) `(begin ,@(map tidy ss))]
     [(? pair?) (map tidy e)]
     [_ e]))
 

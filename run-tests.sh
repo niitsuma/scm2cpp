@@ -653,7 +653,7 @@ kernel_shows() {   # what the translator's log and the C++ must show
         derive-sweeps)
             [ $round = plain ] || need "a sweep is not derived" [ "$(grep '^derive: ' "$f.log" | grep -o differencing | wc -l)" = 9 ] || return
             [ $round = plain ] || need "a table is made again" [ "$(grep -c '^derive: \(path\|halved\): .* precompute merge ' "$f.log")" = 2 ] || return;;
-        derive-steps|derive-weights|derive-scaled|derive-operands)
+        derive-steps|derive-weights|derive-scaled|derive-digits|derive-operands)
             case $probe in derive-steps|derive-operands) n=8;; derive-weights) n=9;; *) n=7;; esac
             [ $round = plain ] && return
             need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = $n ] || return
@@ -811,6 +811,9 @@ kernel derive-weights "plain derive blas cublas" 'in-product: raise differencing
 # All of the scratch times a number, by itself or in one statement with a step: weights that decay, a step back
 # into a ball, a gradient that has the vector itself in it.
 kernel derive-scaled "plain derive blas cublas" 'by-margins: raise differencing matmul guard$'
+# Many rounds in which a vector is given back the length that the steps take from it, or the residual goes to 0: what
+# rounding leaves in a table would be all of it in the end, were the tables not made anew in between.
+kernel derive-digits "plain derive blas cublas" 'of-length-1: raise differencing matmul guard$'
 # Along rows that are made of others: without their means and over their deviations, squared, the difference of
 # two; for several targets, or with means that are others in every outer round.  Each is written down in a table,
 # and no product stays a nest of loops: 25 calls in eight functions.

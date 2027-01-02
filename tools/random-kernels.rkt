@@ -257,7 +257,7 @@
 (define (scaling at set-at! s [moved at])
   (define i (name 'i))
   (define r (moved i))
-  (define c (choose [6 (pick 0.5 0.5 2.0 -1.0 0.25 0.0)] [1 (one-of (scope-scalars s))] [1 `(vector-ref ,(vector-of 'p s) ,(index 'p s))] [1 '(- 1.0 (* 0.5 lam))]))
+  (define c (choose [6 (pick 0.5 0.5 2.0 -1.0 0.25 0.0 64.0)] [1 (one-of (scope-scalars s))] [1 `(vector-ref ,(vector-of 'p s) ,(index 'p s))] [1 '(- 1.0 (* 0.5 lam))]))
   (count-to i (most-of 'n)
             (set-at! i (choose [3 (pick `(* ,c ,r) `(* ,r ,c))]
                                [1 `(/ ,r ,(pick 2.0 4.0 '(+ 1.0 lam)))]
