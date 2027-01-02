@@ -96,6 +96,24 @@
   (unless (equal? (linear-part (car c) 'V) (cadr c))
     (printf "NG: the linear part of ~s: ~s\n" (car c) (linear-part (car c) 'V)) (exit 1)))
 
+;; .. and what it is where V is 0, which stays when V is scaled
+;;[ja] V が 0 のときの値。V を定数倍しても、この分は変わらない。
+(for ([c '(((array-sum (* (row x j) V))             #f)
+           ((array-sum (* (row x j) (- w V)))       (array-sum (* (row x j) w)))
+           ((array-sum (* (row x j) (- V w)))       (array-sum (* (row x j) (* -1.0 w))))
+           ((array-sum (* (+ V 1.0) (row x j)))     (array-sum (* 1.0 (row x j))))
+           ((array-sum (- w (/ V w) V u))           (array-sum (- w u)))
+           ((array-sum (- V u w))                   (array-sum (* -1.0 (+ u w))))
+           ((array-sum (scale 2.0 (- (- w V))))     (array-sum (scale 2.0 (* -1.0 w))))
+           ((array-dot (slice (+ V w) 0 k) u)       (array-dot (slice w 0 k) u))
+           ((array-sum (* u (slice V 0 k)))         #f)
+           ((range-sum (i n) (* (vector-ref u i) (- (vector-ref V i) (vector-ref w i)))) (range-sum (i n) (* (vector-ref u i) (* -1.0 (vector-ref w i)))))
+           ((array-reduce + 0.0 (- w V))            (array-reduce + 0.0 w))
+           ((array-sum (* (row V t) u))             #f))])
+  (unless (memv (degree (car c) 'V) '(1 affine)) (printf "NG: ~s has no terms of degree one\n" (car c)) (exit 1))
+  (unless (equal? (rest-part (car c) 'V) (cadr c))
+    (printf "NG: the part of ~s without V: ~s\n" (car c) (rest-part (car c) 'V)) (exit 1)))
+
 ;; the coordinates: what a range-for binds, over one extent that stays as it
 ;; is, and that means nothing else anywhere in the block
 (define (coordinates-of e) (sort (hash->list (coordinates e)) symbol<? #:key car))
@@ -133,7 +151,12 @@
              (#:more ((set! p (- p 1))))                                 ; the number of directions does
              (#:over q)                                                  ; the sweep has another one than x
              (#:over (- q 1))
-             (#:more ((array-dec! resid (scale 0.5 resid))))             ; along itself
+             (#:more ((array-mul! resid w)))                             ; by more than one number
+             (#:more ((array-mul! resid (vector-ref resid 0))))          ; by an element: the memo would be resid
+             (#:more ((array-set! resid w)))                             ; all of it
+             ;; || w - resid ||^2 asks for more than itself once resid is multiplied
+             (#:context (* (array-sum (* (row x j) resid)) (array-sum (* (- w resid) (- w resid)))) #:more ((array-mul! resid 0.5)))
+             (#:more ((array-set! resid (+ resid (* resid w)))))         ; each element by another number
              (#:more ((array-dec! resid (scale 0.5 w)) (vector-set! w 0 1.0))) ; .. a vector that changes
              (#:more ((array-dec! resid (scale 0.5 u))))                 ; .. one of no known shape
              (#:more ((array-dec! resid (vector-ref resid 0))))          ; by an element: the memo would be resid
@@ -161,6 +184,15 @@
              (#:more ((array-dec! resid (scale 0.5 w))))                 ; along a vector that stays as it is
              (#:more ((array-dec! resid (* 0.125 (array-sum resid)))))   ; the same for all elements: an intercept
              (#:more ((array-inc! resid old)))
+             ;; all of it times one number, which may be asked from it; the same with a step, or several, in one
+             (#:more ((array-mul! resid 0.5)))
+             (#:more ((array-div! resid (+ 1.0 (array-sum (* resid resid))))))
+             (#:context (array-sum (* (row x j) (- w resid))) #:more ((array-mul! resid (array-sum (* (row x j) resid)))))
+             (#:context (* (array-sum (* (row x j) resid)) (array-sum (* (- w resid) (- w resid)))))
+             (#:more ((array-dec! resid (scale 0.5 resid))))
+             (#:more ((array-set! resid (- w resid))))
+             (#:more ((array-set! resid (- (scale 0.5 resid) (scale old (row a j)) (* 0.25 old)))))
+             (#:more ((array-dec! resid (scale 0.5 (- (scale lam resid) (+ (row x j) (row a 0)))))))
              ;; with weights, in the product, in the update, in both; divided; what is not in them; with means
              (#:context (array-sum (* (* w (row x j)) resid)))
              (#:context (array-sum (/ (* (row x j) resid) w)))
@@ -254,6 +286,13 @@
                            [_ #f]))
                        d)))
     (printf "NG: matrix shape does not restore the residual rows\n") (exit 1)))
+;; A row of it may be multiplied by a number, or all of it; not a column, nor a row by another number for each element
+;;[ja] 残差の 1 行、または全体なら、定数倍してもよい。列の定数倍や、要素ごとに違う数は対象にしない。
+(for ([c '((#t (row-mul! resid t 0.5)) (#t (row-div! resid t 2.0)) (#t (array-mul! resid lam)) (#t (row-set! resid t (- (scale 0.5 (row resid t)) (scale old (row x j)))))
+           (#f (col-mul! resid j 0.5)) (#f (col-mul! resid t 0.5)) (#f (row-mul! resid t (row x j))) (#f (array-mul! resid resid)) (#f (row-set! resid t (row x j))))])
+  (define sweep (let add ([e msweep]) (match e [`(row-dec! . ,_) `(begin ,(cadr c) ,e)] [(? list?) (map add e)] [_ e])))
+  (unless (eq? (car c) (and (incrementalize sweep 'resid mdims) #t))
+    (printf "NG: the sweep of a matrix with ~s is ~a\n" (cadr c) (if (car c) "refused" "derived")) (exit 1)))
 ;; One task alone, number T: its row is a vector, and so is all that is made for it, not a table with a row for each of
 ;; the tasks.  The weights of that row are read before the loops only if they have a round: else there may be no such row.
 ;;[ja] 課題 1 つだけの掃引なら、その行はベクトルで、作る表も 1 行分。重みの行をループの前に読むのは、1 回は回るときだけ。

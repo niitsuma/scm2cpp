@@ -647,8 +647,8 @@ kernel_shows() {   # what the translator's log and the C++ must show
         derive-sweeps)
             [ $round = plain ] || need "a sweep is not derived" [ "$(grep '^derive: ' "$f.log" | grep -o differencing | wc -l)" = 9 ] || return
             [ $round = plain ] || need "a table is made again" [ "$(grep -c '^derive: \(path\|halved\): .* precompute merge ' "$f.log")" = 2 ] || return;;
-        derive-steps|derive-weights)
-            n=8; [ $probe = derive-steps ] || n=9
+        derive-steps|derive-weights|derive-scaled)
+            case $probe in derive-steps) n=8;; derive-weights) n=9;; *) n=7;; esac
             [ $round = plain ] || need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = $n ] || return;;
         changepoint)
             n=5; [ $round = tables ] || n=0
@@ -796,6 +796,9 @@ kernel derive-steps "plain derive blas cublas" 'normed: raise differencing entry
 # Weights of the elements: in what a step adds up, in the residual, divided by, around squares, made again
 # in every outer round; a residual formed where it is asked for; rows without their means.
 kernel derive-weights "plain derive blas cublas" 'in-product: raise differencing matmul guard$'
+# All of the scratch times a number, by itself or in one statement with a step: weights that decay, a step back
+# into a ball, a gradient that has the vector itself in it.
+kernel derive-scaled "plain derive blas cublas" 'by-margins: raise differencing matmul guard$'
 
 # ---- the -M wrappers, from Python ----
 # The Python path runs where numpy is: the moving-average covariance

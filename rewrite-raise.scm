@@ -25,7 +25,9 @@
 ;;;;       col-inc!/col-dec! when it walks one column;
 ;;;;       a *= or /= loop becomes array-mul!/array-div!; the operand
 ;;;;       may be one scalar for all elements as well as a vector
-;;;;       expression;
+;;;;       expression.  One that makes the new element of the old one
+;;;;       in another way, s r_i - d x_i say, is (array-set! r E), with
+;;;;       r in E;
 ;;;;   R5  an accumulator initialized to zero and bumped once folds
 ;;;;       into its own binding;
 ;;;;   R6  a binding read exactly once disappears into the fill around
@@ -57,6 +59,7 @@
          (only-in (file "out-of-sight.scm") names-written written-vars binders heads-in only-a-value?)
          (only-in (file "sexp-walk.scm")
                   walk-collect subst tree-map plus minus unit-offset)
+         (only-in (file "array-terms.scm") change change-in change->form)
          (only-in (file "rewrite-normalize.scm") elem->vexpr))
 
 (provide raise-loops range-fors
@@ -120,8 +123,9 @@
 ;; IX as W*N + R, (W R), of a place in an array whose rows have N elements; #f if it is not
 ;; written as the sum of such products and what is the place in the row.
 ;;[ja] 平坦な添字を W*N + R に分ける。積と、行の中の位置との和として書かれていなければ #f。
+(define (factors e) (match e [`(* ,es ...) (append-map factors es)] [_ (list e)]))
+(define (sorted-factors e) (sort (factors e) string<? #:key (lambda (x) (format "~s" x))))
 (define (row-and-rest ix N)
-  (define (factors e) (match e [`(* ,es ...) (append-map factors es)] [_ (list e)]))
   (define ns (factors N))
   ;; what is left of the factors FS without those of N, none of which has to be the last
   (define (others fs)
@@ -156,8 +160,8 @@
       [`(let ,(? symbol?) . ,_) #t]
       [_ #f]))
   (pair? (walk-collect loop? e)))
-;; the forms for a loop that update an array, or part of it
-(define updating-heads '(array-dec! array-inc! row-dec! row-inc! col-dec! col-inc!))
+;; does the form E give an array, or a row of it, a vector expression, or add one to it?
+(define (updating? e) (match (change-in e) [(change _ (or 'set 'inc 'dec) _ _ _) #t] [_ #f]))
 ;; The number, computed from I, of the row or column of a matrix that the statements SS of a loop over I
 ;; update an array along; or #f.  It is the same wherever they ask for it.
 ;;[ja] ループの文が配列を更新するのに使う行(列)の番号で、ループの添字 i から計算されるもの。なければ #f。文の途中で値は変わらない。
@@ -165,7 +169,7 @@
   (define changing (set-union (binders ss) (written-vars ss)))
   (define (fixed? e)
     (match e [(? symbol?) (not (set-member? changing e))] [`(,(or '+ '- '*) ,es ..1) (andmap fixed? es)] [_ (exact-integer? e)]))
-  (for*/or ([e (walk-collect pair? ss)] #:when (and (memq (car e) updating-heads) (list? e)) [v (walk-collect pair? (last e))])
+  (for*/or ([e (walk-collect updating? ss)] [v (walk-collect pair? (last e))])
     (match v
       [`(,(or 'row 'col) ,_ ,(? pair? number)) (and (positive? (occurrences number i)) (fixed? number) number)]
       [_ #f])))
@@ -179,7 +183,7 @@
   (define (form s)
     (match s
       [`(array-sum ,v) `(array-sum ,(numbers v))]
-      [`(,(? (lambda (h) (memq h updating-heads)) h) ,at ..1 ,v) `(,h ,@at ,(numbers v))]
+      [(? updating? `(,h ,at ..1 ,v)) `(,h ,@at ,(numbers v))]
       [_ s]))
   (if (ormap (lambda (y) (set-member? changing y)) (cons x (flatten e))) ss (map (lambda (s) (tree-map form s)) ss)))
 ;; an element, or what is computed from elements and the numbers that stand there
@@ -229,26 +233,35 @@
         [`(,(or '+ '- '* '/) ,us ...) (append-map numbers us)]
         [_ (list v)]))
     (and v (andmap early? (numbers v)) v))
-  ;; R4: the loop over I, below N, that gives each element (A IS ..) the value RHS, as one form, or #f: an update of the
-  ;; vector A, or along the last axis of a declared array, or the first, the other indices fixed, once R2 has read the
-  ;; flat index as axes: a row of a matrix, a column, a fiber of a tensor.  What is not the element has to be
-  ;; the same number for all of them, where the loop goes over all there are, or a vector expression.
-  ;;[ja] R4: 要素 (a is ..) に rhs を入れるループを、1 つの更新の形にしたもの。できなければ #f。ベクトル全体か、宣言された配列の最後の軸
-  ;;[ja] (行)または最初の軸(列)に沿った更新。足したり掛けたりするものは、ベクトルの式か、(ループが全要素を回るなら)全要素に共通の数。
+  ;; R4: the loop over I, below N, that gives each element (A IS ..) the value RHS, which it has a part in, as one form, or
+  ;; #f: a change of the vector A, or along the last axis of a declared array, or the first, the other indices fixed, once
+  ;; R2 has read the flat index as axes: a row of a matrix, a column, a fiber of a tensor.  What is not the element has to be
+  ;; the same number for all of them, where the loop goes over all there are, or a vector expression.  One index may go
+  ;; through all elements of a matrix, too, N being their number.
+  ;;[ja] R4: 要素 (a is ..) に、その要素を使って作った値 rhs を入れるループを、1 つの形にしたもの。できなければ #f。ベクトル全体か、宣言された
+  ;;[ja] 配列の最後の軸(行)または最初の軸(列)に沿った更新。足したり掛けたりするものは、ベクトルの式か、(ループが全要素を回るなら)
+  ;;[ja] 全要素に共通の数。1 回の四則演算で書けない変え方(s r_i - d x_i など)は、自分自身を含む式の代入 (array-set! r ..) にする。
+  ;;[ja] 行列の全要素を 1 つの添字でたどるループでもよい(共通の数を足す、掛けるだけのとき)。
   (define (self-update i N a is rhs)
     (define (along? length-of) (and (equal? (length-of a) N) (equal? (rank a) (length is)) (= 1 (count (lambda (x) (eq? x i)) is))))
-    (define-values (forms at all?)
-      (cond [(null? (cdr is)) ; (a matrix that is gone through by one index is no vector)
-             (values (if (rank a) '() '((- . array-dec!) (+ . array-inc!) (* . array-mul!) (/ . array-div!))) '() (equal? (assq a base-exts) (cons a N)))]
-            [(and (eq? (last is) i) (along? row-width)) (values '((- . row-dec!) (+ . row-inc!)) (drop-right is 1) #t)]
-            [(and (eq? (car is) i) (along? col-height)) (values '((- . col-dec!) (+ . col-inc!)) (cdr is) #t)]
-            [else (values '() '() #f)]))
+    (define flat? (and (null? (cdr is)) (rank a) #t))
+    (define-values (part at all?)
+      (cond [flat? (values (and (equal? (sorted-factors `(* ,@(cadr (assq a dims)))) (sorted-factors N)) 'array) '() #t)]
+            [(null? (cdr is)) (values 'array '() (equal? (assq a base-exts) (cons a N)))]
+            [(and (eq? (last is) i) (along? row-width)) (values 'row (drop-right is 1) #t)]
+            [(and (eq? (car is) i) (along? col-height)) (values 'col (cdr is) #t)]
+            [else (values #f '() #f)]))
+    (define (form how by) (and by (change->form (change part how a at by))))
     (define (this? e) (equal? e `(,(if (null? at) 'vector-ref 'array-ref) ,a ,@is)))
+    (define names '((- . dec) (+ . inc) (* . mul) (/ . div)))
     (match rhs
+      [_ #:when (not part) #f]
       [(or `(,op ,(? this?) ,term) `(,(and op (or '+ '*)) ,term ,(? this?)))
-       #:when (and (assq op forms) (zero? (occurrences (list term N) a)))
-       (define change (if (zero? (occurrences term i)) (and all? (only-a-value? term) (early? term) term) (view term i N)))
-       (and change `(,(cdr (assq op forms)) ,a ,@at ,change))]
+       #:when (and (assq op names) (zero? (occurrences (list term N) a)))
+       (form (cdr (assq op names)) (if (zero? (occurrences term i)) (and all? (only-a-value? term) (early? term) term) (and (not flat?) (view term i N))))]
+      [(? pair?)
+       #:when (and all? (not flat?) (zero? (occurrences N a)) (< 0 (occurrences rhs a)) (= (occurrences rhs a) (length (walk-collect this? rhs))))
+       (form 'set (view rhs i N))]
       [_ #f]))
   (match e
     ;; R1: the counting do

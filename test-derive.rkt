@@ -394,6 +394,10 @@
              ((2 ((< p n) (< p (* 2 iters))) ((< q n) (< q (* 2 iters)))) ,(all-declared (rounds x) (rounds z)))
              ((1 ((< p n) (< p (* 4 iters)))) ,(all-declared (rounds x) '(vector-set! w 0 1.0) (rounds x)))
              ((1 ((< p n) (< p (+ (* 2 iters) (* 20 m))))) ,(all-declared (rounds x) `(range-for (t 10) (range-for (k m) ,x))))
+             ;; .. with a factor of all of r in the rounds, or between the two loops; not by another number for each element
+             ((1 ((< p n) (< p (* 2 iters)))) ,(all-declared (rounds x '(array-mul! r 0.5))))
+             ((1 ((< p n) (< p (* 4 iters)))) ,(all-declared (rounds x) '(range-for (i n) (vector-set! r i (/ (vector-ref r i) (+ 1.0 m)))) (rounds x)))
+             ((2 ((< p n) (< p (* 2 iters)))) ,(all-declared (rounds x) '(array-mul! r w) (rounds x)))
              ;; the arms of a test; what the test has said need not be asked, and may say that there is nothing to win
              ((2 ((< p n) (< p (* 2 iters))) ((< q n) (< q (* 2 iters)))) ,(all-declared `(if (> m 0) ,(rounds x) ,(rounds z))))
              ((2 ((< p n) (< p (* 2 iters))) ((< q n) (< q (* 2 iters)))) ,(all-declared '(vector-set! w 0 1.0) `(if (> m 0) ,(rounds x) ,(rounds z))))

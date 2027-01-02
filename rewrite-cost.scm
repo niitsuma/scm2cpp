@@ -20,7 +20,7 @@
 ;;;; is given sizes.
 
 (require (only-in (file "sexp-walk.scm") walk-collect)
-         (only-in (file "array-terms.scm") one-number?))
+         (only-in (file "array-terms.scm") change change-in one-number?))
 
 (provide program-cost program-space poly-add poly<=? poly<? outgrows? outlays less-than poly-eval expr->poly)
 
@@ -163,9 +163,10 @@
        (poly-add (poly-const 1) (expr-cost c dims base-exts) (seq b))]
       [`(cond (,cs . ,bs) ...)
        (poly-add (poly-const (length cs)) (expr-cost cs dims base-exts) (apply poly-add (map seq bs)))]
-      [(or `(,(and op (or 'array-inc! 'array-dec! 'array-mul! 'array-div!)) ,a ,v) `(,(and op (or 'row-inc! 'row-dec! 'col-inc! 'col-dec!)) ,a ,_ ... ,v))
+      [(app change-in (change part how a _ v))
+       #:when (not (and (eq? how 'set) (eq? part 'array) (not (memq a (flatten v)))))
        ;; one number is for all elements that there are, and costs what the loop over them does
-       (define changed (match op [(or 'row-inc! 'row-dec!) `(row ,a 0)] [(or 'col-inc! 'col-dec!) `(col ,a 0)] [_ a]))
+       (define changed (if (eq? part 'array) a `(,part ,a 0)))
        (poly-add (if (one-number? v (append dims base-exts))
                      (vlen changed dims base-exts)
                      (poly-add (poly-const 1) (vlen v dims base-exts)))

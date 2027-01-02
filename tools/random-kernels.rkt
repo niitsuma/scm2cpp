@@ -13,7 +13,8 @@
 ;;;; or where a vector is made, or all of them in an arm of a test or in a loop.  There may be two
 ;;;; sweeps: in one loop or in two, in the arms of a test, along one matrix or two, and a loop that
 ;;;; starts them again from Y.  The elements of the scratch may have weights, or be what is missing
-;;;; from a vector, and the rows means that are taken off.
+;;;; from a vector, and the rows means that are taken off.  All of the scratch may be multiplied by a
+;;;; number, between two sweeps or in a step.
 ;;;;
 ;;;; The sizes are small, P below N, for the derived branch to be the one that
 ;;;; runs, and the numbers are such that sums come out exact in any order.
@@ -24,7 +25,7 @@
 ;;[ja] 配列の形を、ループのまわりか、ベクトルを作る場所だけで、または条件の枝やループの中で宣言する関数もある。
 ;;[ja] 掃引は 2 つのこともある: 1 つのループの中、続けて 2 つのループ、条件の 2 つの枝、1 つまたは 2 つの行列に沿って、
 ;;[ja] さらに y からやり直す外側のループの中。作業配列の要素に重みがあること、あるベクトルとの差として使われること、行から平均を引く
-;;[ja] こともある。
+;;[ja] こともある。作業配列の全体を、掃引のあいだや 1 歩の中で定数倍することもある。
 ;;[ja] 大きさは P < N(導出した側の枝が動く)で、値は足す順序によらず正確に求まるものにしてある。
 
 (require "random-choice.rkt")
@@ -197,7 +198,8 @@
   `(let ((,old (vector-ref ,b ,j)))
      (let ((,new (soft (+ ,old (* 0.125 (array-sum ,(pick `(* ,(weighted) ,r) `(* w ,along ,r) `(* ,(weighted) (- ,r w)))))) lam)))
        (vector-set! ,b ,j ,new)
-       (array-dec! ,r ,(pick `(scale (- ,new ,old) ,(weighted)) `(scale (- ,new ,old) ,along) `(* (- ,new ,old) ,(weighted)))))))
+       ,(let ([step (pick `(scale (- ,new ,old) ,(weighted)) `(scale (- ,new ,old) ,along) `(* (- ,new ,old) ,(weighted)))])
+          (choose [6 `(array-dec! ,r ,step)] [1 `(array-set! ,r (- (scale ,(pick 0.5 'lam) ,r) ,step))] [1 `(begin (array-dec! ,r ,step) (,(pick 'array-mul! 'array-div!) ,r 2.0))])))))
 ;; What a step adds up for the element I, where the row has X and the scratch R; the element of what the scratch is
 ;; moved along; and is the sum that of what is missing from the scratch?
 ;; ROW-AT gives an element of the row of weights that is the scratch's own, if it is one row of several.
@@ -227,6 +229,18 @@
      ,(count-to i (most-of 'n) `(set! ,acc (+ ,acc ,(if along `(* ,(along i) ,(at i)) (at i)))))
      ,@(if (chance 0.5) (list (count! acc)) '())
      ,(count-to i2 (most-of 'n) (set-at! i2 `(,(pick '- '- '+) ,(moved i2) ,(if along `(* ,change ,(along i2)) change))))))
+;; .. or all of it is multiplied by one number, which may come with a step along a vector, in one statement
+;;[ja] 作業配列の全要素を 1 つの数で掛けるか割る。ベクトルに沿った 1 歩と一緒に、1 つの文で書くこともある。
+(define (scaling at set-at! s [moved at])
+  (define i (name 'i))
+  (define r (moved i))
+  (define c (choose [6 (pick 0.5 0.5 2.0 -1.0 0.25 0.0)] [1 (one-of (scope-scalars s))] [1 `(vector-ref ,(vector-of 'p s) ,(index 'p s))] [1 '(- 1.0 (* 0.5 lam))]))
+  (count-to i (most-of 'n)
+            (set-at! i (choose [3 (pick `(* ,c ,r) `(* ,r ,c))]
+                               [1 `(/ ,r ,(pick 2.0 4.0 '(+ 1.0 lam)))]
+                               [1 `(- ,r (* ,c ,r))]
+                               [2 `(,(pick '+ '-) (* ,c ,r) (* ,(pick 0.5 0.25 'lam) ,(pick `(vector-ref w ,i) `(vector-ref y ,i) (x-at 0 i))))]
+                               [1 `(- (* ,c ,r) ,(pick 0.5 (one-of (scope-scalars s))))]))))
 ;; .. along the two directions of XK, whose coefficients are C's first
 (define (sweep-xk r s d)
   (define j (name 'j))
@@ -242,7 +256,7 @@
     (choose [4 (apply count-to t end ss)]
             [1 `(do ((,t 0 (+ ,t 1))) (,(pick `(>= ,t ,end) `(not (< ,t ,end)))) ,@ss)]
             [1 `(do ((,t 0 (+ ,t 1)) (,go ,(pick 1.0 1.0 0.125) (* 0.5 ,go))) ((or (= ,t ,end) (< ,go 0.25))) ,@ss)]))
-  (define (free) (if (chance 0.25) (list (free-step (lambda (i) `(vector-ref ,r ,i)) (lambda (i e) `(vector-set! ,r ,i ,e)) s)) '()))
+  (define (free) (if (chance 0.25) (list ((pick free-step free-step scaling) (lambda (i) `(vector-ref ,r ,i)) (lambda (i e) `(vector-set! ,r ,i ,e)) s)) '()))
   (define (loop . passes) (until (name 't) 'rounds `(begin ,@(some 2) ,@(free) ,@passes ,@(free) ,@(some 2))))
   (define (test) `(> ,(value 1 s) ,(constant)))
   (define (again) (let ([i (name 'i)]) (count-to i 'n `(vector-set! ,r ,i ,(pick `(vector-ref y ,i) `(* 0.5 (vector-ref ,r ,i)))))))
@@ -264,7 +278,8 @@
   (define sweep (count-to j 'p pass))
   (choose [4 (in-rounds (count-to j 'p (count-to a 2 pass)))]
           [2 (in-rounds (count-to a 2 sweep))]
-          [2 (in-rounds (count-to a 2 (free-step at set-at! s moved) sweep))]
+          [2 (in-rounds (count-to a 2 ((pick free-step free-step scaling) at set-at! s moved) sweep))]
+          [1 (in-rounds (count-to j 'p (count-to a 2 pass)) (let ([i (name 'i)]) (count-to i '(* 2 n) `(vector-set! xk ,i (* ,(pick 0.5 '(vector-ref b 0)) (vector-ref xk ,i))))))]
           [2 (count-to a 2 (in-rounds sweep))]
           ;; one of them alone; where there are no rounds, its number may be that of none
           [1 `(let ((,a ,(pick 0 1 '(if (< 0 rounds) 1 1000000)))) ,(in-rounds sweep))]))
@@ -282,8 +297,8 @@
   (define down? (chance 0.7))
   (define change (let ([e (if down? `(- ,new ,old) `(- ,old ,new))]) (pick e e e `(* 0.5 ,e) `(* (vector-ref c ,j) ,e))))
   (define update
-    (let ([x (along (x-at j i2) i2)])
-      (count-to i2 (most-of 'n) (set-at! i2 `(,(if (eq? down? missing?) '+ '-) ,(moved i2) ,(pick `(* ,change ,x) `(* ,x ,change)))))))
+    (let ([x (along (x-at j i2) i2)] [r (moved i2)])
+      (count-to i2 (most-of 'n) (set-at! i2 `(,(if (eq? down? missing?) '+ '-) ,(if (chance 0.08) `(* ,(pick 0.5 '(- 1.0 lam)) ,r) r) ,(pick `(* ,change ,x) `(* ,x ,change)))))))
   `(let ((,rho ,(pick 0.0 0.0 0.0 `(vector-ref c ,j))) (,old ,old-value))
      ,(count-to i (most-of 'n) `(set! ,rho (+ ,rho ,(term (x-at j i) (at i) i))))
      ,@(perhaps s1 0.25)

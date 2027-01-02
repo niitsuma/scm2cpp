@@ -48,10 +48,10 @@
 ;;                                       does.
 ;;       (array-permute! a idx)          a = a[idx] in place, through a
 ;;                                       temporary copy of a
-;;       (row-inc! a i e)                row i of 2-D a, += e
-;;       (row-dec! a i e)                row i of 2-D a, -= e
-;;       (col-inc! a j e)                column j of 2-D a, += e
-;;       (col-dec! a j e)                column j of 2-D a, -= e
+;;       (row-inc! a i e)                row i of 2-D a, += e; likewise
+;;       (row-dec! a i e)                row-set!, row-mul!, row-div!, for
+;;       (col-inc! a j e)                =, *= and /=
+;;       (col-dec! a j e)                column j, and col-set! etc.
 ;;       (row a j), (col a j)            row j / column j of a declared
 ;;                                       2-D a as a vector operand (a
 ;;                                       column is strided); with more
@@ -329,7 +329,8 @@
 ;; those that mean something in an expression over arrays.
 ;;[ja] with-arrays が、ほかのマクロより先に自分で読む名前。
 (define read-by-with-arrays
-  '(with-arrays array-ref array-set! array-inc! array-dec! array-mul! array-div! row-inc! row-dec! col-inc! col-dec!
+  '(with-arrays array-ref array-set! array-inc! array-dec! array-mul! array-div!
+    row-set! row-inc! row-dec! row-mul! row-div! col-set! col-inc! col-dec! col-mul! col-div!
     array-gather! array-permute! array-sum array-dot array-reduce
     row col slice sub box scale matmul transpose contract))
 
@@ -357,8 +358,8 @@
 
     ;; a whole array; a row or a column of one, or a fiber
     [`(,(? update? set) ,(? symbol? y) ,e) (or (update set y e) (map walk f))]
-    [`(,(and set (or 'row-inc! 'row-dec!)) ,(? dims a) ,js ..1 ,e) (update set `(row ,a ,@js) e 'k)]
-    [`(,(and set (or 'col-inc! 'col-dec!)) ,(? dims a) ,js ..1 ,e) (update set `(col ,a ,@js) e 'k)]
+    [`(,(and set (or 'row-set! 'row-inc! 'row-dec! 'row-mul! 'row-div!)) ,(? dims a) ,js ..1 ,e) (update set `(row ,a ,@js) e 'k)]
+    [`(,(and set (or 'col-set! 'col-inc! 'col-dec! 'col-mul! 'col-div!)) ,(? dims a) ,js ..1 ,e) (update set `(col ,a ,@js) e 'k)]
     [`(array-gather! ,(? dims to) ,(? dims from) ,(? dims idx)) (gather to from idx)]
     [`(array-permute! ,(? dims a) ,(? dims idx)) (gather a a idx)]
 
@@ -376,8 +377,8 @@
   (case set
     [(array-inc! row-inc! col-inc!) '+]
     [(array-dec! row-dec! col-dec!) '-]
-    [(array-mul!) '*]
-    [(array-div!) '/]
+    [(array-mul! row-mul! col-mul!) '*]
+    [(array-div! row-div! col-div!) '/]
     [else #f]))
 (define (update? x) (and (memq x '(array-set! array-inc! array-dec! array-mul! array-div!)) #t))
 (define (scaling? set) (and (memq set '(array-mul! array-div!)) #t))
@@ -884,8 +885,8 @@
       [`(array-set! ,to (gathered ,from ,idx))
        (define new (for/list ([i (hash-ref store idx)]) (vector-ref (hash-ref store from) i)))
        (for ([x new] [i (in-naturals)]) (give! to (list i) (op-of 'array-set!) x))]
-      [`(,(and set (or 'row-inc! 'row-dec! 'col-inc! 'col-dec!)) ,a ,js ... ,e)
-       (define-values (row? x) (values (memq set '(row-inc! row-dec!)) (m e)))
+      [`(,(and set (app symbol->string (and name (regexp #rx"^(row|col)-")))) ,a ,js ... ,e)
+       (define-values (row? x) (values (regexp-match? #rx"^row" name) (m e)))
        (for ([k ((if row? last first) (dims-of a))])
 	 (give! a (if row? (append (map m js) (list k)) (cons k (map m js))) (op-of set) (if (table? x) ((table-at x) (list k)) x)))]
       [`(,set ,a ,e)
@@ -942,6 +943,8 @@
 		(array-gather! u v which) (array-permute! u which) (array-gather! u u which)
 		(row-inc! s 1 (col s 2)) (row-dec! s 2 (row s 1)) (col-inc! g 0 (scale (array-ref g 0 0) (row g 2)))
 		(row-inc! g 1 (slice (row g 0) 0 3)) (col-dec! s 3 (- (row s 0) (col s 3)))
+		(row-set! x 1 w) (col-set! x 2 (scale 2.0 u)) (row-set! t 1 0 (- (row t 1 0) (* 0.5 (row r 2 1)))) (row-set! s 1 (* 2.0 (col s 2)))
+		(row-mul! x 1 2.0) (row-div! x 0 (array-ref x 0 1)) (col-mul! x 1 u) (col-div! t 1 4 (+ w 9.0)) (row-mul! t 2 1 (array-sum w))
 		(range-for (i n) (range-for (j p) (array-set! y i j (array-sum (box x i j)))))
 		(range-for (i p) (range-for (j p) (array-set! g i j (array-reduce max -9.0 (box x i j)))))
 		;; a number out of an array

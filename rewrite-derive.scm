@@ -48,7 +48,7 @@
 
 (require (only-in (file "rewrite-driver.scm") derive-fixpoint/log counts)
          (only-in (file "rewrite-lagsum.scm") never-negative?)
-         (only-in (file "rewrite-incremental.scm") free-symbols first-round update-in update-direction)
+         (only-in (file "rewrite-incremental.scm") free-symbols first-round directions-in)
          (only-in (file "array-terms.scm") factors quotient-of extent-of)
          (only-in (file "rewrite-raise.scm") raise-loops range-fors)
          (only-in (file "out-of-sight.scm")
@@ -83,12 +83,12 @@
 ;; ---- the scratch and the coefficients, read off the raised sweep ----
 
 ;; Candidate (v . beta) pairs, in order of appearance.  V is the target
-;; of an update that the differencing knows (update-in), with the shapes DECLS;
+;; of an update that the differencing knows (directions-in), with the shapes DECLS;
 ;; BETA is any vector written at a coordinate of the update's direction, or #f if there is none.
 (define (scratch-candidates raised decls)
   (define updates
-    (for*/list ([e (walk-collect pair? raised)] [found (in-value (update-in e decls))] #:when found)
-      (cons (car found) (indices (update-direction (cdr found))))))
+    (for*/list ([e (walk-collect pair? raised)] [found (in-value (directions-in e decls))] #:when found)
+      (cons (car found) (append-map indices (cdr found)))))
   (define pairs
     (for*/list ([u updates]
                [e (walk-collect pair? raised)]

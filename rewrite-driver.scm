@@ -103,14 +103,16 @@
     (and (sweep? (car ss))
          (for/or ([v (if (list? v) v (list v))])
            (define one (block (list (car ss)) v (append (cdr ss) after) firsts))
-           ;; the sweeps of V that come next, with nothing between them that has to do with V, and what stands behind them
+           ;; the sweeps of V that come next, and what stands behind them.  Between two of them nothing may have to do with V, but for
+           ;; a statement that changes it, a factor of all of it say
            (define rows
              (let loop ([k 1] [more (cdr ss)])
                (match more
                  ['() '()]
                  [(cons s more) (cond [(zero? (mentions v s)) (loop (+ k 1) more)]
-                                      [(and (sweep? s) (set-member? (written-vars s) v)) (cons (+ k 1) (loop (+ k 1) more))]
-                                      [else '()])])))
+                                      [(not (set-member? (written-vars s) v)) '()]
+                                      [(sweep? s) (cons (+ k 1) (loop (+ k 1) more))]
+                                      [else (loop (+ k 1) more)])])))
            (define together
              (and one (for/or ([k (reverse rows)])
                         (define all (block (take ss k) v (append (drop ss k) after) firsts))

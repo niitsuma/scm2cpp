@@ -61,7 +61,19 @@
            ((range-for (i nobs) (array-set! x j i (- (array-ref x j i) d)))           ((row-dec! x j d)))
            ((range-for (j p) (array-set! x j i (+ (array-ref x j i) d)))              ((col-inc! x i d)))
            ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (next! s))))     #f)
-           ((range-for (i nobs) (vector-set! y i (- d (vector-ref y i))))             #f)
+           ;; .. by one number in a product, where a row may be multiplied, too, and all of a matrix by one index
+           ((range-for (i nobs) (array-set! x j i (* d (array-ref x j i))))           ((row-mul! x j d)))
+           ((range-for (j p) (array-set! x j i (/ (array-ref x j i) d)))              ((col-div! x i d)))
+           ((range-for (i (* nobs p)) (vector-set! x i (* (vector-ref x i) d)))       ((array-mul! x d)))
+           ((range-for (i (* p nobs)) (vector-set! x i (+ 1.0 (vector-ref x i))))     ((array-inc! x 1.0)))
+           ((range-for (i p) (vector-set! x i (* (vector-ref x i) d)))                #f)
+           ;; .. and what is no update by one operation gives the array a value in which it stands itself
+           ((range-for (i nobs) (vector-set! y i (- d (vector-ref y i))))             ((array-set! y (- d y))))
+           ((range-for (i nobs) (vector-set! y i (- (* c (vector-ref y i)) (* d (array-ref x j i))))) ((array-set! y (- (scale c y) (scale d (row x j))))))
+           ((range-for (i nobs) (array-set! x j i (- (* c (array-ref x j i)) (vector-ref y i)))) ((row-set! x j (- (scale c (row x j)) y))))
+           ((range-for (i nobs) (vector-set! y i (- (* c (vector-ref y i)) (vector-ref y 0)))) #f)
+           ((range-for (i nobs) (vector-set! y i (- (* (next! s) (vector-ref y i)) (array-ref x j i)))) #f)
+           ((range-for (i m) (vector-set! y i (- d (vector-ref y i))))                #f)
            ((range-for (i m) (vector-set! y i (- (vector-ref y i) d)))                #f)
            ((range-for (i nobs) (vector-set! y i (- (vector-ref y i) (vector-ref y 0)))) #f)
            ;; a number that takes a loop, or more than arithmetic with an element, is computed before the loop that the
@@ -100,8 +112,9 @@
   (unless (equal? new (let walk ([e (cadr c)]) (cond [(eq? e 'J) J] [(pair? e) (cons (walk (car e)) (walk (cdr e)))] [else e])))
     (printf "NG: ~s is raised to ~s\n" (car c) new) (exit 1)))
 
-;; .. and a matrix that is changed by one index stays as it is
-(for ([loop '((range-for (i nobs) (vector-set! x i (- (vector-ref x i) (vector-ref y i)))) (range-for (i (* p nobs)) (vector-set! x i (* 2.0 (vector-ref x i)))))])
+;; .. and a matrix that is changed by one index stays as it is, unless all its elements change by one number
+(for ([loop '((range-for (i nobs) (vector-set! x i (- (vector-ref x i) (vector-ref y i)))) (range-for (i (* p nobs)) (vector-set! x i (* (vector-ref y i) (vector-ref x i))))
+              (range-for (i (* p nobs)) (vector-set! x i (- 1.0 (vector-ref x i)))))])
   (when (raise-loops (list loop) dims exts) (printf "NG: ~s is raised: ~s\n" loop (raise-loops (list loop) dims exts)) (exit 1)))
 
 ;; R3 + R2: accumulation over a flat row
