@@ -313,9 +313,10 @@ class DerivedLasso:
     (--derive --cublas: the products on the device, X uploaded once per
     fit_path call), 'blas' (--derive --blas, CBLAS) and 'loops'
     (--derive alone: the products by the translator's own
-    scm2cpp-loops.hpp, no library).  backend=None takes the best one this machine built and
-    can run -- cublas only when a device answers -- and
-    derived_backend() says which that is; backend='blas' etc. insists.
+    scm2cpp-loops.hpp, no library).  backend=None takes the best one
+    this machine built and can run -- cublas only when a device
+    answers -- and derived_backend() says which that is; backend='blas'
+    etc. insists.
 
     The constructor only checks shapes and keeps X (C-contiguous, as
     numpy makes it) and y; everything else happens inside fit_path.

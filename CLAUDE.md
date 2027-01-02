@@ -128,11 +128,11 @@ design from running sums, one thread), behind `lag_moments` and
 difference of running sums, one thread), behind `Pelt` and `Binseg`
 (the ruptures library's interface: `fit(signal)` then `predict(pen)` /
 `predict(n_bkps=..)`, so again `check-wheel.py` and not
-`check-sklearn.py`); the classifiers are
-compiled
-with `-fstrict-overflow` (Python's `-fno-strict-overflow` costs the
-linear SVM 25%). The classifiers and gramops are translated with `-P
-omp` and compiled with `-fopenmp` where a probe compiles (not on
+`check-sklearn.py`); everything is compiled
+at `-O3` with `-fstrict-overflow` (Python's `-fno-strict-overflow` costs
+the linear SVM 25%). The classifiers and gramops are translated with `-P
+omp` and compiled, as are the loop variants for the products of
+`scm2cpp-loops.hpp`, with `-fopenmp` where a probe compiles (not on
 Windows, not with `SCM2CPP_NO_OPENMP=1`); `OMP_NUM_THREADS` sets their
 threads, one per physical core by default (`scm2cpp::omp_team()` in
 `scm2cpp.hpp`, the `num_threads` of every directive; `SCM2CPP_OMP_THREADS`
@@ -173,10 +173,11 @@ Reinstall (`pip install python/scm2cpp-learn`, no `-e`) after any
 change under `src/scm2cpp_learn/` -- `batch_capi.cu` is compiled at
 install time, and `_libfind.py` binds the C entry points by name, so a
 stale `libscm2cpp_batch.so` shows up as a missing symbol or a fallback
-to the CPU, not as an error.  After changing compile flags in
-`setup.py`, also remove `python/scm2cpp-learn/build/` (git-ignored):
-setuptools reuses the objects there when the sources have not
-changed, so the new flags never reach the compiler. cuML (`pip install cuml-cu12`, CUDA 12)
+to the CPU, not as an error.  pip builds in the package's directory and
+leaves `build/` (git-ignored) there; an extension is made again when a
+file of `_generated/` or `setup.py` is newer (`depends`).  After a change
+of the compiler or of a `SCM2CPP_NO_*` variable, remove
+`python/scm2cpp-learn/build/`. cuML (`pip install cuml-cu12`, CUDA 12)
 installs into the same venv (checked with Python 3.14, cuML 26.08);
 `bench/lasso-compare.py` then fills in its row.
 

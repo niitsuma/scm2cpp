@@ -30,9 +30,15 @@ GEN_REL = PKG_REL + "/_generated"
 PKG = HERE / "src" / "scm2cpp_learn"
 GEN = PKG / "_generated"
 
+# -O3 so the dense loops vectorise, which is where their speed is: the
+# sweeps of _lasso_cov take a third less time than at -O2.
+# -fstrict-overflow undoes the -fno-strict-overflow Python's build flags
+# carry: with signed overflow defined the compiler cannot treat the flat
+# index i*p + j as an induction variable, and the linear SVM's sweep runs
+# 25% slower.
 # MSVC: /EHsc for C++ exceptions, /bigobj for the large generated files
-MSVC = ["/O2", "/std:c++17", "/EHsc", "/bigobj"]
-CXXFLAGS = ["-O2", "-std=c++17"] if os.name != "nt" else MSVC
+CXXFLAGS = (["-O3", "-std=c++17", "-fstrict-overflow"] if os.name != "nt"
+            else ["/O2", "/std:c++17", "/EHsc", "/bigobj"])
 
 
 def align_flags():
@@ -58,8 +64,7 @@ def align_flags():
     return [flag] if r.returncode == 0 else []
 
 
-_align = align_flags()
-CXXFLAGS = CXXFLAGS + _align
+CXXFLAGS += align_flags()
 
 kernel = Extension(
     "scm2cpp_learn._lasso_cov",
@@ -173,10 +178,12 @@ def openmp_flags():
 _omp = openmp_flags()
 
 
-# The derived kernel: lasso-design.scm, the plain residual-form
-# coordinate descent over X as numpy holds it, turned into the Gram form by the translator
-# (--derive) with its products as CBLAS calls (--blas).  Which variant
-# is built is visible in the extension's name; _libfind reports it.
+# The derived kernel: lasso-design.scm, the plain residual-form coordinate
+# descent over X as numpy holds it, turned into the Gram form by the
+# translator (--derive), with its products as CBLAS calls (--blas) or,
+# without a CBLAS, by the functions of scm2cpp-loops.hpp, which share a
+# large one among OpenMP's threads.  Which variant is built is visible in
+# the extension's name; _libfind reports it.
 _blas = cblas_flags()
 if _blas is not None:
     derived = Extension(
@@ -193,7 +200,8 @@ else:
         "scm2cpp_learn._lasso_derived_loops",
         sources=[GEN_REL + "/derived_loops/lasso_design_capi.cpp"],
         include_dirs=[GEN_REL + "/derived_loops", GEN_REL],
-        extra_compile_args=(["-O3", "-std=c++17"] if os.name != "nt" else MSVC),
+        extra_compile_args=CXXFLAGS + _omp,
+        extra_link_args=_omp,
     )
 
 
@@ -273,18 +281,11 @@ def cuda_home():
 
 # The classifiers: three solvers scikit-learn runs (liblinear's linear
 # SVM and L1 logistic regression, libsvm's SMO), translated plainly.
-# -O3 so the dense loops vectorise, which is where their speed is, and
-# -fstrict-overflow to undo the -fno-strict-overflow Python's build
-# flags carry: with signed overflow defined the compiler cannot treat
-# the flat index i*p + j as an induction variable, and the linear SVM's
-# sweep runs 25% slower.
-_cls_flags = ["-O3", "-std=c++17", "-fstrict-overflow"] if os.name != "nt" else MSVC
-_cls_flags = _cls_flags + _align
 classifiers = Extension(
     "scm2cpp_learn._classifiers",
     sources=[GEN_REL + "/classifiers_capi.cpp"],
     include_dirs=[GEN_REL],
-    extra_compile_args=_cls_flags + _omp,
+    extra_compile_args=CXXFLAGS + _omp,
     extra_link_args=_omp,
 )
 
@@ -294,7 +295,7 @@ if _blas is not None:
         "scm2cpp_learn._nmf_blas",
         sources=[GEN_REL + "/nmf_blas/nmf_cd_capi.cpp"],
         include_dirs=[GEN_REL + "/nmf_blas", GEN_REL],
-        extra_compile_args=_cls_flags
+        extra_compile_args=CXXFLAGS
         + [f for f in _blas if f.startswith("-I") or f.startswith("-D")],
         extra_link_args=[f for f in _blas if not f.startswith("-I")
                          and not f.startswith("-D")],
@@ -304,7 +305,8 @@ else:
         "scm2cpp_learn._nmf_loops",
         sources=[GEN_REL + "/nmf_loops/nmf_cd_capi.cpp"],
         include_dirs=[GEN_REL + "/nmf_loops", GEN_REL],
-        extra_compile_args=_cls_flags,
+        extra_compile_args=CXXFLAGS + _omp,
+        extra_link_args=_omp,
     )
 
 # The solvers with BLAS products (graphical lasso, OMP, L-BFGS for the
@@ -315,7 +317,7 @@ if _blas is not None:
         "scm2cpp_learn._gramops_blas",
         sources=[GEN_REL + "/gramops_blas/gramops_capi.cpp"],
         include_dirs=[GEN_REL + "/gramops_blas", GEN_REL],
-        extra_compile_args=_cls_flags + _omp
+        extra_compile_args=CXXFLAGS + _omp
         + [f for f in _blas if f.startswith("-I") or f.startswith("-D")],
         extra_link_args=_omp + [f for f in _blas if not f.startswith("-I")
                                 and not f.startswith("-D")],
@@ -325,7 +327,7 @@ else:
         "scm2cpp_learn._gramops_loops",
         sources=[GEN_REL + "/gramops_loops/gramops_capi.cpp"],
         include_dirs=[GEN_REL + "/gramops_loops", GEN_REL],
-        extra_compile_args=_cls_flags + _omp,
+        extra_compile_args=CXXFLAGS + _omp,
         extra_link_args=_omp,
     )
 
@@ -335,7 +337,7 @@ lagops = Extension(
     "scm2cpp_learn._lagops",
     sources=[GEN_REL + "/lagops_capi.cpp"],
     include_dirs=[GEN_REL],
-    extra_compile_args=_cls_flags,
+    extra_compile_args=CXXFLAGS,
 )
 
 # Change points under the least-squares cost (changepoint.scm with -I
@@ -344,7 +346,7 @@ changepoint = Extension(
     "scm2cpp_learn._changepoint",
     sources=[GEN_REL + "/changepoint_capi.cpp"],
     include_dirs=[GEN_REL],
-    extra_compile_args=_cls_flags,
+    extra_compile_args=CXXFLAGS,
 )
 
 _cuda = cuda_home()
@@ -364,7 +366,7 @@ if _cuda is not None:
         include_dirs=[GEN_REL + "/nmf_cublas", GEN_REL, str(_cuda / "include")],
         library_dirs=[str(_cuda / "lib64"), str(_cuda / "lib")],
         libraries=["cublas", "cudart"],
-        extra_compile_args=_cls_flags,
+        extra_compile_args=CXXFLAGS,
     ))
 
     extensions.append(Extension(
@@ -373,8 +375,13 @@ if _cuda is not None:
         include_dirs=[GEN_REL + "/accel_cublas", GEN_REL, str(_cuda / "include")],
         library_dirs=[str(_cuda / "lib64"), str(_cuda / "lib")],
         libraries=["cublas", "cudart"],
-        extra_compile_args=_cls_flags,
+        extra_compile_args=CXXFLAGS,
     ))
+
+# Built again when a header or a flag has changed, not only a .cpp: pip
+# builds in this directory, and its build/ stays from one time to the next.
+for e in extensions:
+    e.depends = ["setup.py"] + sorted(f.relative_to(HERE).as_posix() for f in GEN.rglob("*.hpp"))
 
 # A wheel is tagged py3-none-<platform>: the extensions are shared
 # libraries the package loads through ctypes, using no Python API, so

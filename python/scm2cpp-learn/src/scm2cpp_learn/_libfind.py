@@ -115,7 +115,7 @@ def derived_backends():
 
 
 def load_derived_lib(variant):
-    """One variant of the derived kernel (lasso-kernel.scm --derive
+    """One variant of the derived kernel (lasso-design.scm --derive
     with --cublas, --blas or neither).  Raises ImportError when that
     variant was not built; the package catches that per variant."""
     path = _find("_lasso_derived_" + variant)

@@ -3,7 +3,7 @@
     python3 python/scm2cpp-learn/check-derived.py [--nobs N] [-p P] [--num K]
 
 Run in the venv the package is installed in.  DerivedLasso is the
-translator's derivation of the residual-form kernel (lasso-kernel.scm
+translator's derivation of the residual-form kernel (lasso-design.scm
 --derive --blas); CovLasso is the hand-written Gram-route sweep; both
 solve scikit-learn's objective, so on a path of K penalties all three
 must land on the same coefficients.  The reference is sklearn's
@@ -90,9 +90,9 @@ def main():
             ref = None
 
         # constructor and path timed apart: DerivedLasso's constructor
-        # lays X out column-major and takes the column norms and its
-        # path builds the Gram inside the kernel; CovLasso's constructor
-        # is the Gram (numpy) and its path the sweeps alone
+        # keeps X and y and its path takes the norms and builds the Gram
+        # inside the kernel; CovLasso's constructor is the Gram (numpy)
+        # and its path the sweeps alone
         backends = [b for b in ("cublas", "blas", "loops")
                     if b in _DERIVED and (b != "cublas" or cuda_available())]
         rows = [(f"DerivedLasso, {b}", (lambda b=b: DerivedLasso(X, y, backend=b)),

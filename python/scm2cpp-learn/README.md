@@ -34,7 +34,8 @@ problems go to Intel MKL where pkg-config knows it
 (`mkl-dynamic-lp64-gomp`, GNU OpenMP threading, as Gentoo's
 `sci-libs/mkl` installs it), else to an OpenBLAS with LAPACKE, else to
 the translated loops; `SCM2CPP_NO_MKL=1` skips MKL.  The translated
-loops that the dependence test proves independent run on OpenMP where
+loops that the dependence test proves independent, and the products
+where there is no CBLAS, run on OpenMP where
 the compiler has it (`SCM2CPP_NO_OPENMP=1` builds them serial).  Both
 use every core unless told otherwise: `OMP_NUM_THREADS` (and
 `MKL_NUM_THREADS` / `OPENBLAS_NUM_THREADS`) set the threads.  The
@@ -314,18 +315,22 @@ about 3), whole calls with the Gram matrix wherever it is built:
 |-----------------------------------------|-------------|--------------|---------------|---------------|
 | `DerivedLasso`, cuBLAS (upload included) | 0.003 s     | 0.024 s      | 0.052 s       | 0.11 s        |
 | `DerivedLasso`, CBLAS                   | 0.003 s     | 0.076 s      | 0.12 s        | 0.44 s        |
+| `DerivedLasso`, no library              | 0.006 s     | 0.40 s       | 0.37 s        | 2.1 s         |
 | `CovLasso(X, y).fit_path`, tol 1e-8     | 0.004 s     | 0.080 s      | 0.11 s        | 0.42 s        |
 | sklearn `lasso_path(precompute=True)`, tol 1e-4 | 0.005 s     | 0.10 s       | 0.24 s        | 0.76 s        |
 
 The CBLAS run is the same `dsyrk` and the same sweeps as `CovLasso`'s
-numpy Gram and path, and times the same; the cuBLAS run is the same
+numpy Gram and path, and times the same.  Without a library the products
+take three to five times as long on one core; on ten, the three larger
+shapes take 0.09 / 0.21 / 0.47 s (that row was measured later, under a
+load of about 11).  The cuBLAS run is the same
 program with the three products on the device, the upload of X
 counted, and is 4.2x, 4.5x and 6.7x ahead of scikit-learn at the
 three larger shapes -- the figures of the repository's equal-work
 table, now reached from the package with nothing in front of the
 kernel: the constructor keeps X and y and the kernel takes the
-residual and the column norms itself (the norms folded into the Gram
-diagonal by the derivation).  Threads change the picture less than one might expect: scikit-learn's
+residual and the column norms itself (the derivation takes the norms
+from the Gram's diagonal).  Threads change the picture less than one might expect: scikit-learn's
 sweeps are single-threaded Cython and only its Gram product scales,
 so with 20 BLAS threads `lasso_path` takes 0.051 / 0.227 / 0.450 s on
 the three larger shapes, against 0.023 / 0.050 / 0.113 s for the
@@ -354,7 +359,7 @@ derive: lasso-design: raise differencing merge matmul guard
 
 `derive:` on stderr names what fired: the loops raised to the array
 algebra, the residual differenced into the memo, the column norms
-merged into the Gram diagonal, the products folded to contractions,
+taken from the Gram's diagonal, the products folded to contractions,
 the guard (`p < n`, and rounds enough).  The run leaves, beside the source,
 `lasso-design.hpp` (the derived kernel as C++: one `blas_syrk`, two
 `blas_gemv`, the sweep), `lasso-design_capi.cpp` and
@@ -1221,7 +1226,7 @@ rounding. The linear SVM on tall data stops at the 1,000-sweep cap on
 both sides, so there the two land a hair apart and 1% of the
 predictions differ. The gain is the same in all three: the same
 algorithm, run as dense loops that vectorise, against libsvm's and
-liblinear's sparse rows. The classifiers are compiled at `-O3` with
+liblinear's sparse rows. The package is compiled at `-O3` with
 `-fstrict-overflow`: Python's build flags carry
 `-fno-strict-overflow`, which keeps the compiler from treating the
 flat index `i*p + j` as an induction variable and makes the linear
