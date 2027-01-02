@@ -111,6 +111,7 @@
    ;;[ja] --derive: 配列代数による導出(rewrite-derive.scm)。関数本体の
    ;;[ja] with-arrays 宣言から形を取り、座標降下の残差更新を差分化して
    ;;[ja] covariance 形へ。規則照合ではなく導出なので鋳型は要らない。
+   ;;[ja] 積は scm2cpp-loops.hpp の関数の呼び出しになる(ライブラリは要らない)。
    [("--derive")          "Derive the covariance form of a coordinate descent from its with-arrays shapes"
                           (putenv "SCM2CPP_DERIVE" "1")]
    [("--cost") obj        ; what the derivation drivers optimise for

@@ -18,9 +18,9 @@ unit lasso_cov lasso-cov "" . _loader load_kernel_lib
 # Two kernels the derivation rewrites, in three variants: with --blas
 # for a machine that has cblas.h at install time, with --cublas for one
 # with the CUDA toolkit (the products on the device, X uploaded per
-# call), and with neither for one that has none of it (correct, but the
-# Gram is a scalar loop nest there); setup.py builds what the machine
-# allows and the class picks.  The loaders are the same text per variant
+# call), and with neither for one that has none of it (the products by
+# the translator's own scm2cpp-loops.hpp); setup.py builds what the
+# machine allows and the class picks.  The loaders are the same text per variant
 # (same functions, same signatures), each bound to its own library.
 #
 # lasso-design.scm is the plain residual-form coordinate descent, the
@@ -121,5 +121,5 @@ unit changepoint changepoint "-I y,r" . _loader_changepoint load_changepoint_lib
 generated
 [ "$(grep -c '^range-fold: ' "$tmp/_loader_changepoint/log")" = 5 ] \
     || { echo "changepoint: the sums were not turned into table reads" >&2; exit 1; }
-cp scm2cpp.hpp scm2cpp-blas.hpp scm2cpp-cublas.hpp scm2cpp-cuda.hpp "$out/"
+cp scm2cpp.hpp scm2cpp-blas.hpp scm2cpp-cublas.hpp scm2cpp-cuda.hpp scm2cpp-loops.hpp "$out/"
 echo "regenerated into $out"

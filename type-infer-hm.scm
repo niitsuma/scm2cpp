@@ -678,12 +678,16 @@
     ;; the declared signature and yield the declared result.
     ;; The signature is copied per call: unification of an open vector
     ;; extent rewrites the open side in place (above), which must not
-    ;; reach the declaration shared by every call.
+    ;; reach the declaration shared by every call.  Each `number` in it
+    ;; is a type of its own then, and a `size` is compared with an integer, as
+    ;; the end of a loop is with its variable.
     [`(,(? binding-op? bop) ,args ...)
      #:when (= (length args) (length (binding-op-sig-args bop)))
+     (define (for-this-call t)
+       (match t ['number (fresh-tvar!)] [(cons a b) (cons (for-this-call a) (for-this-call b))] [_ t]))
      (for ([a args] [t (binding-op-sig-args bop)])
-       (unify! (infer env a) (copy-tree t)))
-     (copy-tree (binding-op-sig-ret bop))]
+       (if (eq? t 'size) (infer env `(= 0 ,a)) (unify! (infer env a) (for-this-call t))))
+     (for-this-call (binding-op-sig-ret bop))]
     [_ #f]))
 
 ;; A function, or a loop, whose value has the type RT gives one of the type T.

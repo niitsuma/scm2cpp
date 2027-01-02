@@ -244,8 +244,12 @@ multi-task kernel the matrix forms of the same three.  Each expands
 to its loop nest (the Gram to the upper triangle and its mirror), and
 `--blas` replaces each by one CBLAS call -- `dsyrk`, the same product
 the package hands to BLAS -- so the derived kernel then runs at the
-package's speed (table below; without `--blas` it is correct but forms
-the Gram matrix with a scalar loop nest, and that O(np^2) dominates).
+package's speed (table below).  Without `--blas` each is a call of
+`scm2cpp-loops.hpp`, functions of the translator's own that need no
+library: they add up an element in the order of its loop nest, so that
+it is the same number to the last digit, but 48 of them at a time with
+AVX-512 (24 with AVX, else 12), and take 1.5 to 1.7 times as long as
+BLAS.
 `--cublas` does the same through cuBLAS, the design matrix uploaded
 once.  The kernel
 takes a path of penalties, each fit warm-started from the last, and
@@ -259,11 +263,15 @@ hand-written `lasso-cov.scm`.
 The derived form is not taken unconditionally.  It trades the
 residual, n cells (a row of X long), for the memo `c = X'r`, p cells,
 plus a p x p Gram built in O(np^2), and that pays only when p < n, and
-when there are rounds enough: the Gram is the work of p/2 of them.
+when there are rounds enough: made one term after the other, the Gram
+is the work of p/2 of them.
 The shapes come from the declaration, X is `(p n)`, and the number of
 rounds from the loops, so the derivation puts the derived body under
 `(if (and (< p n) (< p (* 2 iters nlam))) ..)` and keeps the sweep as
-written in the else branch (`guard` in the log).  Its first half is the rule of
+written in the else branch (`guard` in the log).  That is what `-S`
+saves; the C++ has 20 in the place of the 2, for products that are made
+ten times as fast, 100 with `--blas` and 200 with `--cublas`.  Its first
+half is the rule of
 scikit-learn's `precompute='auto'` (Gram when `n_samples >
 n_features`), derived from the plain coordinate descent rather than
 written by hand; `probe/derive-lasso-wide.scm` (p > n) checks the
@@ -309,7 +317,7 @@ them; it is hand-written for the measurement, not translator output.
 | residual form on the GPU (`resid-cd.cu`)      | 0.034 s     | 0.17 s       | 0.88 s        | 1.5 s         |
 | sklearn `Lasso(precompute=True)`              | 0.002 s     | 0.069 s      | 0.11 s        | 0.42 s        |
 | `CovLasso`, Gram build included               | 0.002 s     | 0.067 s      | 0.10 s        | 0.40 s        |
-| `lasso-kernel.scm --derive`, products as loops | 0.032 s   | 3.0 s        | 3.0 s         | 18.6 s        |
+| `lasso-kernel.scm --derive`, no library       | 0.005 s     | 0.30 s       | 0.24 s        | 1.2 s         |
 | `lasso-kernel.scm --derive --blas`, `-lopenblas` | 0.002 s  | 0.067 s      | 0.11 s        | 0.42 s        |
 | `lasso-kernel.scm --derive --cublas`, upload included | 0.002 s | 0.019 s   | 0.049 s       | 0.11 s        |
 | `lasso-auto.scm --blas`, hand-written Gram route | 0.002 s | 0.067 s      | 0.11 s        | 0.42 s        |
@@ -324,8 +332,12 @@ products written as matmul forms, see below) and the package's
 `CovLasso` are the same sweep loop over the same `dsyrk`, and they
 time the same on every shape: the derivation saves the writing of
 the three products, not time.  `--cublas` is 3-4x faster again with
-the upload of X counted, and the loop-nest Gram of the plain
-`--derive` row is 45x behind BLAS at the largest shape.
+the upload of X counted.  The row without a library is from a later
+day and a busy machine (load 26), where the `--blas` row took 0.003,
+0.14, 0.17 and 0.73 s; one sum at a time, as that row had its products
+before, they took 18.6 s at the largest shape, 45 times as long as
+BLAS.  At 5,000 x 1000 its guard takes the sweep as written: 1000
+columns are too many for 35 rounds.
 
 `examples/kernel-only/lasso-auto.scm` makes the choice scikit-learn's
 `precompute='auto'` makes, by hand: with more observations than
