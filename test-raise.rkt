@@ -343,13 +343,15 @@
 ;; vector w is the scratch, updated by a scaled row of X and read in
 ;; dot products with rows of X, so the derivation hoists the kernel
 ;; matrix X X' (the Gram of the rows), memoises x_i . w, merges the
-;; norms x_i . x_i into its diagonal where the caller does not read them,
-;; and guards the result by
+;; norms x_i . x_i into its diagonal, from where they are copied if the
+;; caller reads them, and guards the result by
 ;; (< n p) -- the kernel form pays when there are fewer observations
 ;; than features, the other way round from the lasso.
-(derive-forms (read-source-forms "examples/kernel-only/svm-kernel.scm") (lambda (g ps) ps))
-(when (memq 'merge (cdr (assq 'svm (derive-log))))
-  (printf "NG: the SVM's norms, an output, are not made any more\n") (exit 1))
+(define (norms-from-diagonal live)
+  (walk-collect (lambda (e) (match e [`(range-for (,i n) (,(or 'vector-set! 'array-set!) xnorm ,i (array-ref ,_ ,i ,i))) #t] [_ #f]))
+                (derive-forms (read-source-forms "examples/kernel-only/svm-kernel.scm") live)))
+(unless (equal? (map length (list (norms-from-diagonal (lambda (g ps) ps)) (norms-from-diagonal (lambda (g ps) (remq 'xnorm ps))))) '(1 0))
+  (printf "NG: the SVM's norms, an output, do not come from the kernel matrix\n") (exit 1))
 (define derived-svm
   (derive-forms (read-source-forms "examples/kernel-only/svm-kernel.scm") (lambda (g ps) (remq 'xnorm ps))))
 (let ([log (assq 'svm (derive-log))])

@@ -4,9 +4,10 @@
 ;;;; itself, then runs the residual-form coordinate descent of
 ;;;; lasso-kernel.scm down the columns.  This is the kernel behind
 ;;;; DerivedLasso in python/scm2cpp-learn: with --derive the memo
-;;;; c = X'r, the Gram X'X (one dsyrk under --blas) and the
-;;;; (if (< p n) ..) guard are the translator's, and the Python side
-;;;; hands over X and y as they are -- no transposed copy, no norms.
+;;;; c = X'r, the Gram X'X (one dsyrk under --blas) and the guard (p < n,
+;;;; and rounds enough to earn the Gram back) are the translator's, and
+;;;; the Python side hands over X and y as they are -- no transposed
+;;;; copy, no norms.
 ;;;;
 ;;;; RESID and XNORM are parameters only so that the caller owns the
 ;;;; buffers (the -M wrapper takes numpy arrays); they are filled here.
@@ -39,8 +40,8 @@
   (do ((i 0 (+ i 1))) ((= i n))
     (vector-set! resid i (vector-ref y i)))
   ;; xnorm[j] = sum_i x[i,j]^2: the denominator of every coordinate
-  ;; step.  Under --derive this fill is folded into the diagonal of the
-  ;; Gram matrix (the merge rule) and no longer runs in the Gram branch.
+  ;; step.  Under --derive the Gram branch copies it from the diagonal of
+  ;; the Gram matrix (the merge rule) and does not go through X for it.
   (do ((j 0 (+ j 1))) ((= j p))
     (let ((acc 0.0))
       (do ((i 0 (+ i 1))) ((= i n))

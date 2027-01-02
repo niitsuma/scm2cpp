@@ -46,7 +46,7 @@ def enet_safe_rule(w, qm, qw, xta, active, excl, out, alpha, m):
     xta = np.ascontiguousarray(xta, dtype=np.float64)
     active = _written(active, np.int32, "active")
     excl = _written(excl, np.int32, "excl")
-    out = _written(out, np.float64, "out")
+    out = np.ascontiguousarray(out, dtype=np.float64)
     assert out.size == 2, "out: expected 2 elements"
     return _lib.scm2cpp_enet_safe_rule(w.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), qm.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), qw.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), xta.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), active.ctypes.data_as(ctypes.POINTER(ctypes.c_int)), excl.ctypes.data_as(ctypes.POINTER(ctypes.c_int)), out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), alpha, m)
 
@@ -247,7 +247,7 @@ def lbfgs(kind, w, x, y, aux, work, out, m, maxiter, pgtol, ftol, maxls, ib, lbv
     w = _written(w, np.float64, "w")
     x = np.ascontiguousarray(x, dtype=np.float64)
     y = np.ascontiguousarray(y, dtype=np.float64)
-    aux = _written(aux, np.float64, "aux")
+    aux = np.ascontiguousarray(aux, dtype=np.float64)
     assert aux.size == 4, "aux: expected 4 elements"
     work = _written(work, np.float64, "work")
     out = _written(out, np.float64, "out")
@@ -260,7 +260,7 @@ def lbfgs_fg(kind, w, g, x, y, aux, work, n, p, k):
     g = _written(g, np.float64, "g")
     x = np.ascontiguousarray(x, dtype=np.float64)
     y = np.ascontiguousarray(y, dtype=np.float64)
-    aux = _written(aux, np.float64, "aux")
+    aux = np.ascontiguousarray(aux, dtype=np.float64)
     assert aux.size == 4, "aux: expected 4 elements"
     work = _written(work, np.float64, "work")
     return _lib.scm2cpp_lbfgs_fg(kind, w.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), g.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), x.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), y.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), aux.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), work.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), n, p, k)

@@ -3,7 +3,7 @@
     python3 python/scm2cpp-learn/check-derived.py [--nobs N] [-p P] [--num K]
 
 Run in the venv the package is installed in.  DerivedLasso is the
-translator's derivation of the residual-form kernel (lasso-kernel.scm
+translator's derivation of the residual-form kernel (lasso-design.scm
 --derive --blas); CovLasso is the hand-written Gram-route sweep; both
 solve scikit-learn's objective, so on a path of K penalties all three
 must land on the same coefficients.  The reference is sklearn's
@@ -14,7 +14,7 @@ and relative to max(1, max|beta|) in CovLasso -- and lasso_path at
 its default tol=1e-4 on the duality gap.  Expected: the two package
 routes within 1e-7 of the reference; the script exits 1 above 1e-5.
 A second, wide design (p > n) runs the else branch of the derived
-kernel's (if (< p n) ..) guard, the sweep as written.
+kernel's guard, the sweep as written.
 
 Times are whole calls -- the Gram matrix included where one is built
 -- on one core, best of three.  They are the package-level version of
@@ -90,9 +90,9 @@ def main():
             ref = None
 
         # constructor and path timed apart: DerivedLasso's constructor
-        # lays X out column-major and takes the column norms and its
-        # path builds the Gram inside the kernel; CovLasso's constructor
-        # is the Gram (numpy) and its path the sweeps alone
+        # keeps X and y and its path takes the norms and builds the Gram
+        # inside the kernel; CovLasso's constructor is the Gram (numpy)
+        # and its path the sweeps alone
         backends = [b for b in ("cublas", "blas", "loops")
                     if b in _DERIVED and (b != "cublas" or cuda_available())]
         rows = [(f"DerivedLasso, {b}", (lambda b=b: DerivedLasso(X, y, backend=b)),

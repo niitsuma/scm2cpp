@@ -301,20 +301,22 @@ class DerivedLasso:
     --derive and --blas:
     the translator raised the loops to the array algebra, replaced the
     residual by the memo c = X'r kept current through a Gram matrix it
-    hoisted in front of the penalty path, folded the column norms into
+    hoisted in front of the penalty path, read the column norms off
     that Gram's diagonal, folded the products into one dsyrk and two
-    dgemv calls, and put the result under (if (< p n) ..)
-    with the original sweep in the else branch -- scikit-learn's
-    precompute='auto' rule, derived.  Nothing in it is written at the Gram level by hand, and numpy
-    prepares nothing: X and y go in as they are.
+    dgemv calls, and put the result under a test -- fewer columns than
+    rows, and rounds enough to earn the Gram back -- with the original
+    sweep in the else branch: scikit-learn's precompute='auto' rule,
+    derived.  Nothing in it is written at the Gram level by hand, and
+    numpy prepares nothing: X and y go in as they are.
 
     Three variants of the same derivation can be built: 'cublas'
     (--derive --cublas: the products on the device, X uploaded once per
     fit_path call), 'blas' (--derive --blas, CBLAS) and 'loops'
-    (--derive alone: the Gram a scalar loop nest, much slower on large
-    designs).  backend=None takes the best one this machine built and
-    can run -- cublas only when a device answers -- and
-    derived_backend() says which that is; backend='blas' etc. insists.
+    (--derive alone: the products by the translator's own
+    scm2cpp-loops.hpp, no library).  backend=None takes the best one
+    this machine built and can run -- cublas only when a device
+    answers -- and derived_backend() says which that is; backend='blas'
+    etc. insists.
 
     The constructor only checks shapes and keeps X (C-contiguous, as
     numpy makes it) and y; everything else happens inside fit_path.
@@ -368,7 +370,7 @@ class DerivedLasso:
         """Coefficients per lambda, warm-started, shape (len(lambdas), p).
 
         One call into the derived kernel: it takes the residual and
-        the column norms (folded into the Gram's diagonal when p < n),
+        the column norms (off the Gram's diagonal when p < n),
         builds the Gram matrix, walks the penalties, and leaves the
         coefficient at each in a row of the result.  tol is the largest move of
         one coefficient in a sweep below which that lambda is done.  The

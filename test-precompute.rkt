@@ -5,7 +5,7 @@
 ;;;; the rewrite really happened; the oracle runs say it changed
 ;;;; nothing observable.
 
-(require (file "rewrite-precompute.scm") (only-in (file "rewrite-driver.scm") try-merge))
+(require (file "rewrite-precompute.scm") (only-in (file "rewrite-driver.scm") try-merge try-entry))
 
 ;; ---------------- an entry of a table that is there ----------------
 
@@ -148,6 +148,36 @@
     [#f (unless (and (= merges 2) (match (last stmts) [`(range-for ,_ (vector-set! out j (+ (array-ref ,a j j) (array-ref ,a j j) (array-ref ,a j j)))) #t] [_ #f]))
           (printf "NG: three tables that one is enough for: ~s\n" stmts) (exit 1))]
     [new (loop new (+ merges 1))]))
+;; A table that the caller sees is filled from the other one, behind it, if that one is made whenever this one is and
+;; nobody reads this one before.  (Where the other one comes first, it is read-entries' to see.)
+(let* ([products '(range-for (a p) (range-for (b p) (array-set! g a b (array-sum (* (row x a) (row x b))))))]
+       [norms '(range-for (j p) (vector-set! xnorm j (array-sum (* (row x j) (row x j)))))]
+       [from-there '(range-for (j p) (vector-set! xnorm j (array-ref g j j)))]
+       [reads '(range-for (j p) (vector-set! out j (vector-ref xnorm j)))]
+       [out-too '(range-for (j p) (vector-set! out j (array-sum (* (row x j) (row x j)))))]
+       [with-g (lambda ss `(let ((g (make-vector (* p p) 0.0))) (with-arrays ((g (p p))) ,@ss)))])
+  (for ([c `(((,norms ,products ,reads) (,products ,from-there ,reads))
+             ((,norms (vector-set! out 0 1.0) ,(with-g products reads) 0) ((vector-set! out 0 1.0) ,(with-g products from-there reads) 0))
+             ((,norms ,reads ,products) #f)
+             ((,norms (let ((first (vector-ref xnorm 0))) ,products (vector-set! out 0 first))) #f)
+             ((,norms (if (< 0 s) ,products 0)) #f)
+             ((,norms (range-for (t s) ,products)) #f)
+             ((,norms (vector-set! x 0 1.0) ,products) #f)
+             (((range-for (j s) ,(caddr norms)) ,products) #f)
+             ((,products ,norms) #f)
+             ((,products ,from-there) #f)
+             ;; two that the caller sees: one is made, the other one is a copy of that
+             ((,norms ,out-too) ((range-for (j p) (vector-set! out j (array-sum (* (row x j) (row x j))))) (range-for (j p) (vector-set! xnorm j (array-ref out j)))))
+             ((,norms ,out-too ,products) (,products (range-for (j p) (vector-set! out j (array-ref g j j))) ,from-there)))])
+    (define new (let all ([ss (car c)] [new #f] [fuel 9]) (cond [(zero? fuel) 'no-end] [(try-merge ss '(out xnorm g) '((g (p p)) (xnorm (p)) (x (p n)) (out (p)))) => (lambda (ss) (all ss ss (- fuel 1)))] [else new])))
+    (unless (equal? new (cadr c)) (printf "NG: norms that the caller sees, of ~s: ~s\n" (car c) new) (exit 1)))
+  ;; the other order: they are read from the products if these are there for certain
+  (for ([c `(((,products ,norms) (,products ,from-there))
+             ((,products (range-for (t s) ,norms)) (,products (range-for (t s) ,from-there)))
+             (((range-for (t s) ,products) ,norms) #f)
+             (((if (< 0 s) ,products 0) ,norms) #f))])
+    (define new (try-entry (car c) '((x (p n)) (g (p p)) (xnorm (p)))))
+    (unless (equal? new (cadr c)) (printf "NG: norms behind the products, of ~s: ~s\n" (car c) new) (exit 1))))
 ;; a table and its transpose are two: each is read along its rows
 (unless (null? (table-subset-plan '((kx (j k) (p p) (array-sum (* (row x j) (row z k)))) (kz (j k) (p p) (array-sum (* (row x k) (row z j)))))))
   (printf "NG: a table merged into its transpose\n") (exit 1))

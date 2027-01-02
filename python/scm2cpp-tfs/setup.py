@@ -34,6 +34,9 @@ kernel = Extension(
              GEN_REL + "/levinson_capi.cpp",
              GEN_REL + "/rolling_minmax_capi.cpp"],
     include_dirs=[GEN_REL],
+    # built again when a header or a flag has changed, not only a .cpp: pip
+    # builds in this directory, and its build/ stays
+    depends=["setup.py"] + sorted(f.relative_to(HERE).as_posix() for f in GEN.rglob("*.hpp")),
     extra_compile_args=(["-O2", "-std=c++17"] if os.name != "nt"
                         else ["/O2", "/std:c++17"]),
 )

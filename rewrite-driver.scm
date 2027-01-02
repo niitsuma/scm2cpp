@@ -12,7 +12,8 @@
 ;;;;   subset merge   a fill whose table is an index-restricted
 ;;;;                  instance of another's is dropped, its reads
 ;;;;                  redirected -- the column norms fold into the
-;;;;                  Gram diagonal here;
+;;;;                  Gram diagonal here; one that the caller sees
+;;;;                  is filled from the other instead;
 ;;;;   prefix         a fill whose element sums slices of a read-only
 ;;;;                  vector reads them off that vector's prefix sums
 ;;;;                  instead, the range-fold table of rewrite-
@@ -32,10 +33,10 @@
 (require (only-in (file "rewrite-incremental.scm") incrementalize free-symbols bound-to unchanged)
          (only-in (file "sexp-walk.scm") subst walk-collect)
          (only-in (file "rewrite-precompute.scm")
-                  precompute-const table-subset-plan apply-table-merge read-entries
+                  precompute-const table-subset-plan apply-table-merge read-entries has-fold?
                   dead-fill-plan)
          (only-in (file "rewrite-normalize.scm")
-                  collect-fill-defs after-fill inline-normalize normalize-fold)
+                  collect-fill-defs fill-of after-fill inline-normalize normalize-fold)
          (only-in (file "out-of-sight.scm") mentions names-apart? written-vars binders)
          (only-in (file "rewrite-lagsum.scm") lag-lower lag-terms window-sum)
          (only-in (file "rewrite-contract.scm") contract-axis)
@@ -44,7 +45,7 @@
          (only-in (file "rewrite-raise.scm") raise-loops))
 
 (provide derive-fixpoint/log
-         try-differencing try-merge try-precompute try-prefix try-lower try-dead-fill
+         try-differencing try-merge try-precompute try-entry try-prefix try-lower try-dead-fill
          speculation-ok? counts)
 
 (define (walk-sites e)
@@ -179,7 +180,8 @@
     (list name idx exts
           (or (inline-normalize expr others dims) (normalize-fold expr)))))
 
-(define (fill-of? s names)
+;; a loop that does nothing but fill one of the arrays NAMES, as often as it likes
+(define (fills? s names)
   (let loop ([s s] [depth 0])
     (match s
       [`(range-for (,_ ,_) ,inner) (loop inner (add1 depth))]
@@ -189,7 +191,7 @@
 
 (define (drop-fills e names)
   (let go ([e e])
-    (cond [(fill-of? e names) 0]
+    (cond [(fills? e names) 0]
           [(list? e) (map go e)]
           [else e])))
 
@@ -209,20 +211,33 @@
       [(? list?) (map go e)]
       [_ e])))
 
-;; A table that somebody reads when the statements are over stays, as does
-;; one that is read before the other table is there, where nobody sees that
-;; one (it is bound by a let that is over), or as a whole.
+;; STMTS with the fill of the table SMALL, sums, behind that of BIG, where each element
+;; is one of BIG's, ELEM; or #f, if that one is not made further down, whenever this one is
+(define (filled-behind stmts small big elem)
+  (define (with-elem s) (match s [`(range-for ,b ,s) `(range-for ,b ,(with-elem s))] [(list set a is ... _) `(,set ,a ,@is ,elem)]))
+  (define (behind ss table f) (first-rewritten ss (lambda (ss after firsts) (and (fill-of (car ss) table) (f (car ss) (cdr ss))))))
+  (behind stmts small (lambda (s ss) (and (has-fold? s) (behind ss big (lambda (b ss) (list* b (with-elem s) ss)))))))
+
+;; A table that somebody reads when the statements are over stays, filled from the other one.
+;; One that is read before the other table is there, where nobody sees that
+;; one (it is bound by a let that is over), or as a whole, stays as it is.
 (define (try-merge stmts [live-out '()] [dims '()])
   (define defs (normal-defs stmts dims))
   (for/fold ([merged #f]) ([m (table-subset-plan defs)])
-    (define small (car m))
+    (match-define (list small big _) m)
     (define now (or merged stmts))
+    (define (read-there e) (apply-table-merge e (list m) defs))
+    (define stays? (memq small live-out))
+    (define-values (after-small after-big) (values (after-fill now small) (after-fill now big)))
     (define new
-      (and (not (memq small live-out))
-           (positive? (mentions (cadr m) now))		; the other one may be gone by now
-           (<= (mentions small (after-fill stmts small)) (mentions small (after-fill stmts (cadr m))))
-           (drop-fills (apply-table-merge now (list m) defs) (list small))))
-    (if (and new (zero? (mentions small new)) (names-apart? new)) (without-table small new) merged)))
+      (and after-small after-big		; the other one may be gone by now, or read this one
+           (<= (mentions small after-small) (mentions small after-big))
+           (if stays?
+               (filled-behind now small big (read-there `(array-ref ,small ,@(cadr (assq small defs)))))
+               (drop-fills (read-there now) (list small)))))
+    (cond [(not (and new (or stays? (zero? (mentions small new))) (names-apart? new))) merged]
+          [stays? new]
+          [else (without-table small new)])))
 
 ;; ---- const folds hoisted out of their loops ----
 
@@ -240,7 +255,7 @@
   (define defs (whole-fills stmts shapes))
   (first-rewritten stmts #:loops? #t
                    (lambda (ss after firsts)
-                     (for/or ([d defs] #:when (fill-of? (car ss) (list (car d))))
+                     (for/or ([d defs] #:when (fill-of (car ss) (car d)))
                        (define more (read-entries (cdr ss) d shapes))
                        (and (not (equal? more (cdr ss))) (cons (car ss) more))))))
 

@@ -56,7 +56,7 @@
 ;;;; the memos, but for what their terms without v come to, and the
 ;;;; movements summed so far, beside a running factor for v itself.
 
-(require (only-in (file "sexp-walk.scm") walk-collect subst plus minus)
+(require (only-in (file "sexp-walk.scm") walk-collect subst tree-map plus minus)
          (only-in (file "out-of-sight.scm") written-vars binders has-value?)
          (only-in (file "array-terms.scm") change change-part change-how change-at change-in change->form
                   factors quotient-of same-value? amount-and-direction multiples one-number? extent-of))
@@ -457,6 +457,18 @@
 ;; %K for the coordinate, which goes from 0 to EXTENT - 1 (#f: there is none).
 (struct family (term extent) #:transparent)
 (define (value-of term k r) (subst '%V r (subst '%K k term))) ; in this order: R may have %K in it
+;; A part of what is made element by element, of (* w (row x j)) in the place of V, is made of the slices of the arrays: the
+;; layer knows no other, and a sub of declared arrays only
+(define (slices-inside e shapes)
+  (tree-map (lambda (e)
+              (match e
+                [(or (list 'slice u is ...) (and (list 'sub u is ...) (list _ _ _ _)))
+                 (let inside ([u u])
+                   (match u
+                     [`(,(and op (or '+ '- '* '/ 'scale)) ,us ...) `(,op ,@(map inside us))]
+                     [_ (if (or (eq? u '%1) (not (one-number? u shapes))) `(slice ,u ,@is) u)]))]
+                [_ e]))
+            e))
 ;; A context: the block E of the sweep, its family, and the index of its value
 ;; in the family's memo: what the reading is indexed by, and the coordinate.
 (struct context (e family index))
@@ -703,7 +715,7 @@
      (define (kernel-shape d f) (append (directions d) (axes f)))
      ;; the element of the kernel for the direction J of D, and the coordinate K; the memo moves by it, or against it
      (define (moves f) (linear-part (family-term f) '%V))
-     (define (entry d f j k) (without (value-of (cdr (moves f)) k (direction d j))))
+     (define (entry d f j k) (without (slices-inside (value-of (cdr (moves f)) k (direction d j)) shapes)))
      ;; what the intercept moves by a step along a row is what the product with that row moves by one of the intercept: one
      ;; kernel, as it is for two families that differ in what does not move
      (define kernels

@@ -111,7 +111,7 @@ $ pip install scm2cpp-learn
 |---|---|
 | Linux x86_64 (glibc 2.28 or later) | a wheel, OpenBLAS inside |
 | macOS 15 or later, Apple silicon | a wheel, OpenBLAS inside |
-| Windows x86_64 | a wheel, without BLAS (the loop variants: same answers, slower products) |
+| Windows x86_64 | a wheel, OpenBLAS inside |
 | anything else (Linux aarch64, Intel Macs, musl) | the sdist, built on install: needs a C++17 compiler |
 
 One wheel serves every Python 3.8 or later (the libraries are loaded

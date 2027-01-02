@@ -686,8 +686,8 @@ sweep lasso-col                       # X n rows of p (numpy's C order), the swe
                                       # derivation with the transposes on the other side (X'X by one
                                       # dsyrk, X'r, r -= X d)
 sweep lasso-design                    # lasso-design.scm, behind the package's DerivedLasso: the residual and the
-                                      # column norms taken inside; the norms fold into the Gram's diagonal (the
-                                      # merge rule) and it prints derive-lasso's digits
+                                      # column norms taken inside; the norms are the Gram's diagonal (the merge
+                                      # rule) and it prints derive-lasso's digits
 sweep enet                            # the elastic net
 sweep mt                              # the multi-task lasso
 sweep mt-col                          # .. every matrix by columns (the residual n rows of ntask, updated a column

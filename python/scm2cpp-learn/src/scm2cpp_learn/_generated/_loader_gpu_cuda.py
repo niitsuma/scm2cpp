@@ -300,7 +300,7 @@ def lbfgs(kind, w, x, y, aux, work, out, m, maxiter, pgtol, ftol, maxls, ib, lbv
     w = _written(w, np.float64, "w")
     x = np.ascontiguousarray(x, dtype=np.float64)
     y = np.ascontiguousarray(y, dtype=np.float64)
-    aux = _written(aux, np.float64, "aux")
+    aux = np.ascontiguousarray(aux, dtype=np.float64)
     assert aux.size == 4, "aux: expected 4 elements"
     work = _written(work, np.float64, "work")
     out = _written(out, np.float64, "out")
@@ -313,7 +313,7 @@ def lbfgs_fg(kind, w, g, x, y, aux, work, n, p, k):
     g = _written(g, np.float64, "g")
     x = np.ascontiguousarray(x, dtype=np.float64)
     y = np.ascontiguousarray(y, dtype=np.float64)
-    aux = _written(aux, np.float64, "aux")
+    aux = np.ascontiguousarray(aux, dtype=np.float64)
     assert aux.size == 4, "aux: expected 4 elements"
     work = _written(work, np.float64, "work")
     return _lib.scm2cpp_lbfgs_fg(kind, w.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), w.size, g.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), g.size, x.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), x.size, y.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), y.size, aux.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), work.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), work.size, n, p, k)

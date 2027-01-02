@@ -96,7 +96,7 @@ $ pip install scm2cpp-learn
 |---|---|
 | Linux x86_64（glibc 2.28 或更新） | wheel，内含 OpenBLAS |
 | macOS 15 或更新，Apple 芯片 | wheel，内含 OpenBLAS |
-| Windows x86_64 | wheel，不含 BLAS（循环版本：结果相同，矩阵乘积较慢） |
+| Windows x86_64 | wheel，内含 OpenBLAS |
 | 其他（Linux aarch64、Intel Mac、musl） | sdist，安装时编译：需要 C++17 编译器 |
 
 这些库通过 ctypes 加载，所以同一个 wheel 适用于 Python 3.8 及以后的所有版本；每个
