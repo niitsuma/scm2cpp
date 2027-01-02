@@ -6,7 +6,7 @@
 
 (require (file "rewrite-raise.scm")
          (file "rewrite-driver.scm")
-         (only-in (file "rewrite-derive.scm") derive-forms derive-log)
+         (only-in (file "rewrite-derive.scm") derive-forms derive-log tidy costs-known)
          (only-in (file "sexp-walk.scm") walk-collect)
          (only-in (file "scm-include.rkt") read-source-forms))
 
@@ -191,12 +191,13 @@
   (derive-fixpoint/log raw 'resid 'beta #:restore? 'auto
                        #:extents exts #:dims dims))
 (unless (equal? log
-                '(raise differencing merge lower lower precompute merge dead-fill (pays (< p nobs))))
+                '(raise differencing merge lower lower precompute merge dead-fill (< 0 nobs) (< 0 p) (pays (< p nobs))))
   (printf "NG: raw firing log ~s\n" log) (exit 1))
 (define ds (format "~s" derived))
 (when (regexp-match #rx"row x |array-set! x |vector-ref xnorm" ds)
   (printf "NG: raw chain left the design matrix or the norms\n") (exit 1))
-(unless (= 0 (length (regexp-match* #rx"array-sum" ds)))
+;; the sums of steps times y, one for each lag; what is in a box is for a sum that has lost its digits
+(unless (= 1 (length (walk-collect (lambda (e) (and (pair? e) (eq? (car e) 'array-sum))) derived)))
   (printf "NG: a fold survived the raw chain\n") (exit 1))
 
 ;; and the numbers: the raw program against its derivation
@@ -239,7 +240,7 @@
 (let ([a (filter non-empty-string?
                  (string-split (run-oracle (program raw)) "\n"))]
       [b (filter non-empty-string?
-                 (string-split (run-oracle (program derived)) "\n"))])
+                 (string-split (run-oracle (program (costs-known (tidy derived)))) "\n"))])
   (unless (and (pair? a) (= (length a) (length b))
                (for/and ([u a] [v b]) (close? (nums u) (nums v))))
     (printf "NG: raw derivation moved a number\n~s\n~s\n" a b) (exit 1)))

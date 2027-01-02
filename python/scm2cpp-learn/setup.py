@@ -331,8 +331,8 @@ else:
         extra_link_args=_omp,
     )
 
-# The moments of a lag design (lag-gram.scm, derived): prefix tables and
-# one lag table, plain loops, one thread.
+# The moments of a lag design (lag-gram.scm, derived): running sums of the
+# series and of each lag, plain loops, one thread.
 lagops = Extension(
     "scm2cpp_learn._lagops",
     sources=[GEN_REL + "/lagops_capi.cpp"],

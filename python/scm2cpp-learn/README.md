@@ -199,7 +199,7 @@ package picks the fastest one present.
 | `GramRidge` | Ridge, fit(X, y) with the intercept, one or many targets, dense or sparse X | `gram.scm` (Cholesky; dposv) | loops / BLAS | Ridge |
 | `GramLinearRegression` | LinearRegression, dense or sparse X, sample_weight | `linreg.scm` (Cholesky; dposv, dpocon) | loops / BLAS | no |
 | `FrischNewtonQuantileRegressor` | QuantileRegressor, the L1 penalty and sample_weight included, dense X | `quantile.scm` (Frisch-Newton interior point; dsyrk, dposv) | loops / BLAS | no |
-| `LagRidge` | Ridge on the windows of a series (n_lags values against the next horizon), fit(series), the windows never formed | `lag-gram.scm` (`--derive`: prefix and lag tables), `gram.scm` | CPU | no |
+| `LagRidge` | Ridge on the windows of a series (n_lags values against the next horizon), fit(series), the windows never formed | `lag-gram.scm` (`--derive`: running sums of each lag), `gram.scm` | CPU | no |
 | `Pelt` | (none; ruptures `Pelt`, least-squares cost), fit(signal) then predict(pen), the optimum for any min_size and jump | `changepoint.scm` (`-I`: running sums) | CPU | - |
 | `Binseg` | (none; ruptures `Binseg`, least-squares cost), fit(signal) then predict(n_bkps / pen / epsilon) | `changepoint.scm` (`-I`: running sums) | CPU | - |
 | `GramRidgeCV` | RidgeCV (cv=None), leave-one-out over every alpha from one eigenproblem | `ridge-gcv.scm` | loops / BLAS | no |
@@ -926,13 +926,13 @@ the next H values `y[i+L:i+L+H]`. Formed as a matrix
 (`sliding_window_view`), the T rows cost O(T L (L + H)) for X'X and
 X'Y, and the matrix itself is T x L. But every entry of both is a sum
 of products `y[t] * y[t+d]` over a run of t, and the runs of one lag d
-differ only in where they start: a difference of two entries of that
-lag's running sum.
+differ only in where they start: each is what lies between two places
+of that lag's running sum.
 
 `examples/kernel-only/lag-gram.scm` writes the moments as they are
 defined -- `g[j][k] = sum_i a[j+i] * b[k+i]`, three loops -- and
-`--derive` turns them into that form: prefix tables for the two column
-sums, one running sum a lag for the Gram, O((n + wj)(wj + wk)) and no
+`--derive` turns them into that form: running sums for the two column
+sums and for each lag of the Gram, O((n + wj)(wj + wk)) and no
 window anywhere, behind a run-time comparison of the two costs that
 keeps the loops when there are too few windows for the tables to pay.
 `lag_moments(a, wj, wk, b=None, n=None)` is that function;
@@ -980,9 +980,10 @@ on a machine busy with other work):
 The difference is the largest between the two models' forecasts over
 the last 200 windows, relative to the largest value forecast. With
 four BLAS threads on the same machine `Ridge` was no faster (0.05 to
-3.0 s); the kernel has one thread either way. The moments are
-differences of running sums over the whole series, so `LagRidge` takes
-the series' mean off first (it goes back into the intercept); with
+3.0 s); the kernel has one thread either way. The moments of a series
+far from 0 are large beside what centring leaves of them, so `LagRidge`
+takes the series' median off first (it goes back into the intercept; a
+mean would move with a single value far away); with
 `fit_intercept=False` and no centring the sums are those of the series
 as given, as X'X of the windows would be.
 

@@ -858,8 +858,8 @@ horizons is the long-horizon setting of the forecasting benchmarks.
 Row i of the design is `y[i:i+L]` and its target the next H values, so
 every entry of X'X and X'Y is a sum of products `y[t] * y[t+d]` over a
 run of t. `examples/kernel-only/lag-gram.scm` writes those sums as
-three loops, and `--derive` answers each from the running sum of its
-lag (`prefix prefix lower cost-guard` in the log): O(T (2L + H)) a
+three loops, and `--derive` answers each from the running sums of its
+lag (`lower cost-guard` in the log): O(T (2L + H)) a
 channel where the matrix route pays O(T L (L + H)), and no window is
 formed.
 

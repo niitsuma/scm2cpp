@@ -1,8 +1,8 @@
 ;; The moments of a moving-average design, written as they are defined:
 ;; feature w at row i is the mean of the w+1 prices up to wmax+i, a
 ;; for/sum over its window; G = X X' and c = X y are dots of rows.
-;; --derive raises the window to a slice sum (R8), reads it off the
-;; prices' prefix sums (prefix), lowers the Gram to lag tables (lower)
+;; --derive raises the window to a slice sum (R8), makes the Gram of
+;; the sums over pairs of prices at each lag (lower), which are added up along both windows,
 ;; and, there being no sweep to difference, guards the result by the
 ;; two cost polynomials at run time (cost-guard).  The first call is
 ;; large enough for the derived body, the second (wmax far beyond
@@ -37,6 +37,6 @@
     (newline)))
 
 (define (main)
-  (run 30 6 6)
+  (run 60 6 6)
   (run 3 200 2)
   0)

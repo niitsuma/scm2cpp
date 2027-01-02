@@ -182,7 +182,7 @@ X そのものを要るので約 55% です。`GramLogisticRegression` はアル
 | `GramRidge` | Ridge、切片付きの fit(X, y)、目的変数は 1 本でも複数でも、X は密でも疎でも | `gram.scm`(Cholesky、dposv) | loops / BLAS | Ridge |
 | `GramLinearRegression` | LinearRegression、X は密でも疎でも、sample_weight | `linreg.scm`(Cholesky、dposv、dpocon) | loops / BLAS | なし |
 | `FrischNewtonQuantileRegressor` | QuantileRegressor、L1 罰則と sample_weight も、X は密 | `quantile.scm`(Frisch-Newton 内点法、dsyrk、dposv) | loops / BLAS | なし |
-| `LagRidge` | 系列の窓の上の Ridge(n_lags 個からその先の horizon 個)、fit(series)、窓は作らない | `lag-gram.scm`(`--derive`: 累積和とラグ表)、`gram.scm` | CPU | なし |
+| `LagRidge` | 系列の窓の上の Ridge(n_lags 個からその先の horizon 個)、fit(series)、窓は作らない | `lag-gram.scm`(`--derive`: ラグごとの累積和)、`gram.scm` | CPU | なし |
 | `Pelt` | (なし。ruptures の `Pelt`、最小二乗コスト)、fit(signal) のあと predict(pen)、min_size と jump によらず最適 | `changepoint.scm`(`-I`: 累積和) | CPU | - |
 | `Binseg` | (なし。ruptures の `Binseg`、最小二乗コスト)、fit(signal) のあと predict(n_bkps / pen / epsilon) | `changepoint.scm`(`-I`: 累積和) | CPU | - |
 | `GramRidgeCV` | RidgeCV(cv=None)、固有分解 1 回から全 alpha の 1 個抜き誤差 | `ridge-gcv.scm` | loops / BLAS | なし |
@@ -817,11 +817,11 @@ scikit-learn の時間はコア数でほとんど変わりません(20,000 x 100
 (`sliding_window_view`)と、T 行について X'X と X'Y に O(T L (L + H))
 かかり、行列そのものが T x L になります。しかしどちらの要素も、t の区間に
 わたる積 `y[t] * y[t+d]` の和であり、同じラグ d の区間は始点が違うだけです。
-つまりそのラグの累積和の 2 点の差です。
+つまりそのラグの累積和の 2 点の間にある分です。
 
 `examples/kernel-only/lag-gram.scm` は積率を定義どおり
 (`g[j][k] = sum_i a[j+i] * b[k+i]`、3 つのループ)に書き、`--derive` が
-それをこの形にします。2 つの列和は累積和の表、Gram はラグごとに 1 本の累積和、
+それをこの形にします。2 つの列和も、Gram の各ラグも、累積和から求めます。
 O((n + wj)(wj + wk)) で窓はどこにも作りません。窓が少なくて表のほうが高く
 つく場合は、実行時のコスト比較が元のループを選びます。
 `lag_moments(a, wj, wk, b=None, n=None)` がその関数、`LagRidge` が
@@ -865,8 +865,9 @@ ETT の 1 時間値と 15 分値の長さの合成系列。両側 1 スレッド
 
 差は、系列の最後の 200 窓での 2 つのモデルの予測の差の最大を、予測値の最大で
 割ったものです。同じ機械で BLAS を 4 スレッドにしても `Ridge` は速くなりません
-でした(0.05〜3.0 秒)。カーネルはどちらでも 1 スレッドです。積率は系列全体の
-累積和の差なので、`LagRidge` は先に系列の平均を引きます(切片に戻します)。
+でした(0.05〜3.0 秒)。カーネルはどちらでも 1 スレッドです。0 から離れた系列の
+積率は、中心化したあとに残る値よりずっと大きくなるので、`LagRidge` は先に系列の
+中央値を引きます(切片に戻します。平均だと、外れ値 1 つで動いてしまいます)。
 `fit_intercept=False` で中心化もしない場合は、窓の X'X と同じく与えられた
 系列そのままの和になります。
 

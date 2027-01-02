@@ -148,7 +148,8 @@
        (sum-over i (poly-add (expr->poly hi)
                              (poly-mul (poly-const -1) (expr->poly lo)))
                  (expr->poly hi) (seq b))]
-      [`(%anew . ,_) (poly-const 0)]    ; once in a while (rewrite-incremental.scm)
+      [`(,(or '%anew '%again!) . ,_) (poly-const 0)]    ; once in a while (rewrite-incremental.scm, rewrite-driver.scm)
+      [`(%costs ,n . ,_) (expr->poly n)]    ; as it says (rewrite-lagsum.scm)
       [`(begin ,b ...) (seq b)]
       [`(with-arrays ,_ ,b ...) (seq b)]
       [`(,(or 'let 'let*) ,(? list? binds) ,b ...)
@@ -231,9 +232,13 @@
 ;;[ja] 共通の因子を除いた多項式の組 (L . R) の並びで、どれも L < R なら取り戻せる。p*p*n と 2*iters*p*n なら、p と 2*iters。
 ;;[ja] どちらのプログラムもする仕事は、比べる相手にしない。less は、分かっている大小(単項式の組 (小 . 大))。
 (define (outlays one other [less '()])
-  ;; the terms of P that Q has less of; a negative one makes another smaller, (- HI LO) rounds, and stays
+  ;; the terms of P that Q has less of; a negative one makes another smaller, (- HI LO) rounds, and stays with one that is
+  ;; as large as that
   (define (beyond p q)
-    (filter (lambda (t) (let ([c (match (assoc (car t) q) [(cons _ c) c] [_ 0])]) (or (> (cdr t) c) (and (negative? (cdr t)) (not (= (cdr t) c)))))) p))
+    (define left
+      (filter (lambda (t) (let ([c (match (assoc (car t) q) [(cons _ c) c] [_ 0])]) (or (> (cdr t) c) (and (negative? (cdr t)) (not (= (cdr t) c)))))) p))
+    (define most (for/fold ([m 0]) ([t left] #:when (positive? (cdr t))) (max m (length (car t)))))
+    (filter (lambda (t) (or (positive? (cdr t)) (<= (length (car t)) most))) left))
   (define-values (a b) (values (beyond one other) (beyond other one)))
   (define (without part m) (for/fold ([m m]) ([s part]) (remq s m)))
   (define (shared m m2) (without (without m2 m) m))

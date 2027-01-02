@@ -133,6 +133,14 @@ zs = zs - zs[:, 11:12]
 lr = m.LagRidge(12, 4, alpha=2.0, center="last").fit(ys)
 check("LagRidge", lr.predict(ys[-12:][None])[0],
       Ridge(alpha=2.0).fit(zs[:, :12], zs[:, 12:]).predict(ys[-12:].T - ys[-1][:, None]).T + ys[-1], 1e-8)
+# .. and one value far away is in the sums of the windows that hold it, in no other
+yo = np.random.default_rng(3).standard_normal(2000)
+for at in (2, 1000, 1997):
+    yf = yo.copy()
+    yf[at] = 1e8
+    zf = np.lib.stride_tricks.sliding_window_view(yf, 9)
+    rf = Ridge(alpha=1.0).fit(zf[:, :8], zf[:, 8]).coef_
+    check("LagRidge, 1e8 at %d" % at, np.ravel(m.LagRidge(8).fit(yf).coef_) / np.abs(rf).max(), rf / np.abs(rf).max(), 1e-10)
 # change points: Pelt's segmentation is the one of least cost + pen a
 # change point among all that min_size and jump admit (every one tried
 # by a table over the ends, costs taken from the samples), and Binseg's

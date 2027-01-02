@@ -671,6 +671,8 @@ kernel_shows() {   # what the translator's log and the C++ must show
             need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = $n ] || return
             [ $probe != derive-operands ] || need "a product is not one call" \
                 [ "$(grep -oE 'scm2cpp::(loops::|blas_)(gemm|gemv|syrk)\(' "$f.hpp" | wc -l)" = 25 ] || return;;
+        derive-lag-shapes)
+            [ $round = plain ] || need "a table of lags is not made, or one that may not be" [ "$(grep -c '^derive: .* lower ' "$f.log")" = 7 ] || return;;
         changepoint)
             n=5; [ $round = tables ] || n=0
             need "the sums are not table reads under -I alone" [ "$(grep -c '^range-fold: ' "$f.log")" = $n ] || return;;
@@ -798,12 +800,16 @@ kernel derive-products "plain derive omp" # the products of --derive by scm2cpp-
 kernel auto-lasso "plain blas cublas" # lasso-auto.scm: the Gram route or the residual route by n > p, the products
                                       # matmul forms by hand; never with --derive, which would make both routes
                                       # the Gram route
-# No sweep: moving averages as for/sum windows, which --derive must read
-# off prefix sums, the Gram lowered to lag tables, under a guard of the two
-# cost polynomials (both branches run); and the same for a Gram written as
-# sums of slice products from the start, with no design array.
-kernel derive-tfs-moments "plain derive" 'tfs-moments: raise prefix lower .*cost-guard$'
-kernel derive-lag-gram "plain derive" 'lag-gram: prefix prefix lower cost-guard$'
+# No sweep: moving averages as for/sum windows, whose Gram --derive must lower
+# to running sums for each lag, under a guard of the two
+# cost polynomials (both branches run); the same for a Gram written as
+# sums of slice products from the start, with no design array; other designs of
+# a series, seven of ten being derived; and the digits
+# of such sums, where there are numbers far larger than they are or none at all.
+kernel derive-tfs-moments "plain derive" 'tfs-moments: raise lower .*cost-guard$'
+kernel derive-lag-gram "plain derive" 'lag-gram: lower cost-guard$'
+kernel derive-lag-shapes "plain derive" 'short-and-long: lower precompute dead-fill cost-guard$'
+kernel derive-lag-digits "plain derive" 'lagged: lower cost-guard$'
 # What a derivation has to respect: arrays written out of sight, loops over a
 # part of an axis, extents of 0.  Kernels to be derived in whole, in part or
 # not at all, all with the same results.

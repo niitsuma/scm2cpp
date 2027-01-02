@@ -120,7 +120,7 @@
                                    #:extents bx
                                    #:dims dims #:sizes sizes)])
   (unless (equal? log2
-                  '(differencing merge lower precompute merge lower dead-fill (pays (< p nobs))))
+                  '(differencing merge lower precompute merge lower dead-fill (< 0 nobs) (< 0 p) (pays (< p nobs))))
     (printf "NG: sizes-decided firing order ~s\n" log2) (exit 1))
   (define (rules log) (sort (map symbol->string (filter symbol? log)) string<?))
   (unless (equal? (rules log2) (rules log))

@@ -23,13 +23,14 @@ def lag_moments(a, wj, wk, b=None, n=None):
     lags and G[:, L:] is X'Y for all H horizons.
 
     The kernel is ``examples/kernel-only/lag-gram.scm``, the three sums
-    written as they stand above; ``--derive`` turns them into prefix
-    tables and one running sum a lag, O((n + wj)(wj + wk)) for the
-    n wj wk of the definition and no window matrix.  The sums are
-    differences of running sums over the whole series, so their error
-    is relative to those: take a large common level off the series
-    first.  When the tables would cost more than the loops (few
-    windows), the loops run.
+    written as they stand above; ``--derive`` turns them into running
+    sums, for G of each lag, O((n + wj)(wj + wk)) for the
+    n wj wk of the definition and no window matrix.  A sum is made of
+    the elements of its own window and no others, so one value far
+    away spoils only the sums that it is in.  Take a large common level
+    off the series first if the moments are to be centred: little is
+    left of them then.  When the tables would cost more than the loops
+    (few windows), the loops run.
     """
     a = np.ascontiguousarray(a, dtype=np.float64)
     b = a if b is None else np.ascontiguousarray(b, dtype=np.float64)
@@ -114,9 +115,10 @@ class LagRidge(BaseEstimator):
         # A common level comes off first, so that the centred moments are
         # not small differences of large sums; the model is the same one
         # (the level goes back into the intercept), which takes the
-        # intercept or a window's own level to be there.
+        # intercept or a window's own level to be there.  It is the median:
+        # one value far away moves a mean, and all others with it.
         if self.fit_intercept or self.center is not None:
-            mu = np.full(C, Y.mean()) if pooled else Y.mean(axis=0)
+            mu = np.full(C, np.median(Y)) if pooled else np.median(Y, axis=0)
         else:
             mu = np.zeros(C)
         per = []

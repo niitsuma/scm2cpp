@@ -14,15 +14,13 @@
 ;;;;                  redirected -- the column norms fold into the
 ;;;;                  Gram diagonal here; one that the caller sees
 ;;;;                  is filled from the other instead;
-;;;;   prefix         a fill whose element sums slices of a read-only
-;;;;                  vector reads them off that vector's prefix sums
-;;;;                  instead, the range-fold table of rewrite-
-;;;;                  rangefold.scm in the algebra, kept when the cost
-;;;;                  gate says it is cheaper;
 ;;;;   normalization  a fill element that inlines to slice views,
-;;;;   + lowering     distributes, and lowers to a lag-indexed prefix
-;;;;                  table is rewritten in place, the table built in
-;;;;                  a local scope just before it.
+;;;;   + lowering     distributes, and lowers to a table of sums for
+;;;;                  each lag is rewritten in place, the table built
+;;;;                  in a local scope just before it, and a sum that
+;;;;                  may have lost its digits made again behind it
+;;;;                  (rewrite-lagsum.scm).  The sums of windows alone
+;;;;                  are left to rewrite-rangefold.scm.
 ;;;;
 ;;;; Each firing deletes a table, removes a scratch traversal, or
 ;;;; replaces folds by table reads, so the loop descends a cost order
@@ -36,16 +34,16 @@
                   precompute-const table-subset-plan apply-table-merge read-entries has-fold?
                   dead-fill-plan)
          (only-in (file "rewrite-normalize.scm")
-                  collect-fill-defs fill-of after-fill inline-normalize normalize-fold)
+                  collect-fill-defs fill-of after-fill inline-normalize inlined normalized normalize-fold)
          (only-in (file "out-of-sight.scm") mentions names-apart? written-vars binders)
-         (only-in (file "rewrite-lagsum.scm") lag-lower lag-terms window-sum)
+         (only-in (file "rewrite-lagsum.scm") lag-lower lowering lowering-tests lowering-reads with-reads with-vectors vector-of vector-of-element)
          (only-in (file "rewrite-contract.scm") contract-axis)
          (only-in (file "rewrite-cost.scm")
                   program-cost program-space poly<? outgrows? poly-eval)
          (only-in (file "rewrite-raise.scm") raise-loops))
 
 (provide derive-fixpoint/log
-         try-differencing try-merge try-precompute try-entry try-prefix try-lower try-dead-fill
+         try-differencing try-merge try-precompute try-entry try-lower try-dead-fill
          speculation-ok? memory-objective? counts)
 
 (define (walk-sites e)
@@ -285,14 +283,17 @@
 ;; with no reader, so the dead-fill rule collects it next round, does
 ;; the candidate stand; otherwise it rolls back.  This is the
 ;; enabling-credit acceptance of the design note in its smallest form.
-(define (lower-replacement low fill)
-  (let ([decls (car low)])
-    `(let (,@(for/list ([d decls])
-               `(,(car d) (make-vector (* ,@(cadr d)) 0.0))))
-       (with-arrays ,decls
-         ,(cadr low)
-         ,fill
-         0))))
+(define (lower-replacement low vectors fill behind)
+  (match-define (lowering tables build _ _) low)
+  (define made (for/list ([d vectors]) (match-define (vector-of name n _ _) d) (list name (list n))))
+  `(let ,(for/list ([d (append made tables)]) `(,(car d) (make-vector ,(size-of (cadr d)) 0.0)))
+     (with-arrays ,(append made tables)
+       ,@(for/list ([d vectors]) (match-define (vector-of name n t e) d) `(range-for (,t ,n) (array-set! ,name ,t ,e)))
+       ,build
+       ,fill
+       ,@behind
+       0)))
+(define (size-of extents) (match extents [(list n) n] [ns `(* ,@ns)]))
 
 ;; The speculative licence, in three layers.  With concrete sizes the
 ;; unified cost polynomial decides outright: both programs are
@@ -336,36 +337,42 @@
           [(poly<? ss sc) #f]
           [else (time-decides)]))))
 
-(define (try-lower stmts base-exts live-out dims sizes)
+(define (try-lower stmts base-exts live-out dims sizes [changing (seteq)] [only-if void])
   (define ds (whole-fills stmts (shapes-of dims base-exts)))
   (define counted (counts stmts base-exts dims))
   (define (attempt site elem coord-exts rebuild speculative?)
-    (let* ([a-name (car rebuild)]
-           [others (filter (lambda (d) (not (eq? (car d) a-name))) ds)]
-           [norm (inline-normalize elem others dims)])
-      ;; A rank-two fill is lowered whether or not inlining changed
-      ;; its element: one written as sums of slice products from the
-      ;; start (lag-gram.scm, no design array at all) is as much a lag
-      ;; table as one that reads a design.  The speculative site (a
-      ;; vector fill) keeps the old test, which is what stops it from
-      ;; lowering its own result again.
-      ;;[ja] 階数 2 の充填は、インライン展開で要素が変わらなくても下げる。
-      ;;[ja] 最初からスライス積の和で書かれた充填(lag-gram.scm、設計行列
-      ;;[ja] なし)も、設計行列を読む充填と同じくラグ表だからである。
-      ;;[ja] 投機的な箇所(ベクトルの充填)は従来の判定のまま。
-      (and norm (or (not speculative?) (not (equal? norm elem)))
-           ;; the table is made before the fill: of no array that this one changes
-           (not (ormap (lambda (t) (memq a-name (list (cadr t) (caddr t)))) (lag-terms norm)))
-           (let ([low (lag-lower norm base-exts coord-exts counted)])
-             (and low
-                  (let* ([fill ((cdr rebuild) (caddr low))]
-                         [cand (subst site (lower-replacement low fill)
-                                      stmts)])
-                    ;; what was inlined may be seen elsewhere only
-                    (and (names-apart? cand)
-                         (or (not speculative?)
-                             (speculation-ok? stmts cand live-out dims base-exts sizes))
-                         cand)))))))
+    (define a-name (car rebuild))
+    (define others (filter (lambda (d) (not (eq? (car d) a-name))) ds))
+    ;; the element with the rows it reads in their place, and the differences in those as vectors
+    (define in-place (inlined elem others dims))
+    (define-values (with-names vectors) (if in-place (with-vectors in-place base-exts coord-exts counted) (values #f '())))
+    (define norm (and with-names (normalized with-names)))
+    (define exts (append (for/list ([d vectors]) (match-define (vector-of name n _ _) d) (cons name n)) base-exts))
+    ;; A rank-two fill is lowered whether or not inlining changed
+    ;; its element: one written as sums of slice products from the
+    ;; start (lag-gram.scm, no design array at all) is as much a lag
+    ;; table as one that reads a design.  The speculative site (a
+    ;; vector fill) keeps the old test, which is what stops it from
+    ;; lowering its own result again.
+    ;;[ja] 階数 2 の充填は、インライン展開で要素が変わらなくても下げる。
+    ;;[ja] 最初からスライス積の和で書かれた充填(lag-gram.scm、設計行列
+    ;;[ja] なし)も、設計行列を読む充填と同じくラグ表だからである。
+    ;;[ja] 投機的な箇所(ベクトルの充填)は従来の判定のまま。
+    (define low (and norm (or (not speculative?) (not (equal? norm elem))) (lag-lower norm exts coord-exts counted)))
+    (define doubts (and low (in-doubt with-names low)))
+    (and doubts
+         (let ([new (with-reads norm low)])
+           (and (not (asks-for? 'windows new))
+                (set-empty? (set-intersect (free-symbols (lowering-tests low)) changing))
+                ;; the tables are made before the fill, and the fill may have to be done again: of no array that it changes
+                (not (asks-for? a-name (if (null? doubts) (append (map vector-of-element vectors) (map car (lowering-reads low))) elem)))
+                (let* ([behind (if (null? doubts) '() (list (made-again a-name doubts coord-exts ((cdr rebuild) elem) (read-by elem norm others))))]
+                       [cand (subst site (lower-replacement low vectors ((cdr rebuild) new) behind) stmts)])
+                  ;; what was inlined may be seen elsewhere only
+                  (and (names-apart? cand)
+                       (or (not speculative?)
+                           (speculation-ok? stmts cand live-out dims base-exts sizes))
+                       (begin (only-if (lowering-tests low)) cand)))))))
   (for/or ([site (walk-sites stmts)])
     (match site
       [`(range-for (,(? symbol? w) ,P)
@@ -387,97 +394,75 @@
                           `(range-for (,k ,P) (,setter ,a ,k ,e))))
                 #t)]
       [_ #f])))
+(define (asks-for? x e) (pair? (walk-collect (lambda (y) (eq? y x)) e)))
+
+;; ---- .. and what it is good for ----
+
+;; A sum over products of differences is made of several lag sums, and one over products of window sums of a sum of those: where these are
+;; large beside what is left of them, that has their rounding for its digits.  So somebody has to see that it is large enough: the
+;; list of (VALUE . SIZE) for the sums in the element E, its rows in place, that are no longer one sum of products,
+;; SIZE being as large as what VALUE has been added up from.  #f where that cannot be told.
+;;[ja] 差の積の総和はラグの和いくつかの加減になり、窓の和の積の総和はラグの和を足し上げたものになる。足すものに比べて結果が小さければ、残るのは
+;;[ja] 丸め誤差である。そこで、積の和 1 つではなくなった総和について、(値 . 足したものの大きさ) の並びを返す。値が小さすぎないかは実行時に
+;;[ja] 調べる。大きさが分からなければ #f。
+(define (in-doubt e low)
+  (define (folds e) (match e [`(,(or 'array-sum 'array-dot) . ,_) (list e)] [(? pair?) (append (folds (car e)) (folds (cdr e)))] [_ '()]))
+  (define (read-for e) (assoc e (lowering-reads low)))
+  (define (number? e) (null? (folds e)))
+  ;; what is multiplied by a number has the digits that it had
+  (define (bare e) (match e [`(* ,(? number?) ,a) (bare a)] [_ e]))
+  (define (size e)
+    (match e
+      [(app read-for (list _ _ size)) size]
+      [`(,(or '+ '-) ,a ,b) (let ([a (size a)] [b (size b)]) (and a b `(+ ,a ,b)))]
+      [`(* ,(? number? s) ,a) (let ([a (size a)]) (and a `(* (abs ,s) ,a)))]
+      [_ #f]))
+  (define (one-sum? e) (match (read-for e) [(list _ read size) (equal? size `(abs ,read))] [_ #f]))
+  (define found
+    (for*/list ([f (remove-duplicates (folds e))] [n (in-value (bare (normalize-fold f)))]
+                #:unless (or (one-sum? n) (equal? n (with-reads n low))))
+      (cons (with-reads n low) (size n))))
+  (and (andmap cdr found) found))
+
+;; A value is good if it is no less than 2^-23 of what it was added up from: 30 bits of the 53 are left then.  The sums
+;; of rewrite-rangefold.scm, which have to be 2^30 times as large as what an addition has lost, are held to the same.
+(define least-part (expt 2.0 -23))
+
+;; The statement that looks at the DOUBTS about the elements of A, and makes A again as it was written, by FILL, if there is one that is
+;; not good, or no number: with the rows that FILL reads, the definitions ROWS, made there, for nobody else may need them.  No rule is to
+;; see those statements, only the names in them: until TIDY they are in a box, (%again! A BOX NAME ..).
+;;[ja] 疑いのある値を全要素について調べ、桁の足りないもの(NaN も)が 1 つでもあれば、配列 a を元の書き方(fill)で計算し直す文。fill が読む行は、
+;;[ja] ほかに読む人がいなければもう無いので、その場で作る。規則には中の文を見せず、中で使う名前だけを見せる。そのため tidy までは箱に
+;;[ja] 入れて (%again! a 箱 名前 ..) と書く。
+(define (made-again a doubts coord-exts fill rows)
+  (define lost (gensym 'lost))
+  (define tests (remove-duplicates (for/list ([d doubts]) `(>= (abs ,(car d)) (* ,least-part ,(cdr d))))))
+  (define again
+    (match rows
+      ['() fill]
+      [_ `(let ,(for/list ([d rows]) `(,(car d) (make-vector ,(size-of (caddr d)) 0.0)))
+            (with-arrays ,(for/list ([d rows]) (list (car d) (caddr d)))
+              ,@(for/list ([d rows])
+                  (match-define (list x is ns e) d)
+                  (for/foldr ([s `(array-set! ,x ,@is ,e)]) ([i is] [n ns]) `(range-for (,i ,n) ,s)))
+              ,fill
+              0))]))
+  ;; each name that it binds is another one
+  (define bound (sort (set->list (binders again)) symbol<?))
+  (define hidden (for/fold ([s again]) ([x bound]) (subst x (gensym x) s)))
+  ;; the variables in E: all names but those that a list starts with
+  (define (variables e) (match e [(? symbol?) (list e)] [(cons a es) (append (if (symbol? a) '() (variables a)) (append-map variables es))] [_ '()]))
+  `(let ((,lost 0))
+     ,(for/foldr ([s `(if ,(match tests [(list t) t] [_ `(and ,@tests)]) 0 (set! ,lost 1))]) ([c coord-exts]) `(range-for (,(car c) ,(cdr c)) ,s))
+     (if (= ,lost 1) (%again! ,a ,(box hidden) ,@(remq* (cons a bound) (remove-duplicates (variables again)))) 0)))
+;; the definitions in DEFS that E asks for and its form NORM does not
+(define (read-by e norm defs) (filter (lambda (d) (and (asks-for? (car d) e) (not (asks-for? (car d) norm)))) defs))
 
 ;; ---- fills nothing reads ----
 
 (define (try-dead-fill stmts live-out)
   (let ([plan (dead-fill-plan stmts live-out)])
     (and (pair? plan) (drop-fills stmts plan))))
-
-;; ---- slice sums as prefix differences ----
-
-;; The range fold as a rule of the driver: a fill element that sums
-;; slices of a vector V nothing here writes -- (array-sum (slice V lo
-;; hi)), what a for/sum over a window raises to (R8) -- reads them as
-;; PRE[hi] - PRE[lo] off V's prefix sums, built just before the fill.
-;; That turns window sums into the two-point form the normalization
-;; and the lag lowering speak (a moving average of prices becomes the
-;; difference quotient of cumulative prices), so this is the first
-;; step of a chain the gate alone could not see the end of: it is kept
-;; when it is cheaper by itself -- the fill folded windows longer than
-;; one, p n w against p n + n -- which the cost gate decides.
-(define (try-prefix stmts base-exts live-out dims sizes)
-  (define written (written-vars stmts))
-  (define counted (counts stmts base-exts dims))
-  (define (window? e)
-    (match e
-      [`(array-sum (slice ,(? symbol? v) ,_ ,_))
-       (and (assq v base-exts) (not (set-member? written v)))]
-      [_ #f]))
-  (define (fill-elem site)
-    (match site
-      [`(range-for (,_ ,_) (range-for (,_ ,_) (array-set! ,(? symbol?) ,_ ,_ ,elem))) elem]
-      [`(range-for (,_ ,_) (,(or 'array-set! 'vector-set!) ,(? symbol?) ,_ ,elem)) elem]
-      [_ #f]))
-  ;; STMTS with a table for the fill SITE in TOP, the statement AT of SS, or #f;
-  ;; (whole NEW) is STMTS with NEW in the place of SS.  The table's scope is
-  ;; that statement and every one after it in SS,
-  ;; which the lowering of the fill's readers will read it from
-  (define (with-table site top at ss whole)
-    (define elem (fill-elem site))
-    ;; no vector that TOP binds, or declares: the table stands in front of it
-    (define inside (set-union (binders top) (list->seteq (map car (declared (list top) '())))))
-    (define wins
-      (filter (lambda (w) (not (set-member? inside (cadr (cadr w)))))
-              (if elem (remove-duplicates (walk-collect window? elem)) '())))
-    (and (pair? wins)
-         ;; one vector per firing; the next round takes the next
-         (let* ([v (cadr (cadr (car wins)))]
-                [n (cdr (assq v base-exts))]
-                [pre (gensym 'pre)]
-                [t (gensym 't)]
-                [site2 (let go ([e site])
-                         (match e
-                           [`(array-sum (slice ,(== v) ,lo ,hi)) (window-sum (lambda (i) `(vector-ref ,pre ,i)) lo hi counted)]
-                           [(? pair?) (map go e)]
-                           [_ e]))]
-                [cand (whole
-                       (append
-                        (take ss at)
-                        (list
-                         `(let ((,pre (make-vector (+ ,n 1) 0.0)))
-                            (with-arrays ((,pre ((+ ,n 1))))
-                              (array-set! ,pre 0 0.0)
-                              (range-for (,t ,n)
-                                (array-set! ,pre (+ ,t 1)
-                                            (+ (array-ref ,pre ,t) (vector-ref ,v ,t))))
-                              ,(subst site site2 top)
-                              ,@(drop ss (+ at 1)))))))])
-           (and (not (speculation-worse? stmts cand live-out dims base-exts sizes))
-                cand))))
-  ;; a statement, then those in it, among which the vectors of its own are seen
-  (let within ([ss stmts] [whole values])
-    (for/or ([(top at) (in-indexed ss)])
-      (define (inside head inner)
-        (within inner (lambda (new) (whole (append (take ss at) (list (append head new)) (drop ss (+ at 1)))))))
-      (or (for/or ([site (walk-sites top)]) (with-table site top at ss whole))
-          (match top
-            [`(,(or 'let 'with-arrays) ,(? list? bs) ,inner ...) (inside (list (car top) bs) inner)]
-            [`(begin ,inner ...) (inside '(begin) inner)]
-            [_ #f])))))
-
-;; The candidate costs more for certain: with sizes, at least as much;
-;; without, the symbolic comparison says so.  Undecided is not worse --
-;; the caller decides at run time (derive-body's cost guard).
-(define (speculation-worse? stmts cand live-out dims base-exts sizes)
-  (define (cleanup s)
-    (let loop ([s s])
-      (cond [(try-dead-fill s live-out) => loop] [else s])))
-  (define cs (program-cost (cleanup stmts) dims base-exts))
-  (define cc (program-cost (cleanup cand) dims base-exts))
-  (cond [(and sizes (poly-eval cc sizes) (poly-eval cs sizes))
-         (>= (poly-eval cc sizes) (poly-eval cs sizes))]
-        [else (poly<? cs cc)]))
 
 ;; The names in STMTS that are never negative: a loop's counter and an extent,
 ;; if nothing gives the name another value.
@@ -538,9 +523,7 @@
           [(try-merge stmts outs shapes) => (lambda (s) (fire 'merge s))]
           [(try-precompute stmts (declared stmts shapes) changing only-if) => (lambda (s) (fire 'precompute s))]
           [(try-entry stmts (declared stmts shapes)) => (lambda (s) (fire 'entry s))]
-          [(try-prefix stmts base-exts outs dims sizes)
-           => (lambda (s) (fire 'prefix s))]
-          [(try-lower stmts base-exts outs dims sizes)
+          [(try-lower stmts base-exts outs dims sizes changing only-if)
            => (lambda (s) (fire 'lower s))]
           [(contract-axis stmts dims outs) => (lambda (s) (fire 'contract s))]
           [(try-dead-fill stmts outs) => (lambda (s) (fire 'dead-fill s))]
