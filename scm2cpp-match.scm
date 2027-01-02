@@ -1043,8 +1043,11 @@
     (hash-set! spelled-anew v name)
     (set! spelled-here (cons name spelled-here)))
   (define (unused-name name [base name] [k 2]) ; NAME, or BASE_k .. if there is one of that name
-    (if (or (hash-ref names-in-program name #f) (member name spelled-here)) (unused-name (format "~a_~a" base k) base (+ k 1)) name))
+    (if (or (hash-ref names-in-program name #f) (member name spelled-here) (member name structs-around)) (unused-name (format "~a_~a" base k) base (+ k 1)) name))
   (define spelled-here '())		; the new names in the top-level form being written
+  ;; The structs whose bodies are being written.  One within another has a name of its own: where a block has a
+  ;; second i_fn and a second y, nvcc writes the y of the i_fn around it as ::i_fn::y, which there is none of.
+  (define structs-around '())
   (define assigned-somewhere (assigned-names expr-alpha)) ; the variables that a set! of the program gives a value
   (define names-in-program
     (let ([h (make-hash)])
@@ -1831,7 +1834,11 @@
 		;(sexp->cpptype lambda-ret-type)  
 		(cpptype lambda-ret-type)  
 		c-params
-		(closure-body E lambda-ret-type params views-inside #:value? (not free-ref-flag)) cdef-lambda-obj )
+		(begin
+		  (set! structs-around (cons c-lambda-name structs-around))
+		  (begin0 (closure-body E lambda-ret-type params views-inside #:value? (not free-ref-flag))
+			  (set! structs-around (cdr structs-around))))
+		cdef-lambda-obj )
 	]
        ))))
 
@@ -2334,14 +2341,12 @@
      [(? boolean? X) (if (equal? X #t) "true" "false" ) ]
      ;; Scheme prints infinities as +inf.0/-inf.0, which C++ cannot
      ;; read back; NaN likewise. Every other number keeps its printed
-     ;; form.
+     ;; form.  (By the macros of <cmath>: std::numeric_limits has them as
+     ;; functions, and a kernel of CUDA may not call those.)
      [(? number? X)
-      (cond [(and (real? X) (infinite? X))
-             (if (positive? X)
-                 "(std::numeric_limits<double>::infinity())"
-                 "(-std::numeric_limits<double>::infinity())")]
-            [(and (real? X) (nan? X))
-             "(std::numeric_limits<double>::quiet_NaN())"]
+      (cond [(eqv? X +inf.0) "(double)INFINITY"]
+            [(eqv? X -inf.0) "-(double)INFINITY"]
+            [(eqv? X +nan.0) "(double)NAN"]
             [else (number->string X)]) ]
      [(? string? X) (string-append "\"" (c-escape X) "\"")]
      [(? char? X)   (string-append "'" (c-escape (string X)) "'")]
@@ -4669,7 +4674,12 @@
   (let* ([dir (make-temporary-file "scm2cpp-indent~a" 'directory)]
 	 [tmp (build-path dir "code.cpp")])
     (display-to-file cppcode-str tmp #:exists 'replace)
-    (port->string (car (process (format "astyle --delete-empty-lines ~a" tmp)))) ; those inside functions
+    ;; (system* closes what it opens; `process` would leave three files open
+    ;; for each call, and a run of many translations could open no more)
+    (let ([astyle (find-executable-path "astyle")] [nowhere (open-output-nowhere)])
+      (when astyle
+        (parameterize ([current-input-port (open-input-bytes #"")] [current-output-port nowhere] [current-error-port nowhere])
+          (system* astyle "--delete-empty-lines" tmp))))    ; (those inside functions, too)
     (let ([result (file->string tmp)])
       (delete-directory/files dir)
       result)))

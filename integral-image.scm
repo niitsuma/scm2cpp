@@ -108,13 +108,6 @@
     (max  ,(lambda (z) (and (real? z) (infinite? z)
                             (negative? z)))                "mt_max" idempotent)))
 (define (integ-op-entry op) (assq op integ-op-catalog))
-;; identity literal, printable in C++
-(define (integ-id-cexp z)
-  (cond [(and (real? z) (infinite? z))
-         (if (positive? z)
-             "(std::numeric_limits<double>::infinity())"
-             "(-std::numeric_limits<double>::infinity())")]
-        [else (number->string z)]))
 ;; Peel output loops until the (let ((acc 0)) accum-nest vector-set!) at
 ;; the centre is found; returns (values Is Ns acc-var zero-lit accum-nest
 ;; vector-set!-form) or six #f if the nest never bottoms out that way.
@@ -263,7 +256,7 @@
 			 "~a.build(~a, scm2cpp_dims, ~a); }~n")
 			et n tag et tname
 			n (string-join (map (lambda (c) (format "int(~a)" c)) cns) ", ")
-			tname cv (integ-id-cexp Z)))])
+			tname cv (cexp Z)))])
     (cond
      [(and share (vector-ref share 1))
 	;; already built earlier in this write-free span; query only

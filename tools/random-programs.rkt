@@ -99,6 +99,7 @@
              [1 `(not ,(sub 'bool))]
              [1 `(,(pick 'even? 'odd? 'zero? 'positive? 'negative?) ,(sub 'int))]
              [1 `(zero? ,(number))]
+             [1 `(,(pick '< '> '<= '>= '=) ,(number) ,(pick +inf.0 -inf.0))]
              [1 `(,(pick 'eqv? 'equal? 'eq?) ,(sub 'int) ,(sub 'int))]
              [1 `(if ,(sub 'bool) ,(sub 'bool) ,(sub 'bool))])]
     [(chance 0.5) (compound t d env)]
@@ -123,6 +124,7 @@
              [1 `(,(pick 'floor 'round 'truncate 'ceiling 'abs) ,(sub 'real))]
              [1 `(quotient (,(pick 'floor 'round) ,(sub 'real)) ,(divisor 'int))]
              [1 `(,(pick 'min 'max) ,(sub 'real) ,(number))]
+             [1 `(,@(pick '(min +inf.0) '(max -inf.0)) ,(sub 'real))]
              [1 `(sqrt (abs ,(number)))]
              [1 `(exact->inexact ,(number))]
              [2 (helper-call d env)])]))
@@ -328,6 +330,7 @@
    [2 (over `(vector-set! ,v ,i (+ (* 0.5 ,vi) ,(scalar s))))]
    [2 (over `(vector-set! ,v ,i (+ (* 0.25 (vector-ref ,(array s) ,i)) (* 0.25 (vector-ref ,(array s) ,i)))))]
    [1 (over `(vector-set! ,v ,i (if (> ,vi 8.0) (* 0.125 ,vi) (+ 0.5 (vector-ref ,(array s) ,i)))))]
+   [1 (over `(vector-set! ,v ,i (if (< ,vi +inf.0) (max -inf.0 (* 0.5 ,vi)) ,(scalar s))))]
    [1 (let ([t (name 't)])
         (over `(let ((,t (* 0.5 ,vi)))
                  (if (> ,t 2.0) (vector-set! ,v ,i (+ ,t 0.25)) (vector-set! ,v ,i (- 1.5 ,t))))))]
