@@ -1,0 +1,127 @@
+;; The Gram matrix, the cross-products and the fitted values of a moving-average design (tfs-lasso-cov.scm, its several-series
+;; form, tfs-predict.scm) and the rolling statistics (rolling-sums.scm, rolling-minmax.scm) against their definitions.  The series
+;; are small numbers, a price, and small numbers with one of 2^40 before or among them: answers that were differences of the
+;; series' prefix sums would have few digits there, or none.  Each line is a shape, the number of answers that are wrong
+;; (0), and some of the answers.
+;;[ja] 移動平均の設計の Gram 行列・目的変数との積・予測値と、窓の統計量を、定義どおりの計算と比べる試験。系列は、小さな数、価格、
+;;[ja] 2^40 が 1 つ混じる(窓の手前、または中)ものの 4 種。累積和の差で作った答えなら、桁がほとんど残らない。各行は、形、
+;;[ja] 間違った答えの個数(0)、答えのいくつか。
+(include "../examples/kernel-only/tfs-lasso-cov.scm")
+(include "../examples/kernel-only/tfs-lasso-cov-multi.scm")
+(include "../examples/kernel-only/tfs-predict.scm")
+(include "../examples/kernel-only/rolling-sums.scm")
+(include "../examples/kernel-only/rolling-minmax.scm")
+
+(define (small t) (- (* 0.25 (remainder (* t 7) 11)) 1.0))
+(define (value kind t at)
+  (cond ((= kind 0) (small t))
+        ((= kind 1) (+ 100.0 (small t) (* 0.125 t)))
+        (else (if (= t at) 1099511627776.0 (small t)))))
+
+;; E is right for A if they differ by no more than rounding, SIZE being what the absolute values add up to
+(define (wrong a e size) (if (<= (abs (- a e)) (* 1e-14 size)) 0 1))
+
+;; column J of the design, row by row, of the M series of length N in XS, and the same of the absolute values
+(define (design xs d da n nobs wmax m)
+  (do ((c 0 (+ c 1))) ((= c m))
+    (do ((r 0 (+ r 1))) ((= r nobs))
+      (let ((acc 0.0) (size 0.0))
+        (do ((j 0 (+ j 1))) ((= j wmax))
+          (let ((v (vector-ref xs (+ (* c n) (- (+ wmax r) j)))))
+            (set! acc (+ acc v))
+            (set! size (+ size (abs v)))
+            (vector-set! d (+ (* (+ (* c wmax) j) nobs) r) (/ acc (+ j 1.0)))
+            (vector-set! da (+ (* (+ (* c wmax) j) nobs) r) (/ size (+ j 1.0)))))))))
+
+(define (moments-wrong g b yhat xs y beta n nobs wmax m)
+  (let* ((p (* m wmax))
+         (d (make-vector (* p nobs) 0.0))
+         (da (make-vector (* p nobs) 0.0))
+         (bad 0))
+    (design xs d da n nobs wmax m)
+    (do ((j 0 (+ j 1))) ((= j p))
+      (do ((k 0 (+ k 1))) ((= k p))
+        (let ((e 0.0) (size 0.0))
+          (do ((r 0 (+ r 1))) ((= r nobs))
+            (set! e (+ e (* (vector-ref d (+ (* j nobs) r)) (vector-ref d (+ (* k nobs) r)))))
+            (set! size (+ size (* (vector-ref da (+ (* j nobs) r)) (vector-ref da (+ (* k nobs) r))))))
+          (set! bad (+ bad (wrong (vector-ref g (+ (* j p) k)) e size)))))
+      (let ((e 0.0) (size 0.0))
+        (do ((r 0 (+ r 1))) ((= r nobs))
+          (set! e (+ e (* (vector-ref d (+ (* j nobs) r)) (vector-ref y r))))
+          (set! size (+ size (* (vector-ref da (+ (* j nobs) r)) (abs (vector-ref y r))))))
+        (set! bad (+ bad (wrong (vector-ref b j) e size)))))
+    (do ((r 0 (+ r 1))) ((= r nobs))
+      (let ((e 0.0) (size 0.0))
+        (do ((j 0 (+ j 1))) ((= j wmax))
+          (set! e (+ e (* (vector-ref d (+ (* j nobs) r)) (vector-ref beta j))))
+          (set! size (+ size (* (vector-ref da (+ (* j nobs) r)) (abs (vector-ref beta j))))))
+        (set! bad (+ bad (wrong (vector-ref yhat r) e size)))))
+    bad))
+
+(define (show name kind a b bad v w z)
+  (display name) (display " ") (display kind) (display " ") (display a) (display " ") (display b) (display ": ")
+  (display bad) (display " ") (display v) (display " ") (display w) (display " ") (display z) (newline))
+
+;; M series of KIND, NOBS rows, windows up to WMAX
+(define (moments kind nobs wmax m at)
+  (let* ((n (+ nobs wmax 1)) (p (* m wmax))
+         (xs (make-vector (* m n) 0.0)) (y (make-vector nobs 0.0)) (beta (make-vector wmax 0.0))
+         (g (make-vector (* p p) 7.0)) (b (make-vector p 7.0)) (yhat (make-vector nobs 7.0)))
+    (do ((c 0 (+ c 1))) ((= c m))
+      (do ((t 0 (+ t 1))) ((= t n))
+        (vector-set! xs (+ (* c n) t) (value kind (+ t (* 3 c)) at))))
+    (do ((r 0 (+ r 1))) ((= r nobs)) (vector-set! y r (small (+ (* 2 r) 5))))
+    (do ((j 0 (+ j 3))) ((>= j wmax)) (vector-set! beta j (- (* 0.5 j) 1.0)))
+    (tfs-predict xs beta yhat nobs wmax wmax)
+    (if (= m 1)
+        (begin (build-G xs g nobs wmax) (build-c xs y b nobs wmax))
+        (begin (build-G-multi xs g n nobs wmax m) (build-c-multi xs y b n nobs wmax m)))
+    (show "moments" kind nobs wmax (moments-wrong g b yhat xs y beta n nobs wmax m)
+          (vector-ref g (- (* p p) 1)) (vector-ref b (quotient p 2)) (vector-ref yhat (- nobs 1)))))
+
+;; the windows of W of a series, one value of which is a NaN where NONE is a place
+(define (rolling kind n w at none)
+  (let ((x (make-vector n 0.0)) (q (make-vector n 0)) (bad 0) (m (+ (- n w) 1))
+        (sum (make-vector n 7.0)) (std (make-vector n 7.0)) (low (make-vector n 7.0)) (high (make-vector n 7.0)))
+    (do ((t 0 (+ t 1))) ((= t n)) (vector-set! x t (if (= t none) +nan.0 (value kind t at))))
+    (rolling-sum x sum n w)
+    (rolling-std x std n w 0)
+    (rolling-min x q low n w)
+    (rolling-max x q high n w)
+    (do ((i 0 (+ i 1))) ((= i m))
+      (if (and (<= i none) (< none (+ i w)))
+          (do ((v 0 (+ v 1))) ((= v 4))
+            (let ((a (vector-ref (if (= v 0) sum (if (= v 1) std (if (= v 2) low high))) i)))
+              (if (= a a) (set! bad (+ bad 1)) 0)))
+          (let ((s 0.0) (size 0.0) (lo (vector-ref x i)) (hi (vector-ref x i)))
+            (do ((k i (+ k 1))) ((= k (+ i w)))
+              (let ((v (vector-ref x k)))
+                (set! s (+ s v))
+                (set! size (+ size (abs v)))
+                (set! lo (min lo v))
+                (set! hi (max hi v))))
+            (let ((sq 0.0))
+              (do ((k i (+ k 1))) ((= k (+ i w)))
+                (let ((v (- (vector-ref x k) (/ s w)))) (set! sq (+ sq (* v v)))))
+              (set! bad (+ bad (wrong (vector-ref sum i) s size)
+                           (if (<= (abs (- (vector-ref std i) (sqrt (/ sq w)))) (* 1e-12 (+ (- hi lo) 0.0))) 0 1)
+                           (if (= (vector-ref low i) lo) 0 1)
+                           (if (= (vector-ref high i) hi) 0 1)))))))
+    (show "windows" kind n w bad (vector-ref sum 0) (vector-ref std (- m 1)) (- (vector-ref high (quotient m 2)) (vector-ref low (quotient m 2))))))
+
+(define (main)
+  (do ((kind 0 (+ kind 1))) ((= kind 4))
+    (let ((at (if (= kind 2) 0 9)))         ; the large number: before all windows, or among them
+      (moments kind 20 6 1 at)
+      (moments kind 4 11 1 at)              ; fewer rows than columns
+      (moments kind 1 5 1 at)
+      (moments kind 9 1 1 at)
+      (moments kind 1100 3 1 at)            ; more rows than the prediction takes at a time
+      (moments kind 7 4 2 at)               ; two series, three
+      (moments kind 3 5 3 at)
+      (rolling kind 40 7 at -1)
+      (rolling kind 23 23 at -1)
+      (rolling kind 9 1 at -1)
+      (rolling kind 30 4 at 17)))
+  0)

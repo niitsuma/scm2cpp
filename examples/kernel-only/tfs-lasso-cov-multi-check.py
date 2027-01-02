@@ -6,13 +6,11 @@ from sklearn.linear_model import Lasso
 def tfs_multi(xs, wmax, nobs, sweeps, lam, y):
     """Several series, one target. The design matrix is never formed."""
     m = len(xs); n = len(xs[0])
-    ps = np.ascontiguousarray(np.concatenate([np.cumsum(x) for x in xs]))
-    p = m*wmax; w1 = wmax+1
-    s  = np.zeros(m*m*w1*w1); q = np.zeros(n); cs = np.zeros(n+1)
-    pv = np.zeros(m*w1); g = np.zeros(p*p); c = np.zeros(p); beta = np.zeros(p)
-    lcm.build_S_multi(ps, s, q, cs, n, nobs, wmax, m)
-    lcm.build_P_multi(ps, np.ascontiguousarray(y), pv, n, nobs, wmax, m)
-    lcm.build_G_multi(s, pv, g, c, wmax, m, p)
+    x = np.concatenate(xs)
+    p = m*wmax
+    g = np.zeros(p*p); c = np.zeros(p); beta = np.zeros(p)
+    lcm.build_G_multi(x, g, n, nobs, wmax, m)
+    lcm.build_c_multi(x, np.ascontiguousarray(y), c, n, nobs, wmax, m)
     lcm.cov_descend_multi(g, c, beta, lam, sweeps, nobs, p)
     return beta
 

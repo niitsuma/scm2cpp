@@ -81,13 +81,14 @@ int main(int argc, char** argv) {
   const int p = LP, wmax = LP, nobs = LNOBS, n = LN, iters = LITERS;
   const int batch = LBATCH;
 
-  // data: a bounded pseudo-random walk and its prefix sums
-  std::vector<double> ps(n), y(nobs);
+  // data: a pseudo-random series; its prefix sums only make the target
+  std::vector<double> x(n), ps(n), y(nobs);
   {
     long seed = 98765; double acc = 0.0;
     for (int k = 0; k < n; ++k) {
       seed = (16807 * seed) % 2147483647L;
-      acc += 10.0 * (double)seed / 2147483647.0;
+      x[k] = 10.0 * (double)seed / 2147483647.0;
+      acc += x[k];
       ps[k] = acc;
     }
     for (int r = 0; r < nobs; ++r) {
@@ -97,12 +98,10 @@ int main(int argc, char** argv) {
     }
   }
 
-  // the shared problem: S, P, G, c through the translated builders
-  std::vector<double> s((wmax + 1) * (wmax + 1)), q(n), cs(n + 1);
-  std::vector<double> pv(wmax + 1), g((size_t)p * p), c0(p);
-  build_S(ps, s, q, cs, n, nobs, wmax);
-  build_P(ps, y, pv, nobs, wmax);
-  build_G(s, pv, g, c0, wmax, p);
+  // the shared problem: G and c through the translated builders
+  std::vector<double> g((size_t)p * p), c0(p);
+  build_G(x, g, nobs, wmax);
+  build_c(x, y, c0, nobs, wmax);
 
   // the lambda path, log-spaced
   std::vector<double> lam(batch);

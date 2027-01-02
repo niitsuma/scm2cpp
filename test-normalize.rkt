@@ -96,7 +96,7 @@
 
 ;; a bare defined array inside a fold body is a whole-vector operand:
 ;; resid filled from y becomes a slice of y, and distribution then
-;; exposes mixed-base slice products -- the build-P family
+;; exposes mixed-base slice products -- those of the products with a target
 (define bdefs
   (append defs
           (collect-fill-defs

@@ -32,12 +32,14 @@ kernel = Extension(
              GEN_REL + "/tfs_predict_capi.cpp",
              GEN_REL + "/autocov_capi.cpp",
              GEN_REL + "/levinson_capi.cpp",
-             GEN_REL + "/rolling_minmax_capi.cpp"],
+             GEN_REL + "/rolling_minmax_capi.cpp",
+             GEN_REL + "/rolling_sums_capi.cpp"],
     include_dirs=[GEN_REL],
     # built again when a header or a flag has changed, not only a .cpp: pip
     # builds in this directory, and its build/ stays
     depends=["setup.py"] + sorted(f.relative_to(HERE).as_posix() for f in GEN.rglob("*.hpp")),
-    extra_compile_args=(["-O2", "-std=c++17"] if os.name != "nt"
+    # -O3 for the loops, which a compiler makes vector code of there only
+    extra_compile_args=(["-O3", "-std=c++17"] if os.name != "nt"
                         else ["/O2", "/std:c++17"]),
 )
 

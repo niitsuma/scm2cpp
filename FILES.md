@@ -301,8 +301,8 @@ script's order:
 | `kernel-only/lasso-cov.scm` | Coordinate descent by covariance updates over a given Gram matrix, hand-written (`cov-descend`); the kernel behind `CovLasso` in `python/scm2cpp-learn`. |
 | `kernel-only/derived-check.py` | The derived `lasso-kernel.scm` against the plain one through the `-M` wrappers (the suite's `pymodule-derived`). |
 | `kernel-only/lasso-auto.scm` | scikit-learn's `precompute='auto'` choice by hand: Gram route for n > p, residual route otherwise, products written as `matmul` forms; the reference for what `--derive` now emits (the same branch); translated with `--blas`/`--cublas`, not `--derive`. |
-| `kernel-only/tfs-lasso-cov.scm`, `tfs-lasso-cov-multi.scm`, `tfs-lasso-cov-arrays.scm`, `tfs-lasso-fused.scm`, `tfs-predict.scm` | Lasso over moving-average features without forming the design (prefix sums); single series, several series, the array-layer rendering, the fused variant, prediction.  `python/scm2cpp-tfs` ships these. |
-| `kernel-only/autocov.scm`, `levinson.scm`, `rolling-minmax.scm` | Autocovariances, Levinson-Durbin, sliding min/max; also shipped by `scm2cpp-tfs`. |
+| `kernel-only/tfs-lasso-cov.scm`, `tfs-lasso-cov-multi.scm`, `tfs-lasso-cov-arrays.scm`, `tfs-lasso-fused.scm`, `tfs-predict.scm` | Lasso over moving-average features without forming the design (the Gram matrix from running sums of the series' products with its past); single series, several series, the array-layer rendering, the fused variant, prediction.  `python/scm2cpp-tfs` ships these; `probe/moving-averages.scm` compares them, and the rolling kernels below, with their definitions. |
+| `kernel-only/autocov.scm`, `levinson.scm`, `rolling-minmax.scm`, `rolling-sums.scm` | Autocovariances, Levinson-Durbin, sliding min/max, sliding sum and standard deviation; also shipped by `scm2cpp-tfs`. |
 | `kernel-only/tfs-fast-lasso.py`, `tfs-lasso-cov-check.py`, `tfs-lasso-cov-multi-check.py` | Python drivers over the `-M` wrappers; the first is the suite's `pymodule-lasso`. |
 | `examples/custom-template/` | `foo.hpp` (a user matrix class), `foo-binding.scm` (how it is seen from Scheme, with models and tests), `matdemo.scm`. |
 | `examples/std-binding/` | `vec-binding.scm` (a `std::vector` binding accepted from `binding-propose.rkt`), `vecdemo.scm`. |
@@ -380,7 +380,7 @@ script's order:
 | `scm2cpp-learn/check-derived.py` | `DerivedLasso` against `CovLasso` and sklearn, tall and wide, with whole-call times. |
 | `scm2cpp-learn/check-sklearn.py` | scikit-learn's `check_estimator` over every estimator, one process each, with the expected failures and their reasons. |
 | `scm2cpp-learn/README.md`, `README.ja.md` | The package's own documentation and tables. |
-| `scm2cpp-tfs/` | The same layout for the moving-average (TFS) kernels: `autocov`, `levinson`, `rolling_minmax`, `tfs_predict`, `lasso_cov` under `_generated/`; `TemporalLasso` (with `bootstrap_windows`), `TemporalRidge`, `TemporalAR`, `TemporalLogistic`, `TemporalGroupLasso` and the `CovRidge`/`CovGroupLasso` they build on in `__init__.py`; `examples/pandas_demo.py`. |
+| `scm2cpp-tfs/` | The same layout for the moving-average (TFS) kernels: `autocov`, `levinson`, `rolling_minmax`, `rolling_sums`, `tfs_predict`, `lasso_cov` under `_generated/`; `TemporalLasso` (with `bootstrap_windows`), `TemporalRidge`, `TemporalAR`, `TemporalLogistic`, `TemporalGroupLasso` and the `CovRidge`/`CovGroupLasso` they build on in `__init__.py`; `examples/pandas_demo.py`; `check-tfs.py`, run where the package is installed: every answer against designs, windows and sums written out with numpy. |
 
 ## 8. Documentation and metadata
 

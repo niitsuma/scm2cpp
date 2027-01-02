@@ -1,8 +1,8 @@
 ;; Autocovariances at every lag 0..p, by direct summation.
 ;;
 ;; r_k = sum_i x[i] * x[i+k] is the lag family of the series with
-;; itself -- the diagonal of the family build-S tabulates for the
-;; moving-average Gram matrix -- and p+1 direct sums cost O(n p),
+;; itself -- the family build-S has for the moving-average Gram matrix,
+;; here over all of the series at once -- and p+1 direct sums cost O(n p),
 ;; which for p much smaller than n is the right tool (an FFT gives
 ;; all n lags in O(n log n), most of them unwanted).  The caller
 ;; subtracts the mean first if a covariance rather than a raw moment

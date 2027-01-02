@@ -13,6 +13,11 @@
 ;; inner pop loop is written as a flag-driven do so that the generated
 ;; C++ is a loop, not a recursion: the amortized bound survives any
 ;; spelling, but a hundred-thousand-deep call stack would not.
+;;
+;; A NaN comes before every number, for the minimum and for the maximum:
+;; it clears the deque when it enters, and nothing that enters later drives
+;; it out.  So every window with a NaN in it has a NaN for its answer, as in
+;; pandas, and the windows after it have theirs.
 
 (define (rolling-min x q out n w)
   (let ((head 0) (tail 0))
@@ -23,7 +28,8 @@
         (do ((z 0 0))
             ((= run 0))
           (if (> tail head)
-              (if (>= (vector-ref x (vector-ref q (- tail 1))) xi)
+              (if (or (>= (vector-ref x (vector-ref q (- tail 1))) xi)
+                      (not (= xi xi)))
                   (set! tail (- tail 1))
                   (set! run 0))
               (set! run 0)))
@@ -47,7 +53,8 @@
         (do ((z 0 0))
             ((= run 0))
           (if (> tail head)
-              (if (<= (vector-ref x (vector-ref q (- tail 1))) xi)
+              (if (or (<= (vector-ref x (vector-ref q (- tail 1))) xi)
+                      (not (= xi xi)))
                   (set! tail (- tail 1))
                   (set! run 0))
               (set! run 0)))

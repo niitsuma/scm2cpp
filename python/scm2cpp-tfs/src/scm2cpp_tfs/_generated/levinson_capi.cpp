@@ -11,6 +11,6 @@
 #include <vector>
 #include <algorithm>
 
-extern "C" int scm2cpp_levinson(double* r, double* phi, double* work, double* pacf, double* errs, int p) {
+extern "C" std::int64_t scm2cpp_levinson(double* r, double* phi, double* work, double* pacf, double* errs, std::int64_t p) {
   return levinson(r, phi, work, pacf, errs, p);
 }

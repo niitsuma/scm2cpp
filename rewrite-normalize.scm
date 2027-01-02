@@ -21,8 +21,8 @@
 ;;;;
 ;;;; Distribution.  Inside each fold body, elementwise products
 ;;;; distribute over +/- and scale pulls out; the sum then pushes
-;;;; through what remains.  On the inlined Gram element the four
-;;;; lag-sum terms of the covariance kernel's build-S appear, each an
+;;;; through what remains.  On the inlined Gram element of the moving
+;;;; averages four lag-sum terms appear, each an
 ;;;; (array-sum (* (slice ps a ..) (slice ps b ..))) ready for the
 ;;;; improvement rules to table.  Distribution is exact over the reals
 ;;;; and reassociates floating point, the same standing the memo rules

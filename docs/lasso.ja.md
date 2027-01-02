@@ -410,9 +410,9 @@ boost の include は不要です。数値カーネルには最小ランタイ�
 `scm2cpp::span` ビューです — ので、カーネルはその場で読み書きし、境界で
 何もコピーされません。
 
-`examples/kernel-only/tfs-fast-lasso.py` は生成された関数のうち 4 つを小さな
-クラスにまとめます。設計行列は作られません。`build_S` が元系列をラグ和に変え、
-`build_P` が目的変数との相互積に変え、`build_G` が Gram 行列を組み立て、
+`examples/kernel-only/tfs-fast-lasso.py` は生成された関数のうち 3 つを小さな
+クラスにまとめます。設計行列は作られません。`build_G` が元系列から Gram 行列を、
+`build_c` が目的変数との相互積を作り、
 以降 `cov_descend` は座標あたり O(n) ではなく O(p) で済みます。降下は
 止まった場所から正確に再開できるので、正則化パス全体を暖かいまま歩けます。
 各 lambda は前の解から始まります。

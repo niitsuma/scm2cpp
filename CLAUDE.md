@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=552 FAIL=0 (468 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=554 FAIL=0 (470 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -340,7 +340,10 @@ tolerance), with the times the package README's classifier table
 reports; and `check-sklearn.py`: scikit-learn's `check_estimator` over
 every estimator (expected: every one ok, the expected failures listed
 with their reasons in the script; `CHECK_PARAMS` gives the PLS family
-`n_components=1` as scikit-learn's own checks do).
+`n_components=1` as scikit-learn's own checks do).  `scm2cpp-tfs` has one
+of its own, `python/scm2cpp-tfs/check-tfs.py`: every answer against the
+design, the windows and the sums written out with numpy, expected to agree
+to rounding, for a price and next to a value of 1e8 as well.
 
 The estimators derive from scikit-learn's `BaseEstimator` and mixins
 when scikit-learn is installed and from a numpy-only stand-in when it
@@ -377,7 +380,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=552 FAIL=0 (468 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=554 FAIL=0 (470 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the

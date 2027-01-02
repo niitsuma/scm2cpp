@@ -79,9 +79,9 @@
 ;;;;
 ;;;; What it costs.
 ;;;;
-;;;; It types the whole of examples/kernel-only/tfs-lasso-cov.scm -- all six
-;;;; definitions, together -- in about seventy seconds, and gets the shapes
-;;;; right: build-S takes four vectors and three numbers, cov-descend three
+;;;; It types the whole of examples/kernel-only/tfs-lasso-cov.scm -- all its
+;;;; definitions, together -- in about twenty seconds, and gets the shapes
+;;;; right: build-c takes three vectors and two numbers, cov-descend three
 ;;;; and four. Getting there took one change and five false starts.
 ;;;;
 ;;;; The five that did nothing, each worth half or nothing: binding let

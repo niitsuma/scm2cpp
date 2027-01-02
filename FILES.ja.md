@@ -293,8 +293,8 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 437。`--part 1` �
 | `kernel-only/lasso-cov.scm` | 与えられた Gram 行列上の covariance 更新による座標降下、手書き(`cov-descend`); `python/scm2cpp-learn` の `CovLasso` の裏のカーネル。 |
 | `kernel-only/derived-check.py` | 導出した `lasso-kernel.scm` を素の翻訳と `-M` ラッパ越しに突き合わせる(suite の `pymodule-derived`)。 |
 | `kernel-only/lasso-auto.scm` | scikit-learn の `precompute='auto'` の選択を手で: n > p なら Gram 経路、それ以外は残差経路、積は `matmul` 形で記述; `--derive` が今出す同じ分岐の参照; `--blas`/`--cublas` で翻訳し `--derive` はかけない。 |
-| `kernel-only/tfs-lasso-cov.scm`, `tfs-lasso-cov-multi.scm`, `tfs-lasso-cov-arrays.scm`, `tfs-lasso-fused.scm`, `tfs-predict.scm` | 設計行列を作らない(prefix 和)移動平均特徴上の lasso; 単系列、複数系列、配列層での記述、融合版、予測。`python/scm2cpp-tfs` が同梱。 |
-| `kernel-only/autocov.scm`, `levinson.scm`, `rolling-minmax.scm` | 自己共分散、Levinson-Durbin、sliding min/max; これも `scm2cpp-tfs` が同梱。 |
+| `kernel-only/tfs-lasso-cov.scm`, `tfs-lasso-cov-multi.scm`, `tfs-lasso-cov-arrays.scm`, `tfs-lasso-fused.scm`, `tfs-predict.scm` | 設計行列を作らない移動平均特徴上の lasso(Gram 行列は、系列とその過去との積の累積和から); 単系列、複数系列、配列層での記述、融合版、予測。`python/scm2cpp-tfs` が同梱。`probe/moving-averages.scm` が、これらと下の窓の統計量を定義どおりの計算と比べる。 |
+| `kernel-only/autocov.scm`, `levinson.scm`, `rolling-minmax.scm`, `rolling-sums.scm` | 自己共分散、Levinson-Durbin、sliding min/max、窓の和と標準偏差; これも `scm2cpp-tfs` が同梱。 |
 | `kernel-only/tfs-fast-lasso.py`, `tfs-lasso-cov-check.py`, `tfs-lasso-cov-multi-check.py` | `-M` ラッパ上の Python ドライバ; 最初のものが suite の `pymodule-lasso`。 |
 | `examples/custom-template/` | `foo.hpp`(ユーザの行列クラス)、`foo-binding.scm`(Scheme からどう見えるか、モデルとテスト付き)、`matdemo.scm`。 |
 | `examples/std-binding/` | `vec-binding.scm`(`binding-propose.rkt` から採用した `std::vector` binding)、`vecdemo.scm`。 |
@@ -372,7 +372,7 @@ CUDA デバイスも `cblas.h` も numpy もない CI では 437。`--part 1` �
 | `scm2cpp-learn/check-derived.py` | `DerivedLasso` を `CovLasso` と sklearn に、縦長と横長の設計で突き合わせ、呼び出し全体の時間も出す。 |
 | `scm2cpp-learn/check-sklearn.py` | 全推定器に scikit-learn の `check_estimator` をかける。1 推定器 1 プロセス、想定内の失敗とその理由つき。 |
 | `scm2cpp-learn/README.md`, `README.ja.md` | パッケージ自身の文書と表。 |
-| `scm2cpp-tfs/` | 移動平均(TFS)カーネル用の同じ配置: `_generated/` 下に `autocov`, `levinson`, `rolling_minmax`, `tfs_predict`, `lasso_cov`; `__init__.py` に `TemporalLasso`(`bootstrap_windows` 付き)、`TemporalRidge`, `TemporalAR`, `TemporalLogistic`, `TemporalGroupLasso` とその土台の `CovRidge`/`CovGroupLasso`; `examples/pandas_demo.py`。 |
+| `scm2cpp-tfs/` | 移動平均(TFS)カーネル用の同じ配置: `_generated/` 下に `autocov`, `levinson`, `rolling_minmax`, `rolling_sums`, `tfs_predict`, `lasso_cov`; `__init__.py` に `TemporalLasso`(`bootstrap_windows` 付き)、`TemporalRidge`, `TemporalAR`, `TemporalLogistic`, `TemporalGroupLasso` とその土台の `CovRidge`/`CovGroupLasso`; `examples/pandas_demo.py`; `check-tfs.py`(パッケージが入っている環境で動かす検査。すべての答えを、numpy で書き下した設計行列・窓・和と比べる)。 |
 
 ## 8. 文書とメタデータ
 
