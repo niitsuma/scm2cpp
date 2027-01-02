@@ -101,8 +101,7 @@ def cblas_flags():
     pkg-config for openblas where it answers, else the bare -lopenblas
     if a test program compiles and links against it.  The derived
     kernel's BLAS variant needs cblas.h and a library; without them the
-    loop variant is built instead (same answers, the Gram as a scalar
-    loop nest).
+    loop variant is built instead (same answers, no library).
 
     On Windows there is no pkg-config and no system OpenBLAS: the
     directory of an unpacked OpenBLAS release (include/cblas.h,

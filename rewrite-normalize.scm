@@ -36,13 +36,16 @@
          (only-in (file "out-of-sight.scm") mentions binders written-in? only-a-value?)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
-(provide collect-fill-defs after-fill inline-normalize normalize-fold elem->vexpr)
+(provide collect-fill-defs fill-of after-fill inline-normalize normalize-fold elem->vexpr)
 
 ;; ---------------- fill-loop definitions ----------------
 
 ;; A definition is (name (index ...) (extent ...) elem-expr): a straight
 ;; range-for nest of any rank whose single statement sets name at
-;; exactly the nest's binders, in order.
+;; exactly the nest's binders, in order.  FILL-OF tells whether the statement S
+;; is that of the array A: one more loop around it is not, it may have no round.
+;;[ja] (fill-of s a) は、文 s が配列 a を埋める充填そのものか。外側にもう 1 つループがあれば、それは 1 回も回らないかもしれないので違う。
+(define (fill-of s a) (match (parse-fill s) [(cons (== a) _) #t] [_ #f]))
 (define (parse-fill s)
   (let loop ([s s] [is '()] [ns '()])
     (match s

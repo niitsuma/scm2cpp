@@ -382,16 +382,18 @@
                              (incrementalize '(range-for (t iters) (array-dec! resid (* 0.5 (array-sum (slice resid 0 2))))) 'resid '((resid (n))))))
   (printf "NG: a part of the ones\n") (exit 1))
 
-;; weights of the elements: in the product, divided, in the update, in the sum of squares, and the sum of what is missing
-;;[ja] 要素ごとの重み。積の中、割り算、更新、2 乗和、それに w - r の形の和。
+;; weights of the elements: in the product, divided, in the update, in the sum of squares, and the sum of what is missing;
+;; a part of the residual moves by the same part of each factor
+;;[ja] 要素ごとの重み。積の中、割り算、更新、2 乗和、それに w - r の形の和。残差の一部分の和は、各因子の同じ部分の積で動く。
 (define sweep-weighted
   '(range-for (sweep iters)
      (range-for (j p)
        (let ((old (vector-ref beta j))
              (rho (array-sum (/ (* (row x j) resid) w)))
              (missing (array-sum (* (row x j) (- w resid))))
+             (part (+ (array-sum (slice resid 1 3)) (array-sum (sub resid 0 2))))
              (rss (array-sum (* w (* resid resid)))))
-         (let ((bnew (+ old (* 0.03125 (- rho missing)) (* 0.0078125 rss))))
+         (let ((bnew (+ old (* 0.03125 (- rho missing)) (* 0.0078125 (- rss part)))))
            (vector-set! beta j bnew)
            (array-dec! resid (scale (- bnew old) (* w (row x j)))))))))
 (define derived-weighted (incrementalize sweep-weighted 'resid (append '((resid (n)) (w (n))) dims)))

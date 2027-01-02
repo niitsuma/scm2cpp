@@ -18,7 +18,8 @@
 ;;;; other's at restricted indices are one table.  The classic case is
 ;;;; the column norms against the Gram matrix: xnorm[j] = x_j . x_j is
 ;;;; G[j,j], so every read of xnorm can become a diagonal read of G and
-;;;; the smaller table need never be built.  Detection is by index
+;;;; the smaller table need never be built; or, if the caller sees it, is
+;;;; filled from the diagonal.  Detection is by index
 ;;;; substitution: a map from the big table's index variables onto the
 ;;;; small one's that sends one defining expression to the other.
 ;;;;
@@ -29,7 +30,7 @@
 ;;;; The rules are cost-gated by construction rather than by a separate
 ;;;; check: rules 1 and 3 only fire on expressions containing a fold, so one
 ;;;; O(extent) reduction per visit becomes one read; rule 2 only ever
-;;;; deletes a table.  Under the fixpoint driver (see the design note)
+;;;; deletes a table, or reads it from another.  Under the fixpoint driver (see the design note)
 ;;;; these alternate with normalization until nothing fires.
 
 (require (only-in (file "rewrite-incremental.scm")
@@ -40,7 +41,7 @@
 
 (provide precompute-const const-candidates
          table-subset-plan apply-table-merge
-         read-entries
+         read-entries has-fold?
          dead-fill-plan)
 
 ;; ---------------- rule 1: hoisting const folds ----------------
@@ -181,13 +182,16 @@
 ;; (g (k1 k2) (p p) x_k1.x_k2) yields ((xnorm g ((k1 . j) (k2 . j)))).
 ;; An axis of the larger one goes as far as the index that is read there.  A table
 ;; that is the transpose of another is not in it: it has been made to be read along its rows.
+;; Of several that have it, it is the one with the most axes: the norms, and a copy of them, are both the Gram's.
 ;;[ja] ほかの表の転置になっている表は併合しない。行に沿って(メモリの並びの順に)読むために作ったものだから。
+;;[ja] 含む表がいくつもあれば、軸のいちばん多いものにする。ノルムも、その写しも、グラム行列の対角である。
 (define (table-subset-plan defs)
+  (define by-rank (sort defs > #:key (lambda (d) (length (cadr d)))))
   (define absorbed
     (filter values
             (for/list ([small defs])
               (match-define (list sn sidx sexts sexpr) small)
-              (for/or ([big defs])
+              (for/or ([big by-rank])
                 (match-define (list bn bidx bexts bexpr) big)
                 (and (not (eq? sn bn))
                      (>= (length bidx) (length sidx))

@@ -3,10 +3,11 @@
 ;; the kernel.  Plainly and with --derive (and --blas, --cublas) it
 ;; must print what derive-lasso.scm prints -- the same coefficients
 ;; and the same restored residual -- so the fills inside the kernel
-;; (residual from y, norms from the columns) survive the derivation,
-;; or are folded into it, without moving a digit.  The first line is
-;; the kernel's value, the sweeps it ran, which the derivation must
-;; keep too (DesignLasso's n_iter_).
+;; (residual from y, norms from the columns) survive the derivation
+;; without moving a digit.  The first line is the kernel's value, the
+;; sweeps it ran, which the derivation must keep too (DesignLasso's
+;; n_iter_); the last one the norms, which the caller may look at: with
+;; --derive they are the diagonal of the Gram matrix (the merge rule).
 (include "../examples/kernel-only/lasso-design.scm")
 
 (define (main)
@@ -28,5 +29,8 @@
     (newline)
     (do ((i 0 (+ i 1))) ((= i n))
       (display (vector-ref resid i)) (display " "))
+    (newline)
+    (do ((j 0 (+ j 1))) ((= j p))
+      (display (vector-ref xnorm j)) (display " "))
     (newline)
     0))

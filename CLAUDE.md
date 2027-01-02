@@ -152,7 +152,7 @@ $ python -c 'import scm2cpp_learn as m; print(m.__version__, m.cuda_available())
 Wheels (`py3-none-<platform>`: the extensions are ctypes-loaded
 shared libraries, so one build serves every Python) are built by
 `.github/workflows/wheels.yml` (cibuildwheel, run by hand: manylinux
-x86_64, macOS arm64 (14 or later) and Windows AMD64 (MSVC against
+x86_64, macOS arm64 (15 or later) and Windows AMD64 (MSVC against
 OpenBLAS's release, `SCM2CPP_OPENBLAS_DIR`; setup.py exports the
 `scm2cpp_*` wrappers of each `*_capi.cpp`), OpenBLAS bundled, no CUDA,
 `python/scm2cpp-learn/check-wheel.py` as the test; then its notebook
@@ -551,7 +551,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    cuts where two sweeps are to be faster under different tests.  The
    log has the rules of every part in a row.  What a step asks for and a
    table has already, the squared norm of a row, is read from there
-   (`read-entries`, `entry` in the log).  A sweep with a single round
+   (`read-entries`, `entry` in the log), and a table that the caller sees,
+   the norms of the columns, say, is filled from there (`filled-behind`,
+   `merge`).  A sweep with a single round
    is not differenced (`outgrows?`).  The function's `with-arrays` may sit inside a `let` that
    allocates the scratch locally; a scratch formed by whole-array
    assignments -- `(array-set! r x)` `(array-dec! r (matmul w (transpose

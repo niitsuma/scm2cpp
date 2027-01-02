@@ -27,9 +27,9 @@ unit lasso_cov lasso-cov "" . _loader load_kernel_lib
 # algorithm of scikit-learn's Lasso(precompute=False) written as flat
 # loops over X as numpy holds it (n rows of p), the residual and the
 # column norms taken inside; --derive turns it into the Gram form (the
-# memo c = X'r over a hoisted Gram, the norms folded into its
-# diagonal, under (if (< p n) ..)), and --blas hands the three
-# products to CBLAS.  DerivedLasso wraps this one; it is the
+# memo c = X'r over a hoisted Gram, the norms read off its diagonal,
+# under a test: p < n, and rounds enough to earn the Gram back), and
+# --blas hands the three products to CBLAS.  DerivedLasso wraps this one; it is the
 # translator's output end to end, nothing of it hand-written at the
 # Gram level, and nothing prepared in numpy.
 #

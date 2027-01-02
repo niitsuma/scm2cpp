@@ -121,6 +121,15 @@
         (count-to j (most-of 'p) (count-to k (most-of 'p) `(let ((,acc 0.0))
                                          ,(count-to i 'n `(set! ,acc (+ ,acc (* ,(x-at j i) ,(x-at k i)))))
                                          (vector-set! g (+ (* ,j p) ,k) ,acc)))))]
+   ;; the norms and the products of the same rows, which IDX may name, one after the other; the products where one may not come to them
+   ;;[ja] 同じ行(番号が idx にあることもある)のノルムと積の表を続けて作る。積のほうは、通らないかもしれない場所で作ることもある。
+   [1 (let* ([k (name 'k)]
+             [row (choose [3 values] [2 (lambda (j) `(vector-ref idx ,j))] [1 (lambda (j) `(vector-ref idx (remainder ,j 2)))])]
+             [dot (lambda (a b set!-it) `(let ((,acc 0.0)) ,(count-to i 'n `(set! ,acc (+ ,acc (* ,(x-at (row a) i) ,(x-at (row b) i))))) ,(set!-it acc)))]
+             [norms (count-to j 'p (dot j j (lambda (e) `(vector-set! ,c ,j ,e))))]
+             [products (count-to j 'p (count-to k 'p (dot j k (lambda (e) `(vector-set! g (+ (* ,j p) ,k) ,e)))))]
+             [there (choose [3 products] [2 (count-to (name 't) (pick 'rounds '(vector-ref idx 1)) products)] [1 `(if (> ,(value 0 s) ,(constant)) ,products ,(count! 0.5))])])
+        (pick `(begin ,norms ,there) `(begin ,there ,norms) `(begin ,norms ,(count! `(vector-ref ,c ,(index 'p s))) ,there)))]
    ;; those added to what the table has already, a column of X after another
    [1 (let* ([k (name 'k)] [at `(+ (* ,j p) ,k)])
         (count-to i (most-of 'n)
@@ -195,8 +204,9 @@
   (define-values (old new) (values (name 'old) (name 'new)))
   (define along (if by-rows? `(row x ,j) `(col x ,j)))
   (define (weighted) (pick along along along `(* w ,along) `(* ,along w)))
+  (define part (choose [3 '()] [1 `((* 0.125 (array-sum ,(pick `(sub ,r 0 2) `(slice ,r 1 n) `(slice ,r 0 n 2) `(* (slice w 0 2) (slice ,r 1 3))))))]))
   `(let ((,old (vector-ref ,b ,j)))
-     (let ((,new (soft (+ ,old (* 0.125 (array-sum ,(pick `(* ,(weighted) ,r) `(* w ,along ,r) `(* ,(weighted) (- ,r w)))))) lam)))
+     (let ((,new (soft (+ ,old (* 0.125 (array-sum ,(pick `(* ,(weighted) ,r) `(* w ,along ,r) `(* ,(weighted) (- ,r w))))) ,@part) lam)))
        (vector-set! ,b ,j ,new)
        ,(let ([step (pick `(scale (- ,new ,old) ,(weighted)) `(scale (- ,new ,old) ,along) `(* (- ,new ,old) ,(weighted)))])
           (choose [6 `(array-dec! ,r ,step)] [1 `(array-set! ,r (- (scale ,(pick 0.5 'lam) ,r) ,step))] [1 `(begin (array-dec! ,r ,step) (,(pick 'array-mul! 'array-div!) ,r 2.0))])))))
@@ -435,7 +445,7 @@
   (define s1 (struct-copy scope s [odd odd-inside?]))
   (define r (if own? 's 'r))
   (define shapes
-    `((x ,(if by-rows? '(p n) '(n p))) (r (n)) (y (n)) (w (n)) (b (p)) (c (p)) (g (p p))
+    `((x ,(if by-rows? '(p n) '(n p))) (r (n)) (y (n)) (w (n)) (b (p)) (c (p)) (g (p p)) (idx (p))
       ,@(if own? '((s (n))) '())
       ,@(match kind
           [(or 'rows 'rounds) `((xk ,(if xk-by-rows? '(2 n) '(n 2))) (ts (2 n)))]
@@ -499,7 +509,7 @@
       (let ((n ,N) (p ,P)
             (x (vector ,@(numbers (* N P)))) (y (vector ,@(numbers N))) (r (make-vector ,N 0.0)) (w (make-vector ,N 0.0))
             (b (make-vector ,P 0.0)) (c (make-vector ,P 1.0)) (g (make-vector ,(* P P) 0.0)) (m (make-vector 2 (make-vector ,N 1.0)))
-            (xk (make-vector ,(* 2 N) 0.0)) (gk (make-vector 4 0.0)) (ts (vector ,@(numbers (* 2 N)))) (idx (make-vector 2 0)))
+            (xk (make-vector ,(* 2 N) 0.0)) (gk (make-vector 4 0.0)) (ts (vector ,@(numbers (* 2 N)))) (idx (make-vector ,P 0)))
         (vector-set! m 0 (make-vector ,N 2.0))
         ,@(append*
            (for*/list ([f fs] [k 2])

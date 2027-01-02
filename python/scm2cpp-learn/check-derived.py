@@ -14,7 +14,7 @@ and relative to max(1, max|beta|) in CovLasso -- and lasso_path at
 its default tol=1e-4 on the duality gap.  Expected: the two package
 routes within 1e-7 of the reference; the script exits 1 above 1e-5.
 A second, wide design (p > n) runs the else branch of the derived
-kernel's (if (< p n) ..) guard, the sweep as written.
+kernel's guard, the sweep as written.
 
 Times are whole calls -- the Gram matrix included where one is built
 -- on one core, best of three.  They are the package-level version of

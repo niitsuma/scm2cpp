@@ -14,6 +14,7 @@
 ;; X, Z and U are P rows of N, Y is a series of L, TOT is what the kernel gives.
 ;; The parts of a kernel, each of which may be missing:
 ;;   (with (V E) ..)          other names, or arrays of its own
+;;   (shapes (V (N ..)) ..)   the shapes of these
 ;;   (first S ..)
 ;;   (sweeps ROWS S ..)       coordinate descents over ROWS of the rows of X, the
 ;;                            residual kept in R; S .. after each
@@ -24,7 +25,7 @@
     `(define (,name x z u r b c d g w y n p q m h l)
        (let ((tot 0.0))
          (let ,(part 'with)
-           (with-arrays ((x (p n)) (z (p n)) (u (p n)) (r (n)) (b (p)) (c (p)) (d (p)) (g (p p)) (w (n)) (y (l)))
+           (with-arrays ((x (p n)) (z (p n)) (u (p n)) (r (n)) (b (p)) (c (p)) (d (p)) (g (p p)) (w (n)) (y (l)) ,@(part 'shapes))
              ,@(part 'first)
              ,@(if (null? (part 'sweeps))
                    '()
@@ -132,6 +133,23 @@
 (define-norms norms-of-others ((touch! x (* n p))))
 (define-norms norms-of-old-products ((range-for (j p) (array-set! gg j j 0.0))))
 (define-norms norms-outside () (set! tot (first nn p)))
+;; The norms are the caller's here, so they stay, and are taken from the diagonal if the products are there by then, of the
+;; same rows.  The rows go by numbers from a table.  PRODUCTS and NORMS in STMTS stand for the loops that make them.
+(define (backwards p) (let ((v (make-vector p 0))) (do ((i 0 (+ i 1))) ((= i p)) (vector-set! v i (- p (+ i 1)))) v))
+(define-macro (define-given-norms name . stmts)
+  (let* ((row (lambda (i) `(row x (vector-ref a ,i))))
+         (loops `((products (range-for (j p) (range-for (k p) (array-set! g j k (array-sum (* ,(row 'j) ,(row 'k)))))))
+                  (norms (range-for (j p) (vector-set! c j (array-sum (* ,(row 'j) ,(row 'j)))))))))
+    (let ((stmts (let put ((s stmts)) (cond ((assq s loops) => cadr) ((pair? s) (map put s)) (else s)))))
+      `(define-kernel ,name
+         (with (a (backwards p)) (rounds (make-vector 1 h)))
+         (shapes (a (p)) (rounds (1)))
+         (then (vector-set! rounds 0 (if (> h 0) (- h 1) 0)) ,@stmts)))))
+(define-given-norms given-norms products norms)
+(define-given-norms given-norms-first norms products)
+(define-given-norms given-norms-of-others products (touch! x (* n p)) norms)
+(define-given-norms given-norms-maybe (range-for (t (vector-ref rounds 0)) products) norms)
+(define-given-norms given-norms-in-arm (if (> h 0) products 0) norms)
 ;; the sweeps are made with those products too, and have a table of them no longer than that
 (define-kernel norms-after
   (sweeps p)
@@ -216,6 +234,7 @@
       (try some-directions some-of-r some-columns triangle in-place)
       (try some-of-rows some-rows onto-rows rows-and-lines factor-first one-name-twice)
       (try averages averages-touched some-averages norms norms-of-others norms-of-old-products norms-outside norms-after copied half half-touched)
+      (try given-norms given-norms-first given-norms-of-others given-norms-maybe given-norms-in-arm)
       (try lags lag-given lags-if lags-to-the-end windows)
       (try first-row first-row-by-d last-row-by-d all-but-one where-there-is-one)
       0)))

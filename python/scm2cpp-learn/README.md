@@ -20,10 +20,9 @@ $ pip install scm2cpp-learn
 ```
 
 On Linux x86_64, macOS arm64 (macOS 15 or later) and Windows AMD64
-this installs a wheel: compiled, nothing to build (with OpenBLAS
-inside on Linux and macOS; Windows has the loop variants).  Elsewhere pip builds the sdist,
-which needs a C++17 compiler and nothing else.  The wheels carry no
-GPU code (a wheel cannot know the device); for the GPU builds, install
+this installs a wheel: compiled, nothing to build, OpenBLAS inside.
+Elsewhere pip builds the sdist, which needs a C++17 compiler and
+nothing else.  The wheels carry no GPU code (a wheel cannot know the device); for the GPU builds, install
 from the sdist on a machine with `nvcc` on the path:
 
 ```console
@@ -276,10 +275,13 @@ that into the Gram form: it raises the loops to an array algebra,
 notices that the residual is only ever updated by a scaled column and
 read in dot products against columns, replaces it by the memo `c =
 X'r` kept current through a Gram matrix it hoists in front of the
-penalty path, folds the column norms into that Gram's diagonal, folds
-the three products into one `dsyrk` and two `dgemv` calls (`--blas`), and puts the whole thing under
-`(if (< p n) ..)` with the sweep as written in the else branch --
-scikit-learn's `precompute='auto'` rule, derived rather than written.
+penalty path, reads the column norms off that Gram's diagonal, folds
+the three products into one `dsyrk` and two `dgemv` calls (`--blas`),
+and puts the whole thing under a test,
+`(if (and (< p n) (< p (* 100 iters nlam))) ..)`, with the sweep as
+written in the else branch: fewer columns than rows -- scikit-learn's
+`precompute='auto'` rule, derived rather than written -- and rounds
+enough to earn the Gram back.
 The C++ of that derivation, as the translator emitted it, is what
 `DerivedLasso` calls; numpy prepares nothing -- X and y go in as they
 are, no transposed copy, no norms.
@@ -301,8 +303,8 @@ derivation are committed and `pip` builds what the machine allows:
 the device through cuBLAS, X uploaded once per `fit_path` call --
 taken by default when a device answers), `--derive --blas` where
 `cblas.h` and an OpenBLAS are, and `--derive` alone otherwise, the
-same program with its Gram matrix as a scalar loop nest, correct but
-slow on large designs.  `check-derived.py` in the package directory runs
+same program with its products by the functions of `scm2cpp-loops.hpp`,
+which need no library.  `check-derived.py` in the package directory runs
 the two kernels and scikit-learn on the same path and prints the
 differences and the times; on AR(1) designs (rho 0.9), 20 penalties
 from lambda_max to 0.01 lambda_max, one core, best of three (load
@@ -353,7 +355,7 @@ derive: lasso-design: raise differencing merge matmul guard
 `derive:` on stderr names what fired: the loops raised to the array
 algebra, the residual differenced into the memo, the column norms
 merged into the Gram diagonal, the products folded to contractions,
-the `(if (< p n) ..)` guard.  The run leaves, beside the source,
+the guard (`p < n`, and rounds enough).  The run leaves, beside the source,
 `lasso-design.hpp` (the derived kernel as C++: one `blas_syrk`, two
 `blas_gemv`, the sweep), `lasso-design_capi.cpp` and
 `lasso_design.py` (the `-M` C ABI and its ctypes loader -- what the

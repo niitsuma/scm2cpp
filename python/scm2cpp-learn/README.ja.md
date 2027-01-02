@@ -18,9 +18,8 @@ $ pip install scm2cpp-learn
 ```
 
 Linux x86_64、macOS arm64(macOS 15 以降)、Windows AMD64 では wheel が入ります。
-コンパイル済みなので、ビルドは要りません(Linux と macOS は OpenBLAS を同梱、Windows は
-ループ版)。それ以外の環境では pip が sdist から
-ビルドし、必要なのは C++17 コンパイラだけです。wheel には GPU のコードが入って
+コンパイル済みなので、ビルドは要りません(OpenBLAS を同梱)。それ以外の環境では pip が
+sdist からビルドし、必要なのは C++17 コンパイラだけです。wheel には GPU のコードが入って
 いません(wheel はデバイスを知り得ないため)。GPU 版を使うには、`nvcc` がパスに
 ある機械で sdist から入れてください:
 
@@ -255,11 +254,12 @@ X から中で作るもので、Gram 行列はどこにも出てきません。�
 `--derive` がそれを Gram 形に変えます。ループを配列代数に持ち上げ、残差が
 列のスカラー倍でしか更新されず列との内積でしか読まれないことを見て、
 残差をメモ `c = X'r` に置き換え、それを保守する Gram 行列を罰則パスの
-前に持ち上げ、列ノルムをその Gram の対角に畳み、3 つの積を `dsyrk` 1 回と
-`dgemv` 2 回に畳み(`--blas`)、
-全体を `(if (< p n) ..)` の下に置いて else 側に書かれたままの掃引を残す
-— scikit-learn の `precompute='auto'` の規則を、書くのでなく導出したもの
-です。その導出の C++ を、翻訳器が出したまま `DerivedLasso` が呼びます。
+前に持ち上げ、列ノルムをその Gram の対角から読み、3 つの積を `dsyrk` 1 回と
+`dgemv` 2 回に畳み(`--blas`)、全体を条件
+`(if (and (< p n) (< p (* 100 iters nlam))) ..)` の下に置いて、else 側に
+書かれたままの掃引を残します。条件の前半は列が行より少ないこと —
+scikit-learn の `precompute='auto'` の規則を、書くのでなく導出したもの —
+後半は、Gram を作る手間が引き合うだけの周回があることです。その導出の C++ を、翻訳器が出したまま `DerivedLasso` が呼びます。
 numpy は何も準備しません — X と y はそのまま渡り、転置コピーもノルム計算も
 ありません。
 
@@ -278,8 +278,9 @@ lambda ごとの fit は、どの係数も `tol`(絶対値、既定 1e-8)より�
 機械が許すものを作ります: CUDA ツールキットがあれば `--derive --cublas`
 (3 つの積をデバイスで cuBLAS に。X は `fit_path` の呼び出しごとに 1 度
 アップロード。デバイスが応えるときの既定)、`cblas.h` と OpenBLAS があれば
-`--derive --blas`、どちらもなければ `--derive` だけ — 同じプログラムで Gram
-行列がスカラーのループ入れ子のもの。正しいが大きな設計では遅い。パッケージディレクトリの `check-derived.py` が 2 つのカーネルと
+`--derive --blas`、どちらもなければ `--derive` だけ — 同じプログラムで、積は
+`scm2cpp-loops.hpp` の関数が計算します。ライブラリは要りません。
+パッケージディレクトリの `check-derived.py` が 2 つのカーネルと
 scikit-learn に同じパスを解かせ、差と時間を出します。AR(1) 設計(ρ 0.9)、
 lambda_max から 0.01 lambda_max までの罰則 20 本、1 コア、3 回の最良値
 (負荷 3 前後)、Gram 行列をどこで作るにせよそれ込みの呼び出し全体:
@@ -325,7 +326,7 @@ derive: lasso-design: raise differencing merge matmul guard
 
 標準エラーの `derive:` が発火したものを並べます: ループの配列代数への
 持ち上げ、残差のメモへの差分化、列ノルムの Gram 対角への merge、積の縮約
-への畳み込み、`(if (< p n) ..)` の guard。実行後、ソースの隣に
+への畳み込み、guard(`p < n` で、周回が十分にあること)。実行後、ソースの隣に
 `lasso-design.hpp`(導出後のカーネルの C++: `blas_syrk` 1 回、`blas_gemv`
 2 回、掃引)、`lasso-design_capi.cpp` と `lasso_design.py`(`-M` の C ABI と
 ctypes ローダ — パッケージの `_loader_derived_*.py` はこれ)、
