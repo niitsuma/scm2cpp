@@ -278,6 +278,7 @@ probe/array-fold.scm
 probe/matmul.scm
 probe/range-fold.scm
 probe/range-fold-spellings.scm
+probe/range-fold-digits.scm
 probe/let-widen.scm
 probe/row-binding.scm
 probe/row-index.scm
@@ -527,6 +528,12 @@ if [ "$PART" != 2 ]; then
     # two axes, and TRIANGLE, an inner range that depends on the outer
     # counter, stay loops.  Both outputs must be the oracle's.
     programs "-plain" "--plain" "" probe/range-fold-spellings.scm
+    # probe/range-fold-digits.scm: windows, boxes and cubes of numbers of
+    # which one or two are a NaN, an infinity, 1e18 or 1e308.  Behind such
+    # a one the table has no digits for the sum of the others, and the
+    # loops must add it up.
+    programs "-plain" "--plain" "" probe/range-fold-digits.scm
+    late range-fold-digits range_folds range-fold-digits range-fold-digits 4
     # The same two under -P omp (compiled without -fopenmp, so the
     # directives are inert): the tables' nested fills must take the table's
     # element type there too -- a double table's rows came out as
@@ -546,7 +553,7 @@ if [ "$PART" != 2 ]; then
     else
         job device-modes-thrust skipped "device-modes-thrust (the compiler has no such back end)"
     fi
-    programs "-omp" "-P omp" "" probe/range-fold-spellings.scm
+    programs "-omp" "-P omp" "" probe/range-fold-spellings.scm probe/range-fold-digits.scm
     late range-fold-spellings range_folds range-fold-spellings range-fold-spellings 8
     job expansion-error expansion_error
 fi

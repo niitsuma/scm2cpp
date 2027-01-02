@@ -11,12 +11,15 @@
 ;;;; a table that it makes before the loop (rewrite-rangefold.scm): it must not come to
 ;;;; anything there that the program does not come to.  In a loop without a round, and
 ;;;; behind a test that is false, there are elements that do not exist and divisions by 0.
-;;;; The numbers are multiples of 1/4, so the order of the additions does not matter.
+;;;; The numbers are multiples of 1/4, so the order of the additions does not matter.  In
+;;;; some programs each array of reals has a NaN, an infinity or a very large number in it:
+;;;; the sums of the others must not suffer from that.
 ;;[ja] random-programs.rkt の種類 ranges: 配列の一部を、ループの中で何度も足すプログラム。和の書き方はいろいろあり、
 ;;[ja] 区間の端は、ループの添字、途中で付けた名前、ベクタの要素、呼んだ回数を数える関数などから来る。翻訳器はこういう和を、
 ;;[ja] ループの手前で作る表から読むことがある(rewrite-rangefold.scm)。そのとき、元のプログラムが計算しないものを計算しては
 ;;[ja] ならない。それを見るために、1 度も回らないループや成り立たない条件の中に、範囲の外の要素や 0 での割り算も書く。
-;;[ja] 数は 1/4 の倍数なので、足す順を変えても和は変わらない。
+;;[ja] 数は 1/4 の倍数なので、足す順を変えても和は変わらない。プログラムによっては、実数の配列のどれにも NaN、無限大、非常に大きい数のどれかを混ぜる。
+;;[ja] それを含まない和は、そのせいで変わってはならない。
 
 (require "random-choice.rkt")
 (provide sums-of-ranges)
@@ -34,6 +37,7 @@
 (define helpers
   '((define calls 0)
     (define (asked x) (set! calls (+ calls 1)) x)
+    (define (moderate x) (if (and (< -1e6 x) (< x 1e6)) x 7.0))
     (define (poke! a k x) (vector-set! a k (+ (vector-ref a k) x)))))
 (define lens-length 6)                  ; lens: a vector of 0 to 4
 (define out-length 12)
@@ -97,8 +101,15 @@
           [1 `(for/fold ((,a ,zero)) ((,k (in-range ,lo ,hi))) ,(+x (at k)))]))
 (define (zero type) (if (eq? type 'int) 0 0.0))
 
+;; Are there elements that are no numbers, or far too large?  The sums that they are in count as 7 then (MODERATE), so that
+;; what is made of all the sums still tells about the others.
+(define strange? (make-parameter #f))
+(define strange-numbers '(+nan.0 +inf.0 -inf.0 1e18 1e300))
+
 ;; a sum over a part of a vector, or of a matrix; TYPE of its elements
 (define (sum-of-part type s)
+  (if (and (strange?) (eq? type 'real)) `(moderate ,(plain-sum-of-part type s)) (plain-sum-of-part type s)))
+(define (plain-sum-of-part type s)
   (define (of-type l) (filter (lambda (a) (eq? (last a) type)) l))
   (if (chance 0.55)
       (match (one-of (of-type (env-vecs s)))
@@ -184,6 +195,8 @@
                      ,@(more (struct-copy env s [vecs (cons (list row columns type) (env-vecs s))]))))]))
 
 (define (sums-of-ranges count depth)
+  (parameterize ([strange? (chance 0.25)]) (program count depth)))
+(define (program count depth)
   (define-values (n rows columns) (values (pick 10 12 16) (pick 4 6 8) (pick 5 7 9)))
   (define (helper type)
     (define (called i r) (if (eq? type 'int) i r))
@@ -206,12 +219,20 @@
     `(let ((b (make-vector ,rows (make-vector ,columns ,(if (eq? kind 'int) 0 0.0)))))
        (do ((j 0 (+ j 1))) ((= j ,rows)) (vector-set! b j ,(filled kind columns element)))
        b))
+  ;; one in the first half of each array of reals, so that there are sums behind it, and perhaps another one
+  (define strange-places
+    (if (strange?)
+        (let ([early (lambda (l) (random (quotient l 2)))] [put (lambda (v i) `(vector-set! ,v ,i ,(one-of strange-numbers)))])
+          `(,(put 'rv (early n)) ,(put `(vector-ref m ,(early rows)) (early columns))
+            ,@(if (chance 0.3) (list (if (chance 0.5) (put 'rv (random n)) (put `(vector-ref m ,(random rows)) (random columns)))) '())))
+        '()))
   `(,@helpers ,@(helper 'int) ,@(helper 'real)
     ,@fs
     (define (main)
       (let* ((iv ,(filled 'int n '(remainder (* i 7) 13))) (rv ,(filled 'real n '(* 0.25 (remainder (* i 5) 11))))
              (im ,(matrix 'int '(remainder (+ (* i 3) (* j 5)) 7))) (m ,(matrix 'real '(* 0.5 (remainder (+ i (* j 4)) 9))))
              (lens ,(filled 'int lens-length '(remainder (* i 3) 5))) (out ,(filled 'real out-length '(* 0.25 i))))
+        ,@strange-places
         ,@(append*
            (for/list ([f fs])
              `((display (,(caadr f) iv rv im m lens out ,n ,rows ,columns ,(+ 1 (random 4)) 0))

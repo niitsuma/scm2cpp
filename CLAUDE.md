@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=540 FAIL=0 (456 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=545 FAIL=0 (461 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -377,7 +377,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=540 FAIL=0 (456 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=545 FAIL=0 (461 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -949,6 +949,12 @@ inside `scm2cpp-match.scm`:
   calls, as a row of an array or an entry of a table, or give the name
   another array?  A new rewrite that keeps something asks it too;
   `stmt-writes?` alone knows the names in one function.
+- **.. and it has the digits that it was made with.**  A sum that is read
+  as the difference of two from a table has none of its own behind a NaN,
+  an infinity or a number that is far larger: `rewrite-rangefold.scm` has
+  the additions that form its table say what they lose (`least`), and a box
+  whose sum is not well above that is added up by its loops, unless the
+  array is named in `-I`.  A new rewrite that subtracts asks that, too.
 - **Custom bindings** (`custom-binding.scm`, `--binding`): user-declared
   C++ template types and operations, verified two ways (declared model
   against the rule in Racket; model against the real C++ by
