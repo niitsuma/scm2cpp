@@ -128,3 +128,12 @@
 (define (qr-nests-top-level-f s u n) (do ((i 0 (+ i 1))) ((= i n)) (let ((acc 0.0)) (do ((k 0 (+ k 1))) ((= k (+ i 1))) (set! acc (+ acc (vector-ref qr-nests-top-level-y k)))) (vector-set! s i acc))) (qr-nests-top-level-put! 7.0) (do ((i 0 (+ i 1))) ((= i n)) (let ((acc 0.0)) (do ((k 0 (+ k 1))) ((= k (+ i 1))) (set! acc (+ acc (vector-ref qr-nests-top-level-y k)))) (vector-set! u i acc))) (+ (vector-ref s (- n 1)) (* 100.0 (vector-ref u (- n 1)))))
 (define (qr-nests-top-level-run) (let* ((n 5) (s (make-vector n 0.0)) (u (make-vector n 0.0))) (display (qr-nests-top-level-f s u n))) (newline) 0)
 (qr-nests-top-level-run)
+
+;; qr-nests-other-folds: the greatest, the least and the product up to each element, and over a part of a matrix: a table that takes any operator; a NaN stays one
+;;[ja] 最大、最小、積。引き算で戻せない演算なので、表は積分画像でなく monoid_table になる。NaN が混ざったところから先は NaN。
+(display "qr-nests-other-folds") (newline)
+(define (qr-nests-other-folds-f y s u w n) (do ((i 0 (+ i 1))) ((= i n)) (let ((acc -inf.0)) (do ((k 0 (+ k 1))) ((= k (+ i 1))) (set! acc (max acc (vector-ref y k)))) (vector-set! s i acc))) (do ((i 0 (+ i 1))) ((= i n)) (let ((acc +inf.0)) (do ((k 0 (+ k 1))) ((= k (+ i 1))) (set! acc (min acc (vector-ref y k)))) (vector-set! u i acc))) (do ((i 0 (+ i 1))) ((= i n)) (let ((acc 1.0)) (do ((k 0 (+ k 1))) ((= k (+ i 1))) (set! acc (* acc (vector-ref y k)))) (vector-set! w i acc))) 0)
+(define (qr-nests-other-folds-g r s n m) (do ((i 0 (+ i 1))) ((= i n)) (do ((j 0 (+ j 1))) ((= j m)) (let ((acc -inf.0)) (do ((a 0 (+ a 1))) ((= a (+ i 1))) (do ((b 0 (+ b 1))) ((= b (+ j 1))) (set! acc (max acc (vector-ref r (+ (* a m) b)))))) (vector-set! s (+ (* i m) j) acc)))) 0)
+(define (qr-nests-other-folds-show v) (do ((i 0 (+ i 1))) ((= i (vector-length v))) (display (vector-ref v i)) (display " ")) (newline))
+(define (qr-nests-other-folds-run) (let* ((n 5) (y (vector 3.0 5.0 0.5 +nan.0 7.0)) (r (vector 1.0 2.0 0.5 3.0 +nan.0 1.0)) (s (make-vector n 0.0)) (u (make-vector n 0.0)) (w (make-vector n 0.0)) (z (make-vector 6 0.0))) (qr-nests-other-folds-f y s u w n) (qr-nests-other-folds-show s) (qr-nests-other-folds-show u) (qr-nests-other-folds-show w) (qr-nests-other-folds-g r z 2 3) (qr-nests-other-folds-show z)) 0)
+(qr-nests-other-folds-run)

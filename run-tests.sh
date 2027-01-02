@@ -654,7 +654,8 @@ kernel_shows() {   # what the translator's log and the C++ must show
             n=5; [ $round = tables ] || n=0
             need "the sums are not table reads under -I alone" [ "$(grep -c '^range-fold: ' "$f.log")" = $n ] || return;;
         patterns-tables)
-            need "no table" grep -q 'scm2cpp::integral_image' "$f.hpp" || return;;
+            need "no table" grep -q 'scm2cpp::integral_image' "$f.hpp" || return
+            need "no table of a fold" [ "$(grep -c 'scm2cpp::monoid_table<' "$f.hpp")" = 4 ] || return;;
         sparse)
             need "the row pointers are not int64" grep -q 'cspan<std::int64_t> rp,' "$f.hpp" || return;;
     esac

@@ -102,14 +102,31 @@ template <class T, class U> inline T wider_number(const U& x)
 // min and max of two numbers of possibly different types: an integer
 // scalar is std::int64_t and an element of an integer array int, and
 // std::min of the two does not deduce.  The common type is C++'s usual
-// arithmetic conversion, what Scheme's min would give.
+// arithmetic conversion, what Scheme's min would give.  Where one of the
+// two is a NaN, so is the result, and of two equal ones it is the second,
+// as in Racket.  A comparison is false for a NaN, so the choice x < y ? x : y
+// gives Y, and X is asked about first.  The compilers are told that it is
+// hardly ever one: with a plain test, a loop that goes on with the result,
+// a time warping's say, takes nearly twice as long.  Where Y is a constant
+// there is nothing to ask: y <= x ? y : x gives X if that is a NaN.
+#ifdef __GNUC__
+#define SCM2CPP_NO_NAN(X) __builtin_expect((X) == (X), 1)
+#define SCM2CPP_CONSTANT(X) __builtin_constant_p(X)
+#else
+#define SCM2CPP_NO_NAN(X) ((X) == (X))
+#define SCM2CPP_CONSTANT(X) false
+#endif
 namespace scm2cpp {
 template <class A, class B>
 SCM2CPP_FN inline typename std::common_type<A, B>::type min2(A a, B b)
-{ typedef typename std::common_type<A, B>::type T; return T(a) < T(b) ? T(a) : T(b); }
+{ typedef typename std::common_type<A, B>::type T; const T x = a, y = b;
+  if (SCM2CPP_CONSTANT(y) && y == y) return y <= x ? y : x;
+  return SCM2CPP_NO_NAN(x) ? (x < y ? x : y) : x; }
 template <class A, class B>
 SCM2CPP_FN inline typename std::common_type<A, B>::type max2(A a, B b)
-{ typedef typename std::common_type<A, B>::type T; return T(a) < T(b) ? T(b) : T(a); }
+{ typedef typename std::common_type<A, B>::type T; const T x = a, y = b;
+  if (SCM2CPP_CONSTANT(y) && y == y) return y >= x ? y : x;
+  return SCM2CPP_NO_NAN(x) ? (x > y ? x : y) : x; }
 // Scheme's modulo: the result has the sign of the divisor (% gives the
 // sign of the dividend).  The same value as % when the signs agree.
 // In device code by a second division: nvcc 12.9 turns the choice below,
@@ -920,15 +937,17 @@ namespace scm2cpp
   // one: an element of an integer array is an int and a variable an int64_t,
   // a double may be an integer that inference widened, a vector has views
   // (span, cspan, ref) beside it, a string may be a literal.  So numbers are
-  // compared by their values.  (An integer variable and a real that is
+  // compared by their values, and a NaN is the same as any other: that is how
+  // (eqv? x +nan.0) asks for one.  (An integer variable and a real that is
   // spelled out are never the same: the translator says so.)
   template<typename T> struct number_type : std::integral_constant<bool, std::is_arithmetic<T>::value && !std::is_same<T, bool>::value && !std::is_same<T, char>::value> {};
   template<typename T> struct text_type : std::is_convertible<const T &, std::string> {};
   template<typename T, typename = void> struct vector_type : std::false_type {};
   template<typename T> struct vector_type<T, decltype(void(std::declval<const T &>().data()), void(std::declval<const T &>().size()))> : std::integral_constant<bool, !text_type<T>::value> {};
+  template<typename A, typename B> bool same_number(A x, B y){ return x == y || (x != x && y != y); }
   // one number, or one vector, which is where its elements are, or one list, which is where its first is
   template<typename A, typename B> bool one_thing(const A & x, const B & y){
-    if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
+    if constexpr (number_type<A>::value && number_type<B>::value) return same_number(x, y);
     else if constexpr (vector_type<A>::value && vector_type<B>::value) return static_cast<const void*>(x.data()) == static_cast<const void*>(y.data());
     else if constexpr (uniform_list_type<A>::value && uniform_list_type<B>::value) return static_cast<const void*>(x.begin().p) == static_cast<const void*>(y.begin().p);
     else return static_cast<const void*>(std::addressof(x)) == static_cast<const void*>(std::addressof(y));}
@@ -945,7 +964,7 @@ namespace scm2cpp
   inline bool is_eqv(quoted<rational > & x, rational & y)  {return x.value==y;}
   inline bool is_eqv(rational  & x, quoted<rational > & y)  {return x==y.value;}
   inline bool is_eqv(quoted<rational > & x, quoted<rational > & y)  {return x.value==y.value;}  
-  template<typename T> bool is_eqv(T x, T y,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x==y;}
+  template<typename T> bool is_eqv(T x, T y,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return same_number(x, y);}
   template<typename T> bool is_eqv(quoted<T> &x, quoted<T> &y ,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x.value==y.value;}
   template<typename T> bool is_eqv(quoted<T> &x, T y,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x.value==y;}
   template<typename T> bool is_eqv(T x, quoted<T> &y,typename boost::enable_if<boost::is_arithmetic<T>, T>::type* = 0)  {return x==y.value;}
@@ -957,7 +976,7 @@ namespace scm2cpp
   template<typename A, typename B> bool equal_elements(const A & x, const B & y);
   template<typename K, typename A, typename B> bool equal_entries(const std::unordered_map<K, A> & x, const std::unordered_map<K, B> & y);
   template<typename A, typename B> bool is_equal(const A & x, const B & y){
-    if constexpr (number_type<A>::value && number_type<B>::value) return x == y;
+    if constexpr (number_type<A>::value && number_type<B>::value) return same_number(x, y);
     else if constexpr (text_type<A>::value && text_type<B>::value) return std::string(x) == std::string(y);
     else if constexpr (vector_type<A>::value && vector_type<B>::value) return equal_elements(x, y);
     else if constexpr (list_type<A>::value && list_type<B>::value) return equal_lists(x, y);
@@ -1456,8 +1475,8 @@ namespace scm2cpp {
   // the loop bodies inline with no function-pointer indirection.
   template<typename T> struct mt_add { static T op(T a, T b) { return a + b; } };
   template<typename T> struct mt_mul { static T op(T a, T b) { return a * b; } };
-  template<typename T> struct mt_min { static T op(T a, T b) { return a < b ? a : b; } };
-  template<typename T> struct mt_max { static T op(T a, T b) { return a < b ? b : a; } };
+  template<typename T> struct mt_min { static T op(T a, T b) { return min2(a, b); } };
+  template<typename T> struct mt_max { static T op(T a, T b) { return max2(a, b); } };
 
   // The integral image generalised to a commutative monoid: the same
   // padded table, the borders holding the identity instead of zero, the

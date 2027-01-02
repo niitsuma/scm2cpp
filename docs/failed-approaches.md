@@ -26,6 +26,7 @@ most of them lost for a reason that has not changed.
 | `(* 1.0 n)` to make a double | n itself became double: the minimal runtime and the `-P omp` loop bounds broke | Inference unifies n with the product | `(exact->inexact n)` where n is also an index | sec. 117 (l.3060), sec. 156 |
 | Memo tables through a `--binding` to `std::map` | Rejected | Needs the user to write a C++ header | `make-hash` / `hash-ref` in the subset | sec. 75 (l.1682) |
 | The end of a loop that goes on by `(< i x)` taken as `(>= i x)` | A loop up to a NaN does not end | Neither comparison is true for a NaN | `(not (< i x))` stays in the program; the passes that count rounds read it through `ends-at` | sec. 271 |
+| `max` and `min` that ask for a NaN behind the choice (`x != x ? x : r`) | With g++ the table of a time warping takes 28 ms instead of 15, a loop that keeps values within bounds 9.8 ms instead of 0.9 | What goes on with the result waits for the test, and the loop is not vectorised | `__builtin_expect(x == x, 1)` is asked first; the table is as fast as it was | sec. 279 |
 | Five ways to write memoisation after the tabulate rule went | The promise vector first did not compile | alpha-conversion, element type, `force` as a write | Promise vector and hash table kept | sec. 74 (l.1648) |
 
 ## Derivation and rewriting

@@ -326,6 +326,8 @@ memo-propose: accepted -> faster.scm
 double の変数が Scheme でも実数だったか(`(eqv? n x)` は 2 と 2.0 で真になる)と、型の違う要素を
 持つ 2 つのリストが同じリストか(そのようなリストは値で、置いた場所ごとに写しがある)です。
 `string->number` は double を返し、Scheme が `#f` を返す場合は NaN です。
+NaN の扱いは Racket と同じです。`max` と `min` は、引数のどちらかが NaN なら NaN を返し、
+x が NaN かどうかは `(eqv? x +nan.0)` で調べられます。
 文字列は値です(関数には複製が渡ります)。そのため `string-set!` は提供
 しません。`error` はメッセージと irritant を持つ `std::runtime_error` を
 投げます。`dynamic-wind` は after をガードのデストラクタで実行するので、

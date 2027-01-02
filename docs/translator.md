@@ -359,7 +359,8 @@ answer, and a warning says so: whether a variable that is a double was a real
 in Scheme (`(eqv? n x)` is true of 2 and 2.0), and whether two lists are one
 whose elements have several types (such a list is a value, a copy wherever it
 is put).  `string->number` yields a double, NaN where Scheme yields
-`#f`.  Strings are values -- a function receives a copy -- so
+`#f`.  A NaN is taken as in Racket: `max` and `min` give one where either
+argument is one, and `(eqv? x +nan.0)` asks whether x is.  Strings are values -- a function receives a copy -- so
 `string-set!` is not provided.  `error` throws `std::runtime_error`
 with the message and irritants; `dynamic-wind` runs its after thunk
 from a guard's destructor, on return or on an exception.

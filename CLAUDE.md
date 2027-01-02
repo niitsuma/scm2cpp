@@ -1014,6 +1014,9 @@ change to the translator, and make a case of what they find.
   `probe/define-memo.scm`, taken by include). `probe/fib.scm` is fib
   both ways side by side; no rewrite finds either (the tabulation
   rule went with the rule search).
+- A NaN is what it is in Racket: `max` and `min` give one where either
+  argument is one (`max2`, `min2` in `scm2cpp.hpp`), and `(eqv? x +nan.0)`
+  asks for it.
 - A number is `std::int64_t` or `double`, an exact fraction a double
   (`1/3` is `(1.0/3)`). `quotient`, `remainder`, `modulo`, `even?` and
   the like take a double for the integer it holds (`cexp-int` in the
