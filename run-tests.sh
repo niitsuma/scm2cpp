@@ -287,6 +287,7 @@ probe/do-nest.scm
 probe/let-rebind.scm
 probe/forms-misc.scm
 probe/forms-more.scm
+probe/compare-many.scm
 probe/strings-chars.scm
 probe/case-quasi.scm
 probe/traversals.scm
@@ -297,7 +298,7 @@ probe/closure-state.scm
 # program prints its name before its values.
 PATTERNS=$(ls probe/patterns-*.scm)
 FORMS="probe/do-multi.scm probe/do-nest.scm probe/let-rebind.scm
-probe/forms-misc.scm probe/forms-more.scm"
+probe/forms-misc.scm probe/forms-more.scm probe/compare-many.scm"
 if [ -n "$QUICK" ]; then CASES="$FORMS $PATTERNS"; else CASES="$CASES $PATTERNS"; fi
 
 # One program: translate, compile, run, and compare with the oracle.  SFX
