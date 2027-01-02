@@ -45,7 +45,7 @@ __all__ = ["TemporalLasso", "TemporalRidge", "TemporalAR",
            "TemporalLogistic", "TemporalGroupLasso", "cuda_available",
            "rolling_min", "rolling_max", "rolling_sum",
            "rolling_mean", "rolling_std"]
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 _BATCH = load_batch_lib()
 _DP = ctypes.POINTER(ctypes.c_double)

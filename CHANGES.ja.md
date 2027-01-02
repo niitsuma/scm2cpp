@@ -9802,3 +9802,28 @@ Python 側:
 - 別の機種向けのコードだけを入れたライブラリ: 直す前は同じ 3 項目が落ちる。直した後は `cuda_available()` が `False` になり、CPU で計算してすべて通る。
 
 全体の試験を、ツールキットがドライバより新しい機械で走らせるときは、`NVCC_APPEND_FLAGS=-arch=native` を付ける(CLAUDE.md)。
+
+### 291. scm2cpp-learn 0.28.0 と scm2cpp-tfs 0.8.0
+
+§288 から §290 までの修正を、PyPI の利用者に届けるための版。
+
+- **scm2cpp-tfs 0.8.0**: §289 の内容(価格のような系列で係数が狂う、窓の統計量の桁と欠測値、その場で書き換えた目的変数)と §290(GPU が起動を断ると係数 0 が返る)。
+- **scm2cpp-learn 0.28.0**: §288 の `LagRidge` と `lag_moments`(外れ値があると係数が狂う)。GPU 版は、ドライバがツールキットより古くても動く(§290)。
+- 中継パッケージ `scm2cpp-lasso` も 0.28.0(`scm2cpp-learn>=0.28.0`)。
+
+`scm2cpp-learn` の同梱コードは、`regenerate.sh` で全部を作り直した。0.27.0 から変わったのは次の 3 つだけ。
+
+- `lagops.hpp`: §288。
+- `changepoint.hpp`: 累積和の表を、2 回でなく 1 回の走査で作る。足す順序は同じなので、答えはビット単位で同じ。
+- `scm2cpp.hpp`(実行時ヘッダの写し): `--cuda` のカーネルの中の `max` と `min`(§285)。このパッケージの GPU 版は、そこでは使っていない。
+
+0.27.0 と比べた(推定器と関数の 70 通りの当てはめを、同じデータで):
+
+- **`LagRidge` と `lag_moments` のほかは、すべてビット単位で同じ**。1,500 × 60 を 1 スレッド、3,000 × 80 を 4 スレッドで、CBLAS のある版。CBLAS のない版と GPU 版も同じ。
+  この 2 つの差は、外れ値のないデータで 2e-11 以内(Gram の差は 7e-16 以内)。
+- 組み立てた CPU 用のライブラリは、`lagops` と `changepoint` を除いて、機械語まで同じ。この 2 つの時間も変わらない(`LagRidge`、17,420 点、ラグ 96、先読み 96 で 6.4 ミリ秒、`Pelt`、
+  200,000 点で 20 ミリ秒、`Binseg` で 10 ミリ秒)。
+- `check-wheel.py`、`check-classifiers.py`、`check-derived.py`、`check-gpu.py`、`check-sklearn.py`(55 推定器、失敗なし)に合格。
+
+`scm2cpp-tfs` は、sdist から新しい環境(numpy 2.6、pandas 3.1)に入れて `check-tfs.py` がすべて通る。GPU 版(CUDA 12.9)も同じ。gcc 14、gcc 16、clang 21 と、`std::int64_t` が
+`long long` になる設定(`-m32`)の構文検査も通る。
