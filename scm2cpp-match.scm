@@ -4540,11 +4540,10 @@
   (c-includes-add "\"scm2cpp.hpp\"" )
 
 
-  ;; A user binding, if SCM2CPP_BINDING names one, and the BLAS binding
-  ;; under --blas -- loaded before the mutation summaries, which consult
-  ;; the ops' mutates declarations.
+  ;; A user binding, if SCM2CPP_BINDING names one -- loaded before the
+  ;; mutation summaries, which consult the ops' mutates declarations; that
+  ;; of the products has been (lower-blas-maybe).
   (load-binding!)
-  (when (blas-binding-path) (load-binding! (blas-binding-path)))
 
   ;; Which function may write which parameter, needed both for the const
   ;; parameters below and for the write-free spans the sharing of
@@ -4689,10 +4688,13 @@
 ;; translator itself accepts again, so a derived kernel can be read,
 ;; kept, edited, and re-translated -- the paper's re-express-as-Scheme
 ;; workflow, mechanised. The identity is the point: translating the
-;; saved file must give the same C++ as the run that saved it.
+;; saved file must give the same C++ as the run that saved it -- but for the
+;; products under --derive alone: Racket has no scm2cpp-loops.hpp, so in the
+;; file they are loops, and it is a run of its own that saves it
+;; (scm2cpp-match-list).
 (define (save-scm-maybe expr)
   (let ([path (getenv "SCM2CPP_SAVE_SCM")])
-    (when (and path (non-empty-string? path))
+    (when (and path (non-empty-string? path) (not (eq? (blas-mode) 'loops)))
       (call-with-output-file path #:exists 'replace
 	(lambda (out)
 	  (fprintf out ";; scm2cpp --save-scm: the program after macro~n")
@@ -4780,23 +4782,25 @@
 
 ;; With SCM2CPP_BLAS set, the matrix products (written by the
 ;; derivation or by hand) become calls of the ops the BLAS binding
-;; declares, before the expansion would lower them to loops.  The
+;; declares, before the expansion would lower them to loops; with --derive
+;; alone, those of bindings/loops-binding.scm.  The
 ;; binding is loaded here so the pass knows which ops it declares.
 ;; The program's own macros are opened before that: a product may stand in one.
 ;; Calls of the Scheme functions the binding has an op for become that
 ;; op first (lower-library-calls: sym-eigen.scm's sym-eigen as LAPACK's dsyevd).
-;; A matrix is uploaded to the device once if nothing changes it, and that
-;; takes the tables of follow-as-is!, for the program as it is now.
+;; A matrix is uploaded to the device once if nothing changes it, and the
+;; loops of a product may read what they have written, if it goes by two names:
+;; that takes the tables of follow-as-is!, for the program as it is now.
 (define (lower-blas-maybe forms)
+  (define names (if (blas-mode) (flatten forms) '()))
+  (define products? (or (memq 'matmul names) (memq 'contract names)))
   (cond
-    [(not (blas-mode)) forms]
+    [(or (not (blas-mode)) (and (eq? (blas-mode) 'loops) (not products?))) forms]
     [else
      (load-binding! (blas-binding-path))
-     (define names (flatten forms))
-     (define opened
-       (and (or (memq 'matmul names) (memq 'contract names)) (expand-own-macros forms "its products are loops")))
+     (define opened (and products? (expand-own-macros forms "its products are loops")))
      (define called (lower-library-calls (or opened forms) binding-op?))
-     (cond [opened (when (eq? (blas-mode) 'cublas) (follow-as-is! called))
+     (cond [opened (when (memq (blas-mode) '(cublas loops)) (follow-as-is! called))
 		   (lower-blas-forms called binding-op?)]
 	   [else called])]))
 
@@ -4819,7 +4823,7 @@
 (define source-passes
   (append
    (list derive-source-maybe		; --derive
-	 lower-blas-maybe)		; --blas, --cublas
+	 lower-blas-maybe)		; --blas, --cublas, and --derive
    passes-to-plain-forms
    (list one-function-per-vector-shape	; a copy per element type of vector argument
 	 note-global-variables!
@@ -4833,10 +4837,12 @@
   (types-by! (lambda (e) #f))		; the types of the program before say nothing
   (declare-names (call-with-input-string declarationstr read))
   (define forms (call-with-input-string source (lambda (in) (port->list read in))))
+  (define (passed) (for/fold ([program forms]) ([pass source-passes]) (pass program)))
+  ;; what --save-scm saves under --derive alone, its products as loops (save-scm-maybe)
+  (when (and (getenv "SCM2CPP_SAVE_SCM") (eq? (blas-mode) 'loops))
+    (parameterize ([products-as-loops? #t] [current-error-port (open-output-nowhere)]) (passed)))
   (call-with-values
-    (lambda ()
-      (scm2cpp-match-values
-       (for/fold ([program forms]) ([pass source-passes]) (pass program))))
+    (lambda () (scm2cpp-match-values (passed)))
     (lambda (h c)
       (let ([h (cpp-code-string-indent h)] [c (cpp-code-string-indent c)])
 	;; The copies one-function-per-vector-shape made, as one template
@@ -5875,4 +5881,16 @@
 	(cxx (string-append "(define-macro (define-kernel name . body) `(define (,name x g n p) (with-arrays ((x (p n)) (g (p p))) ,@body 0)))"
 			    "(define-kernel half (array-set! g (matmul x (transpose x)))) (define (main) (half (make-vector 6 1.0) (make-vector 4 0.0) 3 2))"))))
     (check-true (string-contains? text (string-append "\n" name "( const std::array<double,6> & x")) mode)
-    (check-true (string-contains? text "scm2cpp::blas_syrk(g, ") mode)))
+    (check-true (string-contains? text "scm2cpp::blas_syrk(g, ") mode))
+  ;; --derive without a library: a product is a call of scm2cpp-loops.hpp, its sizes integers where nothing
+  ;; else says so, and a loop around it runs on threads if each round makes the array that it goes into
+  (for ([product '("(let ((h (make-vector (* p p) 0.0))) (with-arrays ((h (p p))) (array-set! h (matmul (transpose x) x)) (vector-set! s q (vector-ref h 0))))"
+		   "(array-set! g (matmul (transpose x) x)) (vector-set! s q (vector-ref g 0))")]
+	[array '("h" "g")] [parallel? '(#t #f)])
+    (define text
+      (parameterize ([current-environment-variables (environment-variables-copy (current-environment-variables))])
+	(putenv "SCM2CPP_DERIVE" "1") (putenv "SCM2CPP_PARALLEL" "omp")
+	(cxx (format "(define (f x g s n p r) (with-arrays ((x (n p)) (g (p p)) (s (r))) (do ((q 0 (+ q 1))) ((= q r)) ~a) 0))" product))))
+    (check-true (string-contains? text (format "scm2cpp::loops::syrk(~a, x, 1.0, 0.0, 1, p, n)" array)) text)
+    (check-true (string-contains? text "std::int64_t  n,  std::int64_t  p,") text)
+    (check-equal? (string-contains? text "#pragma omp parallel for") parallel? text)))

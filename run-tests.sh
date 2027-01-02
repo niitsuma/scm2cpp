@@ -557,7 +557,8 @@ fi
 # it prints under Racket in every one:
 #   plain    as it is
 #   derive   --derive; the log on stderr names the function and the rules,
-#            and must have the line that says the derivation fired
+#            and must have the line that says the derivation fired; the
+#            products that it makes are calls of scm2cpp-loops.hpp
 #   blas     --blas, linked with the CBLAS; the text must have the binding's
 #            call (blas_syrk, blas_gemm.., lapack_..) in place of the loops
 #   cublas   --cublas, on the device
@@ -567,7 +568,7 @@ fi
 #   cuda     --cuda: compiled by nvcc, SCM2CPP_CUDA_MIN=1 so that every
 #            parallel loop runs on the device
 #   tables   -I y,r: the sums over those arrays read from running sums
-# A probe called derive-* has --derive in the blas and cublas rounds too.
+# A probe called derive-* has --derive in the blas, cublas and omp rounds too.
 # (matmul, a program of the first round, has only the lowering rounds
 # here.)
 have="plain derive tables${CBLAS:+ blas}${CUBLAS:+ cublas cuda}${OPENMP:+ omp}"
@@ -602,7 +603,7 @@ kernel_round() {   # one round of kernel_rounds, whose variables it reads; $why 
         omp)    flags="-P omp"; ccflags=-fopenmp;;
         tables) flags="-I y,r";;
     esac
-    case $probe-$round in derive-*blas) flags="--derive $flags";; esac
+    case $probe-$round in derive-*blas|derive-*-omp) flags="--derive $flags";; esac
     SCM2CPP_OMP_MIN=1 translate "$f.scm" "$f.log" $flags || { why=$(grep -m1 -E 'error|:' "$f.log"); return 1; }
     kernel_shows || return
     if [ $round = cuda ]; then
@@ -624,6 +625,8 @@ kernel_shows() {   # what the translator's log and the C++ must show
         *--derive*) [ -z "$derived" ] || need "not derived: $derived" grep -q "^derive: $derived" "$f.log" || return;;
     esac
     case $round in
+        derive)
+            case $derived in *differencing*|*invariant*) need "the products are loops" grep -q 'scm2cpp::loops::' "$f.hpp" || return;; esac;;
         blas|cublas)
             need "no BLAS call" grep -qE 'scm2cpp::(blas_syrk|blas_gem|lapack_)' "$f.hpp" || return;;
         cuda)
@@ -644,6 +647,9 @@ kernel_shows() {   # what the translator's log and the C++ must show
             [ $round = plain ] || need "MEMO-ROUNDS not memoised" grep -q '^derive: memo-rounds: memo$' "$f.log" || return;;
         derive-spellings)
             [ $round = plain ] || need "a spelling is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 12 ] || return;;
+        matmul|derive-products)
+            case $probe-$round in matmul-derive) n=26;; *-derive) n=19;; *-omp) n=20;; *) n=0;; esac
+            need "other products are calls of scm2cpp-loops.hpp" [ "$(grep -o 'scm2cpp::loops::' "$f.hpp" | wc -l)" = $n ] || return;;
         derive-sweeps)
             [ $round = plain ] || need "a sweep is not derived" [ "$(grep '^derive: ' "$f.log" | grep -o differencing | wc -l)" = 9 ] || return
             [ $round = plain ] || need "a table is made again" [ "$(grep -c '^derive: \(path\|halved\): .* precompute merge ' "$f.log")" = 2 ] || return;;
@@ -771,7 +777,9 @@ kernel changepoint "plain tables"     # change points under the least-squares co
                                       # count their trips)
 kernel patterns-tables tables         # the tables of -I while the array changes in another way than by its name
 kernel omp-template "plain omp"       # a directive inside a function template
-kernel matmul "blas cublas cuda"      # every matmul shape the lowering knows, extents of 0 as well
+kernel matmul "derive blas cublas cuda" # every matmul shape the lowering knows, extents of 0 as well
+kernel derive-products "plain derive omp" # the products of --derive by scm2cpp-loops.hpp, and which of them stay loops:
+                                      # the same numbers as by hand, to the last digit, on several threads, too
 kernel auto-lasso "plain blas cublas" # lasso-auto.scm: the Gram route or the residual route by n > p, the products
                                       # matmul forms by hand; never with --derive, which would make both routes
                                       # the Gram route
@@ -988,19 +996,22 @@ PY
 # vector-length, or by going through the array, copying, comparing or filling
 # it, itself or in a function that it hands the array to.  It was 0, and so was
 # the sum.  A function that only indexes has the pointer alone, as the kernels
-# have, with --blas, too, whose products are told the sizes.
+# have, with --blas and --derive, too, whose products are told the sizes.
 pymodule_lengths() {
     local d=$work/py/lengths
-    module_of lengths kernel --blas <<'SCM' \
-        && grep -q '^extern "C" std::int64_t scm2cpp_gram(double\* x, double\* g, std::int64_t n, std::int64_t p) {' $d/kernel_capi.cpp \
+    gram_of_sizes --blas && gram_of_sizes --derive \
         && module_of lengths measured <<<"$MEASURED" \
         && grep -q '^extern "C" double scm2cpp_first(double\* v, std::int64_t n) {' $d/measured_capi.cpp \
         && calls lengths measured $CXXFLAGS <<<"$MEASURED_CALLS" \
         && module_of lengths measured -P omp <<<"$MEASURED" \
         && calls lengths measured $CXXFLAGS -fopenmp <<<"$MEASURED_CALLS"
+    verdict lengths
+}
+gram_of_sizes() {
+    module_of lengths kernel "$1" <<'SCM' || return
 (define (gram x g n p) (with-arrays ((x (n p)) (g (p p))) (array-set! g (matmul (transpose x) x)) 0))
 SCM
-    verdict lengths
+    grep -q '^extern "C" std::int64_t scm2cpp_gram(double\* x, double\* g, std::int64_t n, std::int64_t p) {' $work/py/lengths/kernel_capi.cpp
 }
 MEASURED='
 (define (total v) (do ((i 0 (+ i 1)) (s 0.0 (+ s (vector-ref v i)))) ((= i (vector-length v)) s)))
@@ -1097,6 +1108,7 @@ binding() {   # binding FILE ARG..: of binding-check.rkt
 }
 job binding-foo binding examples/custom-template/foo-binding.scm
 job binding-vec binding examples/std-binding/vec-binding.scm
+job binding-loops binding bindings/loops-binding.scm
 [ -z "$CBLAS" ] || job binding-cblas binding bindings/cblas-binding.scm -l "$BLAS_LIBS"
 [ -z "$CUBLAS" ] || job binding-cublas binding bindings/cublas-binding.scm -I "$CUDA_HOME/include" -l "$CUBLAS_LIBS"
 finish

@@ -285,18 +285,17 @@
               `(array-set! ,g (contract (,k) ,ks ,@operands))))]
       [_ #f]))
   ;; The PRODUCT of vectors as the operands of a contraction, or #f: each factor with an index of the loops KS, and
-  ;; the rest as one vector, in the place of its first factor.
+  ;; the rest as one vector, first if its first factor is, else second: between two matrices, as the ops take weights.
   (define (operands-of product ks k dims)
     (match-define (cons over under) (factors product))
     (define (rest? e) (andmap (lambda (i) (zero? (mentions i e))) ks))
-    (define others (filter rest? over))
+    (define-values (others views) (partition rest? over))
     (define rest (quotient-of others under))
-    (define-values (before after) (splitf-at over (negate rest?)))
-    (define operands
-      (append (for/list ([e before]) (labels e k dims))
-              (if (and (null? others) (null? under)) '() (list (and (andmap rest? under) (extent-of rest dims) (list rest k))))
-              (for/list ([e after] #:unless (rest? e)) (labels e k dims))))
-    (and (pair? (cdr operands)) (andmap values operands) operands))
+    (define weights (if (and (null? others) (null? under)) '() (list (and (andmap rest? under) (extent-of rest dims) (list rest k)))))
+    (define matrices (for/list ([e views]) (labels e k dims)))
+    (define-values (before after) (split-at matrices (if (or (null? matrices) (rest? (car over))) 0 1)))
+    (define operands (append before weights after))
+    (and (pair? operands) (pair? (cdr operands)) (andmap values operands) operands))
   ;; the restore: the fibers of r at kts.. -= d[ks..] * (view x js..)
   ;; over the loops ks.., js.. being the summed indices; a d that is one
   ;; number for all of them is no operand
@@ -691,14 +690,15 @@
 ;; of the sweep that they make short had 2*P*N: they are worth it after P/2 rounds, be those counted by one loop
 ;; or by several around each other.  The tests that ask for so many, (< P (* 2 ITERS)), beside the tests PAYS; none where nobody
 ;; can say how many there may be, as in a loop that goes on until something holds, if that says nothing of ITERS.  BLAS makes a
-;; product in a fraction of the time.  BODY is DERIVED with its products as contractions; one that is none stays a loop.
+;; product in a fraction of the time, and so do the loops of scm2cpp-loops.hpp.  BODY is DERIVED with its products as contractions; one that is none stays a loop.
 (define (rounds-tests derived body raised pays dims exts vars)
   (define (cost ss) (program-cost ss dims exts #:loops #t))
   (define (sizes e) (for/list ([t (expr->poly e)] #:when (positive? (cdr t))) (car t)))
   (define less (append* (for/list ([t pays]) (match (sizes (caddr t)) [(list n) (for/list ([m (sizes (cadr t))]) (cons m n))] [_ '()]))))
   (define by-loops?
     (pair? (walk-collect (lambda (e) (match e [`(range-for ,_ (range-for ,_ (array-set! ,_ ,_ ... (array-sum ,_)))) #t] [_ #f])) body)))
-  (define gain (if by-loops? 1 (match (blas-mode) [#f 1] ['cblas 50] [_ 100]))) ; as fast as by loops: 30 times with one thread, and more with several
+  ;; how much faster than a sum that waits for each of its terms: with one thread, and more with several
+  (define gain (if by-loops? 1 (match (blas-mode) [#f 1] ['loops 10] ['cblas 50] [_ 100])))
   (for/list ([o (outlays (cost derived) (cost raised) less)]
              #:when (and (evaluable? (car o) vars) (evaluable? (cdr o) vars)))
     (less-than (car o) (for/list ([t (cdr o)]) (cons (car t) (* gain (cdr t)))))))

@@ -782,7 +782,7 @@
 ;;;; the question is put the other way round.  No length is needed for a vector
 ;;;; of which the function only reads and writes elements, each by its index, or
 ;;;; that it hands to a function that does no more with it, or to an op of the
-;;;; translator's own bindings (--blas, --cublas), which is told the sizes;
+;;;; translator's own bindings (the products), which is told the sizes;
 ;;;; whatever else is done with it, a second name for it included, may ask.
 
 ;; Each function of PROG -> the indices of the parameters whose length it may
@@ -794,7 +794,7 @@
     (filter-map (match-lambda [`(define (,(? symbol? f) ,(? symbol? ps) ...) ,body ...) (list* f ps body)] [_ #f])
                 (program-forms prog)))
   (define (told-sizes? f)
-    (and (binding-op? f) (ormap (lambda (h) (regexp-match? #rx"^\"scm2cpp-(cu)?blas.hpp\"$" h)) (binding-op-headers f))))
+    (and (binding-op? f) (ormap (lambda (h) (regexp-match? #rx"^\"scm2cpp-((cu)?blas|loops).hpp\"$" h)) (binding-op-headers f))))
   (define (asks? e x)
     (match e
       [(? symbol?) (eq? e x)]

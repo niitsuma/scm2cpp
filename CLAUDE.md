@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=526 FAIL=0 (446 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=531 FAIL=0 (451 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=526 FAIL=0 (446 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=531 FAIL=0 (451 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -529,8 +529,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    branch -- scikit-learn's `precompute='auto'` rule, derived
    (`guard` in the log; `probe/derive-lasso-wide.scm` is the p > n
    case).  Where the loops tell how many rounds there are at most, the
-   guard asks for enough to earn the tables back, `(< p (* 2 iters))`, 50
-   times as many columns with BLAS (`rounds-tests`, from the cost
+   guard asks for enough to earn the tables back, `(< p (* 2 iters))` for
+   products by loops, 10 times as many columns with the functions of
+   `scm2cpp-loops.hpp`, 50 with BLAS (`rounds-tests`, from the cost
    polynomials of the two bodies).  The arrays of a probe are small, and one
    more condition may send all its calls to the sweep as written, whose
    answers are right: `test-sides.rkt` asks that some call of each probe
@@ -637,6 +638,17 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    negative, their square roots do, and the product is a dsyrk) -- so nothing in the
    emitter matches a loop for BLAS, and no product shape needs code
    of its own: the flags come from where the summed labels sit. Under
+   `--derive` alone the same pass runs with `bindings/loops-binding.scm`
+   (`blas-mode` is `loops`): the ops are functions of `scm2cpp-loops.hpp`,
+   no library, whose every sum is added up in the order of the nest, so the
+   digits are the nest's, and only a product that the nest multiplies and
+   adds up as they do becomes one (`as-the-nest?`, `term-by-term?`); any
+   other stays loops.  Keep both true in a change there: the probe
+   `derive-products.scm` compares with loops by hand to the last digit.
+   `-S` writes the products as forms, with the guard that loops need
+   (`products-as-loops?`).  The models and the tests of the ops are
+   `bindings/product-models.scm` and `product-tests.scm`, which every
+   binding of them includes. Under
    cuBLAS a matrix the scope only reads is uploaded once at scope
    entry, one it writes (and every materialised operand) is copied at
    the call. Summed labels in the middle of an operand are left as

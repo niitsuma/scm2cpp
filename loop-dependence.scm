@@ -23,7 +23,7 @@
 ;;;; decision; loop-trip-count and inner-work give them its size.
 
 (require (only-in "rewrite-cxx.scm" vref-root vref-depth sexp-has? flatten-symbols names-bound-in))
-(require (only-in "custom-binding.scm" binding-op?))
+(require (only-in "custom-binding.scm" binding-op? binding-op-mutates))
 (require "write-analysis.scm" "vector-flow.scm")
 
 (provide loop-independent? scalars-written loop-trip-count inner-work needs-a-round?)
@@ -272,7 +272,8 @@
                  [(member (cons 'loop h) local) #f]
                  [(memq h loop-safe-heads) #f]
                  [(memq h non-mutating-heads) #f]
-                 [(binding-op? h) #f]
+                 ;; an operation of a binding writes what it says, which this round has to have made
+                 [(binding-op? h) (ormap (lambda (i) (match (list-ref args i) [(? symbol? x) (not (own? x))] [_ #t])) (binding-op-mutates h))]
                  [else #t]))]
       [(? list?) (all e)]
       [_ #t])))
@@ -473,7 +474,8 @@
     [_ #t]))
 
 (module+ test
-  (require rackunit)
+  (require rackunit racket/runtime-path (only-in "custom-binding.scm" load-binding!))
+  (define-runtime-path loops-binding "bindings/loops-binding.scm")
   (types-by! (lambda (e) (match e [`(vector-ref ,(or 'grid 'rows) ,_) 'vector] [(or 'n 'factor `(vector-ref ,_ ,_)) 'number] [_ #f])))
   ;; the first do loop of F in PROG, asked about
   (define (verdict prog f)
@@ -660,6 +662,15 @@
   (for ([v '(x y (vector-ref a 0) (if (> i 3) x (make-vector 3 0.0)))]) (check-false (own-name v fill)))
   (check-equal? (own-name 'x '(vector-copy z)) '())
   (check-false (own-name 'y '(vector-copy z)))
+  ;; an operation of a binding writes a vector that the round has made, or
+  ;; one that is everybody's, and reads one that the loop writes, or not
+  (load-binding! loops-binding)
+  (define (product y a)
+    (over-i `(let ((u (make-vector m 0.0)) (w (make-vector m 1.0))) (blas-gemv! ,y ,a w 1.0 0.0 0 m m) (vector-set! y i (vector-ref u 0)))))
+  (check-equal? (product 'u 'a) '())
+  (check-equal? (product 'u 'x) '())
+  (for ([y '(x y a tab (if (> i 3) u x))]) (check-false (product y 'a)))
+  (check-false (product 'u 'y))
   ;; what the function called does beyond its text: it prints, or calls a
   ;; function value that may be anything; those that it names are looked into
   (define (calling def e . body)

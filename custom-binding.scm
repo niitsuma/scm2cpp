@@ -26,11 +26,16 @@
 ;;;;
 ;;;;   (binding-test FORM ... (main))         ; complete program, prints
 ;;;;
-;;;; Scalar type names in sigs: int double bool void. A compound type is
+;;;; Scalar type names in sigs: int double bool void, and, for C++ that takes
+;;;; each (a template), number, any type of its own, and size, a number that is
+;;;; what the program has it as, an integer if nothing says more. A compound type is
 ;;;; (TYPENAME scalar ...) for a deftype'd TYPENAME, or (vector scalar)
 ;;;; for the translator's own vectors (std::vector or boost::array; the
 ;;;; extent is left open, the way a parameter indexed but never sized
 ;;;; is).
+;;;;
+;;;; (include "file.scm") stands for the forms of that file, which is
+;;;; beside the one that includes it.
 ;;;;
 ;;;; Several bindings may be loaded (the translator's own BLAS binding
 ;;;; beside the user's); each path is read once.
@@ -84,17 +89,16 @@
                 (if (pair? form) (car form) form))]))
 
 (define (load-binding! [path (getenv "SCM2CPP_BINDING")])
+  (define (load-forms! file)
+    (for ([form (in-list (file->list file))])
+      (match form
+        [`(include ,(? string? name)) (load-forms! (build-path (path-only (path->complete-path file)) name))]
+        [_ (load-binding-form! form)])))
   (when (and path (not (member path loaded)))
     (with-handlers ([(lambda (_) #t)
                      (lambda (_)
                        (eprintf "custom-binding: cannot read ~a~n" path))])
-      (with-input-from-file path
-        (lambda ()
-          (let loop ()
-            (let ([f (read)])
-              (unless (eof-object? f)
-                (load-binding-form! f)
-                (loop))))))
+      (load-forms! path)
       (set! loaded (cons path loaded))
       (eprintf "custom-binding: ~a types, ~a ops from ~a~n"
                (hash-count types) (hash-count ops) path))))

@@ -1,5 +1,6 @@
 #lang racket
-;;;; --blas: the contractions of the array algebra as BLAS calls.
+;;;; --blas: the contractions of the array algebra as BLAS calls; under --derive
+;;;; alone, as calls of the translator's own scm2cpp-loops.hpp.
 ;;;;
 ;;;; The whole-array product forms of array-macros.scm,
 ;;;;
@@ -12,10 +13,11 @@
 ;;;; contractions it hoists), replaces each by one call of an operation
 ;;;; a binding declares:
 ;;;;
-;;;;   (blas-gemm! y a b alpha beta ta tb m n k)   bindings/cblas-binding.scm
-;;;;   (blas-gemv! y a v alpha beta ta m k)        or bindings/cublas-binding.scm,
-;;;;   (blas-syrk! y a alpha beta ta m k)          loaded with the flag
-;;;;   (blas-gemm-weighted! y a w b alpha beta ta tb m n k)
+;;;;   (blas-gemm! y a b alpha beta ta tb m n k)   bindings/cblas-binding.scm,
+;;;;   (blas-gemv! y a v alpha beta ta m k)        bindings/cublas-binding.scm
+;;;;   (blas-syrk! y a alpha beta ta m k)          or bindings/loops-binding.scm,
+;;;;   (blas-gemm-weighted! y a w b alpha beta ta tb m n k)   loaded with the flag
+;;;;   (blas-syrk-weighted! y a w alpha beta ta m k)          the last of them only
 ;;;;
 ;;;; so the type inference, the mutation summaries and the emitter see
 ;;;; an ordinary declared op (custom-binding.scm) and nothing here
@@ -55,19 +57,31 @@
 ;;;; rows cols))) ...), one the scope writes (and every materialised
 ;;;; operand) is copied at the call, (dmat-upload x rows cols) in
 ;;;; operand position; vectors stay on the host.
+;;;;
+;;;; A library adds up in an order of its own, and the last digits are its own.
+;;;; The functions of scm2cpp-loops.hpp give those of the nest, as long as the
+;;;; nest multiplies and adds as they do: only such a product becomes one of
+;;;; them (as-the-nest?, in lower-contract), and the others stay loops.
 
 (require racket/runtime-path
          (only-in "macro-expand.scm" macro-names)
          (only-in "out-of-sight.scm" binders in-function changed-out-of-sight?))
 
-(provide blas-mode blas-binding-path lower-blas-forms lower-library-calls product-ops)
+(provide blas-mode products-as-loops? blas-binding-path lower-blas-forms lower-library-calls product-ops)
 
 ;; what a product may become; the bindings declare them, and --cuda runs them on the device
 (define product-ops '(blas-gemm! blas-gemv! blas-syrk! blas-gemm-weighted! blas-gemm-batched!))
 
+;; Who makes the products: a library, if one is asked for; under --derive the
+;; functions of scm2cpp-loops.hpp, but where each loop is to have a directive
+;; of its own; else nobody, and they are loops (#f)
+(define products-as-loops? (make-parameter #f))
 (define (blas-mode)
-  (let ([m (getenv "SCM2CPP_BLAS")])
-    (and m (member m '("cblas" "cublas" "cuda")) (string->symbol m))))
+  (define library (getenv "SCM2CPP_BLAS"))
+  (cond [(products-as-loops?) #f]
+        [(and library (member library '("cblas" "cublas" "cuda"))) (string->symbol library)]
+        [(and (equal? (getenv "SCM2CPP_DERIVE") "1") (not (member (getenv "SCM2CPP_PARALLEL") '("gpu" "acc" "thrust")))) 'loops]
+        [else #f]))
 
 (define-runtime-path bindings-dir "bindings")
 
@@ -134,12 +148,15 @@
 ;; operations the loaded binding declares.
 (define (lower-blas-forms forms op?)
   (define cuda? (eq? (blas-mode) 'cublas))
+  (define digits? (eq? (blas-mode) 'loops)) ; the numbers of the nest, to the last digit
   (define (decl-dims o decls)
     (and (symbol? o) (assq o decls) (cadr (assq o decls))))
-  ;; the dims of an operand expression: a declared name, (scale c e),
-  ;; + - * / over such; #f otherwise
+  ;; the dims of an operand expression: a declared name, a row or a
+  ;; column of one, (scale c e), + - * / over such; #f otherwise
   (define (edims e decls)
     (cond [(symbol? e) (decl-dims e decls)]
+          [(and (pair? e) (memq (car e) '(row col)) (pair? (cdr e)) (decl-dims (cadr e) decls))
+           => (lambda (ns) (and (= (length ns) (length (cdr e))) (list ((if (eq? (car e) 'row) last first) ns))))]
           [(and (pair? e) (eq? (car e) 'scale) (= (length e) 3)) (edims (caddr e) decls)]
           [(and (pair? e) (memq (car e) '(+ - * /))) (ormap (lambda (x) (edims x decls)) (cdr e))]
           [else #f]))
@@ -232,6 +249,15 @@
       (define (leads? ls) (and (>= (length ls) (length shared)) (equal? (take ls (length shared)) shared)))
       (if (and (not (check-duplicates shared)) (andmap leads? (list (cadr A) (cadr B) ys))) shared '()))
     (define (extent A ls) (prod (for/list ([l ls]) (list-ref (caddr A) (index-of (cadr A) l)))))
+    ;; Does the nest make each term, and the sum of them, as an op does that multiplies what goes over the terms
+    ;; first, then by the matrix A, then by B?  It multiplies from left to right, and the first two may change places.
+    ;; Over two labels it adds up the sums over the second.  And it reads what it has written, if Y has another name.
+    (define (as-the-nest? . matrices)
+      (define factors (append along (for/list ([A matrices]) (cons (car A) (cadr A)))))
+      (define turned (if (null? (cdr operands)) operands (list* (cadr operands) (car operands) (cddr operands))))
+      (or (not digits?)
+          (and (null? (cdr ks)) (or (equal? factors operands) (equal? factors turned))
+               (not (ormap changed-out-of-sight? (filter symbol? (flatten (map car operands))))))))
     (define alpha (if (eq? op 'array-dec!) -1.0 1.0))
     (define beta (if (eq? op 'array-set!) 0.0 1.0))
     ;; The call that MAKE writes, of the operands by name: an expression is
@@ -254,7 +280,7 @@
       ;; y = op(A) v
       [(list (? values A))
        (let ([pA (kpos (cadr A))])
-         (and V pA (equal? ys (free (cadr A))) (op? 'blas-gemv!)
+         (and V pA (equal? ys (free (cadr A))) (op? 'blas-gemv!) (as-the-nest? A)
               (call-on (list A) (list V)
                        (lambda (a v) `(blas-gemv! ,y ,a ,v ,alpha ,beta ,(if (eq? pA 'back) 0 1) ,(extent A ys) ,(extent A ks))))))]
       ;; y = op(L) op(R), below the labels of a batch if there is one
@@ -267,33 +293,38 @@
                      [(L R) (cond [(equal? rows+columns (append fA fB)) (values A B)]
                                   [(equal? rows+columns (append fB fA)) (values B A)]
                                   [else (values #f #f)])])
-         (and L (pair? rows+columns) (kpos (cadr L)) (kpos (cadr R))
+         (and L (pair? rows+columns) (kpos (cadr L)) (kpos (cadr R)) (if (eq? L A) (as-the-nest? A0 B0) (as-the-nest? B0 A0))
               (let* ([ta (if (eq? (kpos (cadr L)) 'back) 0 1)]
                      [tb (if (eq? (kpos (cadr R)) 'front) 0 1)]
                      [m (extent L (free (cadr L)))]
                      [k (extent L ks)]
-                     [sizes (list alpha beta ta tb m (extent R (free (cadr R))) k)])
+                     [sizes (list alpha beta ta tb m (extent R (free (cadr R))) k)]
+                     [gram? (and (symbol? (car L)) (eq? (car L) (car R)) (not (= ta tb)))]) ; one name, the summed labels in one place
                 (cond
                   ;; every slab of a batch the same gemm
                   [(pair? batch)
                    (and (not V) (op? 'blas-gemm-batched!)
                         (call-on (list L R) '() (lambda (l r) `(blas-gemm-batched! ,y ,l ,r ,@sizes ,(extent A0 batch)))))]
+                  ;; of a Gram with weights the nest makes one half, where it does not add to Y
+                  [(and V gram? (eq? op 'array-set!) (= (length ys) 2) (op? 'blas-syrk-weighted!))
+                   (call-on (list L) (list V) (lambda (a w) `(blas-syrk-weighted! ,y ,a ,w ,alpha ,beta ,ta ,m ,k)))]
                   [V (and (op? 'blas-gemm-weighted!)
                           (call-on (list L R) (list V) (lambda (l r w) `(blas-gemm-weighted! ,y ,l ,w ,r ,@sizes))))]
-                  ;; the Gram: one name, the summed labels in one place
-                  [(and (symbol? (car L)) (eq? (car L) (car R)) (not (= ta tb)) (op? 'blas-syrk!))
+                  [(and gram? (op? 'blas-syrk!))
                    (call-on (list L) '() (lambda (a) `(blas-syrk! ,y ,a ,alpha ,beta ,ta ,m ,k)))]
                   [else (and (op? 'blas-gemm!)
                              (call-on (list L R) '() (lambda (l r) `(blas-gemm! ,y ,l ,r ,@sizes))))]))))]
       [_ #f]))
 
   (define (update? op) (memq op '(array-set! array-inc! array-dec! array-mul! array-div!)))
+  ;; y += a' b, a matmul, adds each term to y (array-macros.scm), a contraction the sum of them
+  (define (term-by-term? op a) (and (memq op '(array-inc! array-dec!)) (pair? a) (eq? (car a) 'transpose)))
   (define (stmt e decls device ro)
     (match e
       [`(,(? update? op) ,(? symbol? y) (matmul ,a ,b))
        #:when (assq y decls)
        (let ([c (matmul->contract a b decls)])
-         (if c (stmt `(,op ,y ,c) decls device ro) e))]
+         (if (and c (not (and digits? (term-by-term? op a)))) (stmt `(,op ,y ,c) decls device ro) e))]
       ;; y *= a b, y /= a b, and a product that reads y itself, y = y b: the
       ;; product goes to a temporary of y's shape first (array-macros.scm does
       ;; the same when nothing is lowered), and the array-set! of that
@@ -322,9 +353,9 @@
   (require rackunit)
   ;; what a statement is lowered to where every operation is declared, the
   ;; numbers of the made names taken off: G and K are (n n), X is (n p)
-  (define (lowered form)
+  (define (lowered form [op? (lambda (op) #t)])
     (match-define `((with-arrays ,_ ,e))
-      (lower-blas-forms `((with-arrays ((g (n n)) (k (n n)) (x (n p)) (u (n)) (v (p))) ,form)) (lambda (op) #t)))
+      (lower-blas-forms `((with-arrays ((g (n n)) (k (n n)) (x (n p)) (u (n)) (v (p))) ,form)) op?))
     (let walk ([e e])
       (cond [(pair? e) (cons (walk (car e)) (walk (cdr e)))]
             [(and (symbol? e) (not (symbol-interned? e)))
@@ -336,7 +367,8 @@
    [(array-dec! u (matmul x v)) (blas-gemv! u x v -1.0 1.0 0 n p)]
    [(array-inc! g (contract (l) (i j) (x i l) (x j l))) (blas-syrk! g x 1.0 1.0 0 n p)]
    ;; the terms with weights: a vector, or what is one, or two; for one matrix they are its vector
-   [(array-set! g (contract (l) (i j) (x i l) (v l) (x j l))) (blas-gemm-weighted! g x v x 1.0 0.0 0 1 n n p)]
+   [(array-set! g (contract (l) (i j) (x i l) (v l) (x j l))) (blas-syrk-weighted! g x v 1.0 0.0 0 n p)]
+   [(array-inc! g (contract (l) (i j) (x i l) (v l) (x j l))) (blas-gemm-weighted! g x v x 1.0 1.0 0 1 n n p)]
    [(array-dec! k (contract (l) (i j) ((/ 1.0 u) l) (x l i) (x l j)))
     (let ((d (make-vector n 0.0)))
       (with-arrays ((d (n))) (array-set! d (/ 1.0 u)))
@@ -366,6 +398,26 @@
    ;; no contraction, and no form of one
    [(array-set! g k) (array-set! g k)]
    [(array-set! g (contract (l) (i j) x x)) (array-set! g (contract (l) (i j) x x))])
+  ;; a row or a column of a matrix is a vector, made before the product
+  (for ([form '((array-set! u (matmul x (row x 1))) (array-set! v (contract (l) (i) (x l i) ((* u (col g 0)) l)))
+                (array-set! g (contract (l) (i j) (x i l) ((row x k) l) (x j l))))]
+        [vector '((row x 1) (* u (col g 0)) (row x k))]
+        [call '((blas-gemv! u x d 1.0 0.0 0 n p) (blas-gemv! v x d 1.0 0.0 1 p n) (blas-syrk-weighted! g x d 1.0 0.0 0 n p))])
+    (check-match (lowered form) `(let ((d ,_)) (with-arrays ,_ (array-set! d ,(== vector))) ,(== call))))
+  (check-equal? (lowered '(array-set! u (matmul x (row x 1 2)))) '(array-set! u (matmul x (row x 1 2))))
+  (check-equal? (lowered '(array-set! g (contract (l) (i j) (x i l) (v l) (x j l))) (lambda (op) (not (eq? op 'blas-syrk-weighted!))))
+                '(blas-gemm-weighted! g x v x 1.0 0.0 0 1 n n p))
+  ;; under --derive alone, what the nest multiplies and adds up in another order than the op does stays one:
+  ;; the weight last, or two of them; a sum of sums; y += a' b, a matmul, which adds each term to y
+  (define (under-derive form)
+    (parameterize ([current-environment-variables (make-environment-variables #"SCM2CPP_DERIVE" #"1")]) (lowered form)))
+  (for ([form '((array-set! g (contract (l) (i j) (x i l) (x j l) (v l))) (array-set! g (contract (l) (i j) (x j l) (v l) (x i l)))
+                (array-set! u (contract (l) (i) (v l) (x i l) (v l))) (array-inc! v (matmul (transpose x) u))
+                (array-dec! k (matmul (transpose g) k)) (array-dec! k (matmul (transpose x) x)))])
+    (check-equal? (under-derive form) form))
+  (for ([form '((array-set! g (contract (l) (i j) (v l) (x i l) (x j l))) (array-set! u (contract (l) (i) (v l) (v l) (x i l))) (array-set! v (matmul (transpose x) u))
+                (array-inc! v (contract (l) (i) (x l i) (u l))) (array-dec! k (matmul x (transpose x))) (array-inc! k (matmul g k)))])
+    (check-equal? (under-derive form) (lowered form)))
   ;; the library's functions, by the binding's operations; those of the
   ;; program's own under the same names stay
   (define (called . forms) (last (lower-library-calls forms (lambda (op) (not (eq? op 'lapack-sygvd!))))))
