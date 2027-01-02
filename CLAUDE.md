@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=545 FAIL=0 (461 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=552 FAIL=0 (468 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -377,7 +377,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=545 FAIL=0 (461 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=552 FAIL=0 (468 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -439,7 +439,8 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    alone unless it has the form in question: a function of the
    program's under a builtin's name (`max` goes by `max_scm` from there
    on, so no later stage has to ask whose it is), an exact fraction (a
-   division of ints in C++), a second name for a top-level vector, a
+   division of ints in C++), a comparison of more than two
+   (`comparisons-by-twos`), a second name for a top-level vector, a
    definition that stands after a statement of the top level (C++ gives
    the globals their values before `main` runs), constant arithmetic beyond
    32 bits, a list spelled by `cons` (`list-elements`), a table made in the
@@ -610,9 +611,9 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    it, and on nothing else: a loop may go over a part of an axis or
    have no round at all, a slice may be empty, and a number that is no
    extent may be 0 or less.  So what is computed before the loops needs
-   `tests-for-early`, the sum of a window `window-sum` and the size of a table
-   `size-tests`; their tests stand in front of the derived body beside the
-   guard.  What is evaluated once, where it was evaluated in each round, may do
+   `tests-for-early`, a table of lags those that `lag-lower` gives with it and the
+   size of any table `size-tests`; their tests stand in front of the derived body
+   beside the guard.  What is evaluated once, where it was evaluated in each round, may do
    nothing but give a value (`only-a-value?`).  A fill says what an array holds only if it goes over the
    whole of it, and what it is made of must stay the same as long as
    somebody goes by that (`written-in?`).  A new rule asks all this, and
@@ -954,7 +955,13 @@ inside `scm2cpp-match.scm`:
   an infinity or a number that is far larger: `rewrite-rangefold.scm` has
   the additions that form its table say what they lose (`least`), and a box
   whose sum is not well above that is added up by its loops, unless the
-  array is named in `-I`.  A new rewrite that subtracts asks that, too.
+  array is named in `-I`.  The tables of lags (`rewrite-lagsum.scm`, under
+  `--derive`) subtract nothing: their running sums start anew inside the
+  windows.  Where a value is made of several of those sums, or of running
+  sums of them, the table says how large the numbers were that it came
+  from, and if one is small beside that the whole fill runs again as it was
+  written (`%again!`, `made-again` in `rewrite-driver.scm`).  A new rewrite
+  that subtracts asks that, too.
 - **Custom bindings** (`custom-binding.scm`, `--binding`): user-declared
   C++ template types and operations, verified two ways (declared model
   against the rule in Racket; model against the real C++ by

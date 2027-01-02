@@ -101,8 +101,8 @@ unit classifiers "svm-liblinear svm-smo logistic-l1 svr-liblinear ransac sgd lar
 
 # The moments of a lag design (lag-gram.scm): every window of a series
 # against every window of another, written as sums of slice products.
-# --derive reads the sums off prefix tables and lowers the Gram to a
-# lag table, so no window matrix is formed: O((n + wj)(wj + wk)) for the
+# --derive reads the sums off running sums, those of the Gram off ones
+# for each lag, so no window matrix is formed: O((n + wj)(wj + wk)) for the
 # n wj wk of the definition, under a run-time guard that keeps the
 # loops where they are cheaper.  Behind lag_moments and LagRidge.  No
 # -P omp: the lag table is filled through one scratch.

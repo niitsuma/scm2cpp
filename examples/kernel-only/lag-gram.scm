@@ -14,12 +14,15 @@
 ;; regression that forecasts h steps from wj lags is one solve of size
 ;; wj -- and neither design is ever formed.
 ;;
-;; As written this is n wj wk multiply-adds.  --derive reads the
-;; column sums off prefix sums of a and b (prefix) and the products off
-;; one prefix row per lag k - j, wj + wk - 1 of them, each entry of g
-;; a difference of two of its entries (lower): (wj + wk) n in all.
-;; The result runs under the two cost polynomials (cost-guard), so a
-;; call too small to gain takes the loops as written.
+;; As written this is n wj wk multiply-adds.  --derive makes the
+;; products of each lag k - j, wj + wk - 1 of them, once, and reads the
+;; entries of g with that lag off their running sums (lower): (wj + wk) n
+;; in all.  The sums start anew at places n apart, so an entry is the
+;; sum of two of them and has nothing in it but its own n products; the
+;; column sums are left to the table of sums over ranges
+;; (rewrite-rangefold.scm).  The result runs under the two cost
+;; polynomials (cost-guard), so a call too small to gain takes the
+;; loops as written.
 (define (lag-gram a b g sa sb n wj wk)
   (with-arrays ((a ((- (+ n wj) 1))) (b ((- (+ n wk) 1)))
                 (g (wj wk)) (sa (wj)) (sb (wk)))

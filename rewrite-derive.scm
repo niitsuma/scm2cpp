@@ -61,7 +61,9 @@
          (only-in (file "rewrite-cost.scm") program-cost poly<? outlays less-than expr->poly)
          (only-in (file "rewrite-blas.scm") blas-mode))
 
-(provide derive-enabled? derive-program derive-forms derive-log side-marks)
+(provide derive-enabled? derive-program derive-forms derive-log side-marks
+         ;; what the driver gives as a program that runs: for the tests of its rules
+         tidy costs-known)
 
 (define (derive-enabled?)
   (equal? (getenv "SCM2CPP_DERIVE") "1"))
@@ -188,11 +190,21 @@
 ;; (* p) for a rank-one table's cell count is what the driver writes;
 ;; the emitter wants the plain operand.  And (%anew V STATEMENT ..), which
 ;; has told the rules what these are for, is a block (rewrite-incremental.scm).
+;; (%again! A BOX NAME ..) comes out of its box, for its products to become contractions, too; it is still
+;; to cost nothing (rewrite-driver.scm).
 (define (tidy e)
   (match e
     [`(* ,x) (tidy x)]
     [`(%anew ,_ . ,ss) `(begin ,@(map tidy ss))]
+    [`(%again! ,_ ,(box s) . ,_) `(%costs 0 ,(tidy s))]
     [(? pair?) (map tidy e)]
+    [_ e]))
+;; E when nobody asks any more what it costs
+(define (costs-known e)
+  (match e
+    [`(%costs ,_ ,s) (costs-known s)]
+    [`(%costs ,_ . ,ss) `(begin ,@(map costs-known ss))]
+    [(? pair?) (map costs-known e)]
     [_ e]))
 
 ;; After the guard: a let-bound scratch the derived branch no longer
@@ -385,15 +397,15 @@
          (and (pair? (remove 'raise log))
               (let*-values ([(body folds terms?) (fold-matmul (tidy derived) decls (lambda (g) (zero? (mentions g raised))))]
                             [(body freed) (distribute-fills body decls)])
-                (define sizes (size-tests body raised dims exts))
+                (define sizes (size-tests body raised dims exts tests))
                 (define pays (if swept? (map cadr faster) (cost-tests body raised dims exts vars)))
                 (define rounds (if swept? (rounds-tests derived body raised (map cadr faster) dims exts vars) '()))
                 ;; the rules go by names: each must still be where one can see it
                 (and sizes pays (names-apart? body)
-                     (let* ([all (append first sizes tests pays rounds)]
+                     (let* ([all (append first tests sizes pays rounds)]		; a size may be a number divided by one that has a test
                             [all (append all (filter (lambda (t) (not (follows? t all (counts body exts dims)))) terms?))])
                        (and (not (memq 'no (map answer all)))
-                            (cons (result (list `(with-arrays ,decls ,@(choice (filter (lambda (t) (not (answer t))) all) body ss)))
+                            (cons (result (list `(with-arrays ,decls ,@(choice (filter (lambda (t) (not (answer t))) all) (costs-known body) ss)))
                                           (append log folds
                                                   (if (pair? freed) '(distribute) '())
                                                   (cond [swept? '(guard)] [(pair? pays) '(cost-guard)] [else '()]))
@@ -412,9 +424,10 @@
 ;; is 0, and a table over j has n - 1 elements then.  So the derived body is for
 ;; the calls in which the extents of its tables, and the ends of the loops that
 ;; the rules have added, are not below 0; #f if that cannot be asked at the
-;; start of the function.
-(define (size-tests derived raised dims exts)
+;; start of the function.  KNOWN are tests that there are already.
+(define (size-tests derived raised dims exts known)
   (define counted (counts derived exts dims))
+  (define positive (filter-map (lambda (t) (match t [`(< 0 ,n) n] [_ #f])) known))
   (define changing (set-union (binders derived) (written-vars derived)))
   (define (ends stmts) (filter-map (lambda (e) (match e [`(range-for (,_ ,n) . ,_) n] [_ #f])) (walk-collect pair? stmts)))
   (define tables
@@ -424,7 +437,7 @@
                               [_ '()]))
                 (walk-collect pair? derived)))
   (define doubtful
-    (filter (lambda (n) (not (never-negative? n counted)))
+    (filter (lambda (n) (not (never-negative? n counted positive)))
             (remove-duplicates (append tables (remove* (ends raised) (ends derived))))))
   (and (andmap (lambda (n) (set-empty? (set-intersect (free-symbols n) changing))) doubtful)
        (for/list ([n doubtful]) `(<= 0 ,n))))
@@ -435,7 +448,7 @@
 
 ;; A body with no sweep to difference (tables built, a Gram say) was
 ;; derived by rules some of which are kept on an undecided comparison
-;; (the prefix sums: their table is as long as the base vector, which
+;; (the tables of lags: their running sums are as long as the base vector, which
 ;; nothing relates to the fills' extents).  Here the whole derived body
 ;; stands against the original: kept when its cost polynomial is the
 ;; smaller for every size, dropped when it is the larger, and otherwise
@@ -465,7 +478,12 @@
   (define (sizes e) (for/list ([t (expr->poly e)] #:when (positive? (cdr t))) (car t)))
   (define less (append* (for/list ([t pays]) (match (sizes (caddr t)) [(list n) (for/list ([m (sizes (cadr t))]) (cons m n))] [_ '()]))))
   (define by-loops?
-    (pair? (walk-collect (lambda (e) (match e [`(range-for ,_ (range-for ,_ (array-set! ,_ ,_ ... (array-sum ,_)))) #t] [_ #f])) body)))
+    (let look ([e body])
+      (match e
+        [`(range-for ,_ (range-for ,_ (array-set! ,_ ,_ ... (array-sum ,_)))) #t]
+        [`(%costs . ,_) #f]
+        [(? pair?) (or (look (car e)) (look (cdr e)))]
+        [_ #f])))
   ;; how much faster than a sum that waits for each of its terms: with one thread, and more with several
   (define gain (if by-loops? 1 (match (blas-mode) [#f 1] ['loops 10] ['cblas 50] [_ 100])))
   (for/list ([o (outlays (cost derived) (cost raised) less)]

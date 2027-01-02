@@ -18,7 +18,8 @@
 ;;;; number, between two sweeps or in a step.
 ;;;;
 ;;;; The sizes are small, P below N, for the derived branch to be the one that
-;;;; runs, and the numbers are such that sums come out exact in any order.
+;;;; runs, a few times larger, as the tables of a series need, and the numbers are such
+;;;; that sums come out exact in any order.
 
 (require "random-choice.rkt")
 (provide kernels kernel-names)
@@ -50,8 +51,7 @@
 (define (most-of l) (if (chance 0.04) `(- ,l 1) l))      ; the end of a loop over an axis
 
 (define helpers
-  '((define top (vector 1.0 -1.0 2.0 0.0 1.0 -2.0))
-    (define (soft z t) (if (> z t) (- z t) (if (< z (- 0.0 t)) (+ z t) 0.0)))
+  '((define (soft z t) (if (> z t) (- z t) (if (< z (- 0.0 t)) (+ z t) 0.0)))
     (define (bump! v k x) (vector-set! v k (+ (vector-ref v k) x)) x)
     (define (halve! v l) (do ((i 0 (+ i 1))) ((= i l)) (vector-set! v i (* 0.5 (vector-ref v i)))))
     (define (top-bump! k) (vector-set! top k (+ (vector-ref top k) 1.0)) 0.5)
@@ -330,11 +330,22 @@
 
 ;; Tables made of the series TS: the products of its windows, their sums, their
 ;; products with a vector; or first the matrix D of the windows, and tables of
-;; that.  D is the function's own.
+;; that.  D is the function's own.  An element of a window is one of TS, or what a few of them make: a
+;; difference, a square, the sum of a window of its own.  The sums may have more terms, or fewer, for each J.  For as long as
+;; the tables are made one element of TS may be no number, or all may be far from 0, and what they have in
+;; common goes again in the sums of differences.
 (define (series s)
   (define-values (j k i acc) (values (name 'j) (name 'k) (name 'i) (name 'acc)))
-  (define (sum e use) `(let ((,acc 0.0)) ,(count-to i (most-of 'n) `(set! ,acc (+ ,acc ,e))) ,use))
-  (define (window j i) (pick `(vector-ref ts (+ ,i ,j)) `(vector-ref ts (+ ,j ,i)) `(- (vector-ref ts (+ ,i ,j)) (vector-ref ts ,i))))
+  (define (sum e use) `(let ((,acc 0.0)) ,(count-to i (choose [9 (most-of 'n)] [1 `(- n ,j)] [1 `(+ ,j 1)]) `(set! ,acc (+ ,acc ,e))) ,use))
+  (define (window j i)
+    (define at `(vector-ref ts ,(pick `(+ ,i ,j) `(+ ,j ,i))))
+    (define t (name 't))
+    (define (from-to a b) `(for/sum ((,t (in-range ,a ,b))) (vector-ref ts ,t)))
+    (choose [6 at]
+            [3 `(- ,at (vector-ref ts ,i))]
+            [2 (pick `(- ,at 0.5) `(* ,at ,at) `(- (vector-ref ts (+ (+ ,i ,j) 1)) ,at) `(- (vector-ref ts ,i) ,at))]
+            [3 (pick (from-to i `(+ (+ ,i ,j) 1)) (from-to `(- (+ ,i p) ,j) `(+ (+ ,i p) 1)) (from-to `(+ ,i ,j) `(+ (+ ,i ,j) 2)))]
+            [1 `(- (vector-ref ts (+ ,i p)) (/ ,(from-to `(- (+ ,i p) ,j) `(+ (+ ,i p) 1)) 2.0))]))
   (define (d j i) `(vector-ref d (+ (* ,j n) ,i)))
   (define (tables at)
     (for/list ([_ (+ 1 (random 3))])
@@ -345,10 +356,15 @@
        [1 (count-to j 'p (count-to i 'n `(vector-set! w ,i (+ (vector-ref w ,i) (* (vector-ref b ,j) ,(at j i))))))]
        [1 (statement 0 s)]
        [1 `(vector-set! ts ,(random N) ,(constant))])))
-  (if (chance 0.5)
-      (tables window)
-      (cons (count-to j (most-of 'p) (count-to i (most-of 'n) `(vector-set! d (+ (* ,j n) ,i) ,(pick (window j i) `(/ ,(window j i) 2.0)))))
-            (tables d))))
+  (define (all-more x) (count-to i '(* 2 n) `(vector-set! ts ,i (+ (vector-ref ts ,i) ,x))))
+  (define made
+    (if (chance 0.5)
+        (tables window)
+        (cons (count-to j (most-of 'p) (count-to i (most-of 'n) `(vector-set! d (+ (* ,j n) ,i) ,(pick (window j i) `(/ ,(window j i) 2.0)))))
+              (tables d))))
+  (choose [7 made]
+          [1 (let ([at (pick 0 0 1 (random N) '(- (* 2 n) 1))]) `((vector-set! ts ,at +nan.0) ,@made (vector-set! ts ,at 1.0)))]
+          [1 `(,(all-more 1048576.0) ,@made ,(all-more -1048576.0))]))
 
 ;; A matrix U of the function's own, made row by row, and loops that take what
 ;; they need of a row, one row each time round.
@@ -484,10 +500,12 @@
 (define (kernels count depth)
   (set! P (pick 2 3))
   (set! N (+ P 1 (random 2)))
+  (when (chance 0.1) (set! P 5) (set! N 40))    ; enough for the tables of a series
   (define fs (for/list ([k count]) (string->symbol (format "f~a" k))))
   (define definitions (for/list ([f fs]) (kernel f (- depth 1))))
   (define (numbers k) (for/list ([_ k]) (pick 1.0 2.0 -1.0 0.0 0.5 -2.0 1.0)))
-  `(,@helpers
+  `((define top (vector ,@(for/list ([k (max 6 N)]) (list-ref '(1.0 -1.0 2.0 0.0 1.0 -2.0) (remainder k 6)))))
+    ,@helpers
     ,@definitions
     (define (start! v l k) (do ((i 0 (+ i 1))) ((= i l)) (vector-set! v i (exact->inexact (- (remainder (* k (+ i 2)) 7) 3)))))
     (define (main)

@@ -94,6 +94,7 @@
     [(or (<= d 0) (chance 0.12)) (atom t env)]
     [(eq? t 'bool)
      (choose [3 `(,(pick '< '> '<= '>= '=) ,(number) ,(number))]
+             [1 `(,(pick '< '> '<= '>= '=) ,(number) ,(number) ,(number) ,@(if (chance 0.2) (list (number)) '()))]
              [1 `(,(pick 'and 'or) ,(sub 'bool) ,(sub 'bool))]
              [1 `(not ,(sub 'bool))]
              [1 `(,(pick 'even? 'odd? 'zero? 'positive? 'negative?) ,(sub 'int))]

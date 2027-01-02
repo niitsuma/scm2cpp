@@ -822,7 +822,7 @@ Gram の経路は、疎さにかかわらず p^2 のメモリと p^3 の解法�
 長期の設定です。設計行列の行 i は `y[i:i+L]`、目的はその先の H 個なので、X'X と X'Y の要素は
 どれも t の区間にわたる積 `y[t] * y[t+d]` の和です。`examples/kernel-only/lag-gram.scm` は
 その和を 3 つのループとして書き、`--derive` がそれぞれをそのラグの累積和から答える形にします
-(ログは `prefix prefix lower cost-guard`)。行列の経路が O(T L (L + H)) を払うところを
+(ログは `lower cost-guard`)。行列の経路が O(T L (L + H)) を払うところを
 チャネルあたり O(T (2L + H)) で、窓は作りません。
 
 | 系列 x チャネル | ラグ | ホライズン | 窓 | Ridge | GramRidge | LagRidge | 比 | 差 |

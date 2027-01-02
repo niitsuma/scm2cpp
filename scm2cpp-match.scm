@@ -2450,13 +2450,6 @@
      [`(even? ,X) (format "(~a % 2 == 0 )" (cexp-int  X)) ]
      [`(integer? ,X) (format "scm2cpp::is_integer(~a)" (cexp-num X)) ]
      [`(odd? ,X) (format "(~a % 2 != 0 )" (cexp-int  X)) ]
-     ;; (< a b c): every neighbouring pair.  The middle operands are
-     ;; written twice, so only names and constants; anything else is left
-     ;; to fail as before rather than be evaluated twice.
-     [`( ,(? comparison? Op) ,X ,Y ,Z ,R ...)
-      #:when (andmap (lambda (e) (not (pair? e))) (cons Y (cons Z R)))
-      (let ([xs (cons X (cons Y (cons Z R)))])
-	(cexp `(and ,@(map (lambda (a b) (list Op a b)) (drop-right xs 1) (cdr xs)))))]
      [`( ,(? comparison? Op) ,X ,Y)
       (when (equal? Op '=) (set! Op '==))
       (format "~a ~a ~a" (cexp X) Op (cexp Y))]

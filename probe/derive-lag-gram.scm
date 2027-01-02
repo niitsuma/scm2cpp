@@ -1,7 +1,7 @@
 ;; lag-gram.scm on two series: the products and column sums of two
 ;; lagged designs written as slice sums, no design formed.  --derive
-;; must read the column sums off prefix sums, lower the products to one
-;; prefix row per lag and guard the body by the two cost polynomials
+;; must lower the products to the running sums of each lag (the column
+;; sums are left to the range folds) and guard the body by the two cost polynomials
 ;; (both branches run: the first call is large enough for the derived
 ;; body, the second takes the loops as written).  The data are dyadic,
 ;; so the two orders of summation print the same digits.

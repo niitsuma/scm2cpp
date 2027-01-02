@@ -146,7 +146,8 @@
        (sum-over i (poly-add (expr->poly hi)
                              (poly-mul (poly-const -1) (expr->poly lo)))
                  (expr->poly hi) (seq b))]
-      [`(%anew . ,_) (poly-const 0)]    ; once in a while (rewrite-incremental.scm)
+      [`(,(or '%anew '%again!) . ,_) (poly-const 0)]    ; once in a while (rewrite-incremental.scm, rewrite-driver.scm)
+      [`(%costs ,n . ,_) (expr->poly n)]    ; as it says (rewrite-lagsum.scm)
       [`(begin ,b ...) (seq b)]
       [`(with-arrays ,_ ,b ...) (seq b)]
       [`(,(or 'let 'let*) ,(? list? binds) ,b ...)
@@ -225,9 +226,13 @@
 ;; than its R.  P*P*N against 2*ITERS*P*N is P against 2*ITERS: both are taken without the factors that they share.  What both
 ;; programs do is set against nothing.  LESS is what is known of the sizes, pairs of monomials (X . Y) with X < Y.
 (define (outlays one other [less '()])
-  ;; the terms of P that Q has less of; a negative one makes another smaller, (- HI LO) rounds, and stays
+  ;; the terms of P that Q has less of; a negative one makes another smaller, (- HI LO) rounds, and stays with one that is
+  ;; as large as that
   (define (beyond p q)
-    (filter (lambda (t) (let ([c (match (assoc (car t) q) [(cons _ c) c] [_ 0])]) (or (> (cdr t) c) (and (negative? (cdr t)) (not (= (cdr t) c)))))) p))
+    (define left
+      (filter (lambda (t) (let ([c (match (assoc (car t) q) [(cons _ c) c] [_ 0])]) (or (> (cdr t) c) (and (negative? (cdr t)) (not (= (cdr t) c)))))) p))
+    (define most (for/fold ([m 0]) ([t left] #:when (positive? (cdr t))) (max m (length (car t)))))
+    (filter (lambda (t) (or (positive? (cdr t)) (<= (length (car t)) most))) left))
   (define-values (a b) (values (beyond one other) (beyond other one)))
   (define (without part m) (for/fold ([m m]) ([s part]) (remq s m)))
   (define (shared m m2) (without (without m2 m) m))

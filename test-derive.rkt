@@ -3,12 +3,12 @@
 ;;;; knowledge of the covariance update, runs through the fixpoint
 ;;;; driver.  Differencing produces the memo and the Gram kernel, the
 ;;;; subset merge folds the column norms into the Gram diagonal, and
-;;;; normalization plus lag lowering turn the Gram build into the
-;;;; lag-indexed prefix table of the hand-written covariance kernel.
+;;;; normalization plus lag lowering turn the Gram build into a
+;;;; table for each lag, as the hand-written covariance kernel has.
 ;;;; The derived program must print the naive numbers -- through the
 ;;;; Racket oracle and through the actual C++ it translates to.
 
-(require (file "rewrite-driver.scm") (only-in (file "rewrite-derive.scm") derive-forms derive-log)
+(require (file "rewrite-driver.scm") (only-in (file "rewrite-derive.scm") derive-forms derive-log tidy costs-known)
          (only-in (file "sexp-walk.scm") walk-collect))
 
 ;; every rule of the driver is reachable: a program whose only
@@ -76,21 +76,26 @@
 ;; design matrix unread -- and the dead-fill round then collects the
 ;; design matrix, the residual copy and the restoration snapshot
 ;; the precompute firing is the inverse-factor hoist: the lowered
-;; Gram element's divisions become two table reads
-(unless (equal? firing-log
-                '(differencing merge lower lower precompute merge dead-fill (pays (< p nobs))))
+;; Gram element's divisions become two table reads.  The lag tables are for
+;; sums that have terms.
+(define chain '(differencing merge lower lower precompute merge dead-fill (< 0 nobs) (< 0 p) (pays (< p nobs))))
+(unless (equal? firing-log chain)
   (printf "NG: firing log ~s\n" firing-log) (exit 1))
 
 ;; the three firings, visible in the result: no read of the small
-;; table, one surviving fold (the memo initialization, whose mixed
-;; bases rightly refuse the lowering), and a lag-guarded prefix build
+;; table, one fold, the sum for each lag of the steps of ps and y, and the running sums of the
+;; lags of the steps with themselves
 (define ds (format "~s" derived))
 (unless (not (regexp-match #rx"vector-ref xnorm" ds))
   (printf "NG: column norms not merged into the Gram diagonal\n") (exit 1))
-(unless (= 0 (length (regexp-match* #rx"array-sum" ds)))
+(unless (match (walk-collect (lambda (e) (and (pair? e) (eq? (car e) 'array-sum))) derived) [`((array-sum (* (slice ,_ ,_ ,_) (slice y ,_ ,_)))) #t] [_ #f])
   (printf "NG: a fold survived the full chain\n") (exit 1))
-(unless (= 2 (length (regexp-match* #rx"range-for \\(dd" ds)))
-  (printf "NG: expected the (ps ps) and (ps y) lag builds\n") (exit 1))
+(unless (= 1 (length (regexp-match* #rx"range-for [(]lag" ds)))
+  (printf "NG: expected the (ps ps) lag build\n") (exit 1))
+;; .. and both tables are looked at before they are used: where a sum has lost its digits, the rows are made, and
+;; the products with them, in the box that no rule looks into
+(unless (= 2 (length (walk-collect (lambda (e) (match e [`(%again! ,_ ,(box s) . ,_) (pair? (walk-collect (lambda (e) (match e [`(array-sum (* (row . ,_) ,_)) #t] [_ #f])) s))] [_ #f])) derived)))
+  (printf "NG: no way back to the products as written\n") (exit 1))
 ;; the derived program computes without the design matrix at all
 (unless (not (regexp-match #rx"row x |array-set! x " ds))
   (printf "NG: the design matrix survived\n") (exit 1))
@@ -108,13 +113,14 @@
   (let-values ([(out2 log2)
                 (derive-fixpoint/log stmts2 'resid 'beta #:restore? #f
                                      #:extents exts #:dims dims)])
-    (unless (equal? log2
-                    '(differencing merge lower lower precompute merge dead-fill (pays (< p nobs))))
+    (unless (equal? log2 chain)
       (printf "NG: dot-doorway firing log ~s\n" log2) (exit 1))
     (when (regexp-match #rx"vector-ref xnorm" (format "~s" out2))
       (printf "NG: dot-doorway norms not merged\n") (exit 1))))
 
 ;; ---------------- the program pair ----------------
+
+;; BODY is the program's, or what the driver has made of that
 
 (define (program body)
   `((define (soft-threshold z g)
@@ -130,7 +136,7 @@
             (resid (make-vector 4 0.0))
             (beta (make-vector 3 0.0)))
         (with-arrays ((ps (n)) (x (p nobs)) (resid (nobs)))
-          ,@body
+          ,@(costs-known (tidy body))
           0)
         (do ((t 0 (+ t 1))) ((= t 3))
           (display (vector-ref beta t)) (display " "))
@@ -180,7 +186,7 @@
                                            #:restore? 'auto
                                            #:extents exts #:dims dims)])
   (unless (equal? log
-                  '(differencing merge lower lower precompute merge dead-fill (pays (< p nobs))))
+                  chain)
     (printf "NG: auto firing log ~s\n" log) (exit 1))
   (when (regexp-match #rx"array-dec! resid" (format "~s" d))
     (printf "NG: auto emitted a restoration for a dead scratch\n") (exit 1)))
@@ -195,7 +201,7 @@
 (define-values (d-obs log-obs)
   (derive-fixpoint/log stmts-observed 'resid 'beta
                        #:restore? 'auto #:extents exts #:dims dims))
-(unless (equal? log-obs '(differencing merge lower precompute merge (pays (< p nobs))))
+(unless (equal? log-obs '(differencing merge lower precompute merge (< 0 nobs) (< 0 p) (pays (< p nobs))))
   (printf "NG: observed firing log ~s\n" log-obs) (exit 1))
 (unless (member '(display (vector-ref resid 0)) d-obs)
   (printf "NG: observed read vanished\n") (exit 1))
@@ -297,8 +303,8 @@
 ;; the .cpp only includes the header; the generated code is the .hpp
 (define cpp (file->string (build-path workdir "derived.hpp")))
 ;; the lag build made it into the C++: a guarded product accumulating
-;; into a prefix row, and no O(n p^2) Gram fold anywhere
-(unless (regexp-match #rx"cs[0-9]+" cpp)
+;; into the running sums of a lag
+(unless (regexp-match #rx"fore[0-9]+" cpp)
   (printf "NG: no lag table in the C++\n") (exit 1))
 ;; a numeric kernel earns the minimal runtime: the define is present,
 ;; no generated line says boost, and the compile below carries none of
@@ -332,7 +338,8 @@
 ;; What stands in front of the derived body, but for the test that it is worth
 ;; it: no table of it has a number of elements below 0, and no loop that it adds
 ;; ends below its start; and, where the shapes do not say so, that what is
-;; computed before the loops the original computes as well.
+;; computed before the loops the original computes as well.  Lag sums are made for windows
+;; that have elements, and for elements that somebody asks for.
 (define (tests-of . body)
   (define decls '((y (n)) (g (p q)) (w (n)) (c (p)) (x (p n)) (r (n)) (b (p))))
   (match (derive-forms `((define (f ,@(map car decls) n p q m h iters) (with-arrays ,decls ,@body))) (lambda (g ps) ps))
@@ -341,12 +348,13 @@
     [_ 'as-it-was]))
 (define (lagged a b) `(array-sum (* (slice y ,a (+ ,a m)) (slice y ,b (+ ,b m)))))
 (define (sums of) `(range-for (t iters) (range-for (j ,(cadr of)) (vector-set! w j (+ (vector-ref w j) ,(car of))))))
-(for ([c `((((<= 0 (- (+ p q) 1)))           (range-for (j p) (range-for (k q) (array-set! g j k ,(lagged 'j 'k)))))
+(for ([c `((((< 0 m) (< 0 p) (< 0 q))        (range-for (j p) (range-for (k q) (array-set! g j k ,(lagged 'j 'k)))))
            (as-it-was                        (range-for (j p) (range-for (k q) (array-set! g j k (+ ,(lagged 'j '(+ k h)) ,(lagged 'j 'k))))))
-           (((<= 0 (- n 1)) (< 0 iters))     ,(sums '((sqrt (+ 9.0 (vector-ref y j))) (- n 1))))
+           (((< 0 iters) (<= 0 (- n 1)))     ,(sums '((sqrt (+ 9.0 (vector-ref y j))) (- n 1))))
            (as-it-was                        ,(sums '((if (< j m) (/ 1.0 (vector-ref y j)) 1.0) (- n 1))))
            (as-it-was                        (begin (set! n (- n 1)) ,(sums '((sqrt (+ 9.0 (vector-ref y j))) (- n 1)))))
-           (()                               (range-for (j p) (vector-set! c j (array-sum (slice y j (+ j m))))))
+           ;; a table for these is made by rewrite-rangefold.scm, for any program
+           (as-it-was                        (range-for (j p) (vector-set! c j (array-sum (slice y j (+ j m))))))
            ;; the coefficient is read before the sweeps where the memo is formed
            (((< 0 iters))                    (range-for (t iters)
                                                (range-for (j p)
@@ -444,16 +452,18 @@
 ;; has two shapes, or one made of what is bound later, or changes, and where a call
 ;; may leave the declaration out, one that needs no such array say, the statements under it are derived by themselves.
 (define (derived-from . body)
-  (match (derive-forms `((define (f x y c b n p s) (with-arrays ((x (p n)) (c (p)) (b (p))) ,@body))) (lambda (g ps) '(b c)))
+  (match (derive-forms `((define (f x y c u n p s) (with-arrays ((x (p n)) (c (p)) (u (p p))) ,@body))) (lambda (g ps) '(u c)))
     [`((define ,_ (with-arrays ,decls (if ,_ (begin ,ds ...) ,_)))) (cons decls ds)]
     [`((define ,_ (with-arrays ,decls ,ds ...))) (and (pair? (derive-log)) (cons decls ds))]))
 (define (dots v) `(range-for (t s) (range-for (j p) (vector-set! c j (+ (vector-ref c j) (array-sum (* (row x j) ,v)))))))
-(define (windows v) `(range-for (j p) (vector-set! b j (array-sum (slice ,v j (- n (- p j)))))))
+(define (lags v)
+  (define (from j) `(slice ,v ,j (- n (- p ,j))))
+  `(range-for (j p) (range-for (q p) (array-set! u j q (array-sum (* ,(from 'j) ,(from 'q)))))))
 (define (declaring ds . body) `(with-arrays ,ds ,@body))
-(for ([loops (list dots windows)])
+(for ([loops (list dots lags)])
   (for ([c `((#t ,(declaring '((y (n))) (loops 'y)))
-             (#t ,(declaring '((y (n))) (loops 'y)) ,(declaring '((y (n))) (windows 'y)))
-             (further-in ,(declaring '((y (n))) (loops 'y)) ,(declaring '((y (s))) (windows 'y)))
+             (#t ,(declaring '((y (n))) (loops 'y)) ,(declaring '((y (n))) (lags 'y)))
+             (further-in ,(declaring '((y (n))) (loops 'y)) ,(declaring '((y (s))) (lags 'y)))
              (#f (begin (set! n s) ,(declaring '((y (n))) (loops 'y)))) ; the x of the other n
              (further-in (if (> s 0) ,(declaring '((y (n))) (loops 'y)) 0))
              (further-in (range-for (h s) ,(declaring '((y (n))) (loops 'y))))

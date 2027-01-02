@@ -56,6 +56,16 @@
   (unless (equal? v (caddr c))
     (printf "NG: ~s over ~s is ~s\n" (car c) (cadr c) v) (exit 1)))
 
+;; .. and the sums of windows that go along with it a vector of such sums, for who knows that form
+(for ([c '(((array-sum (slice y (+ i 1) (+ i (+ 1 w)))) (windows y 1 (+ 1 w) n))
+           ((/ (array-sum (slice y (- (+ i p) w) (+ i p))) (* 1.0 w)) (scale (/ 1.0 (* 1.0 w)) (windows y (- p w) p n)))
+           ((- (vector-ref y i) (array-sum (slice y i (+ 2 i)))) (- (slice y 0 (+ 0 n)) (windows y 0 2 n)))
+           ((array-sum (slice y 0 (+ i 1))) #f)			; a window that grows with the element
+           ((array-sum (* (slice y i (+ i w)) (slice z i (+ i w)))) #f))])
+  (define v (elem->vexpr (car c) 'i 'n '() #:windows? #t))
+  (unless (and (equal? v (cadr c)) (not (elem->vexpr (car c) 'i 'n '())))
+    (printf "NG: ~s is ~s\n" (car c) v) (exit 1)))
+
 ;; the Gram element: four lag sums over slices of ps, nothing else
 (define norm (inline-normalize '(array-sum (* (row xd j) (row xd k))) defs))
 (unless norm (printf "NG: gram element refused\n") (exit 1))

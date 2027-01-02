@@ -13,9 +13,11 @@
 ;;;; already has the words for it: a shifted read ps[i+c] over extent N
 ;;;; is (slice ps c (+ c N)), a scalar factor is scale, and +/- carry
 ;;;; over.  The moving-average column (ps[t] - ps[t-w])/w comes out as
-;;;; scale of a difference of two slices -- no new form is introduced.
-;;;; Only reads whose index is the loop variable plus an invariant
-;;;; offset qualify; anything else refuses.
+;;;; scale of a difference of two slices.  Only reads whose index is the
+;;;; loop variable plus an invariant offset qualify; anything else refuses.
+;;;; One form is new, and the lowering's alone, which takes it away again:
+;;;; (windows V LO HI N), the N numbers V[LO+k] + .. + V[HI+k-1], is what the
+;;;; sum over a window that moves with the element is as a vector.
 ;;;;
 ;;;; Distribution.  Inside each fold body, elementwise products
 ;;;; distribute over +/- and scale pulls out; the sum then pushes
@@ -36,7 +38,7 @@
          (only-in (file "out-of-sight.scm") mentions binders written-in? only-a-value?)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
-(provide collect-fill-defs fill-of after-fill inline-normalize normalize-fold elem->vexpr)
+(provide collect-fill-defs fill-of after-fill inline-normalize inlined normalized normalize-fold elem->vexpr)
 
 ;; ---------------- fill-loop definitions ----------------
 
@@ -123,8 +125,8 @@
 ;; that are the same for all.  #f whenever a shape outside that language shows up.  DIMS
 ;; are the declared shapes: a row or a column is as long as its axis, so
 ;; where n is anything else there is no view.  The factors are evaluated once then, so
-;; they may do nothing but give a value.
-(define (elem->vexpr e i n [dims '()])
+;; they may do nothing but give a value.  WINDOWS? is for who knows the form windows.
+(define (elem->vexpr e i n [dims '()] #:windows? [windows? #f])
   (define (invariant? x) (null? (walk-collect (lambda (y) (eq? y i)) x)))
   (define (whole? v axis) (match (assq v dims) [(list _ (? pair? ns)) (equal? (axis ns) n)] [_ #f]))
   (let go ([e (and (only-a-value? e) e)])
@@ -132,6 +134,9 @@
       [`(vector-ref ,(? symbol? v) ,idx)
        (let ([c (shift-offset idx i)])
          (and c `(slice ,v ,c (+ ,c ,n))))]
+      [`(array-sum (slice ,(? symbol? v) ,lo ,hi)) #:when windows?
+       (let ([a (shift-offset lo i)] [b (shift-offset hi i)])
+         (and a b `(windows ,v ,a ,b ,n)))]
       ;; a two-axis read whose first index stays put and whose second
       ;; is exactly the element variable is one row of the array
       [`(array-ref ,(? symbol? v) ,js ... ,idx)
@@ -170,7 +175,7 @@
 (define (inline-bare expr defs dims)
   (define (view a)
     (match (assq a defs)
-      [(list _ (list i) (list n) el) (elem->vexpr el i n dims)]
+      [(list _ (list i) (list n) el) (elem->vexpr el i n dims #:windows? #t)]
       [_ #f]))
   (define (vex e)
     (match e
@@ -205,7 +210,7 @@
          [`(row ,(? symbol? a) ,j)
           (match (assq a defs)
             [(list _ (list w i) (list _ n) e)
-             (or (elem->vexpr (subst w j e) i n dims)
+             (or (elem->vexpr (subst w j e) i n dims #:windows? #t)
                  (begin (set! failed #t) x))]
             [_ x])]
          [_ x]))
@@ -242,7 +247,7 @@
 ;; view on at least one side.
 (define (vexprish? e)
   (match e
-    [`(,(or 'slice 'row 'col 'sub 'scale) ,_ ...) #t]
+    [`(,(or 'slice 'windows 'row 'col 'sub 'scale) ,_ ...) #t]
     [`(,(or '+ '- '*) ,a ,b) (or (vexprish? a) (vexprish? b))]
     [_ #f]))
 
@@ -263,6 +268,9 @@
     [`(slice ,v ,lo ,hi)
      (let ([x (veval v env)] [l (veval lo env)] [h (veval hi env)])
        (for/vector ([k (in-range l h)]) (vector-ref x k)))]
+    [`(windows ,v ,lo ,hi ,n)
+     (let ([x (veval v env)] [l (veval lo env)] [h (veval hi env)])
+       (for/vector ([k (veval n env)]) (for/sum ([t (in-range (+ l k) (+ h k))]) (vector-ref x t))))]
     [`(scale ,s ,v)
      (let ([a (veval s env)] [x (veval v env)])
        (vector-map (lambda (t) (* a t)) x))]
@@ -276,42 +284,49 @@
            (f x y)))]))
 
 ;; The self-test: a two-column moving-average design over a concrete
-;; prefix-sum vector; the naive dot of two rows against the inlined,
+;; prefix-sum vector, and over one of prices, each element the sum of a
+;; window; the naive dot of two rows against the inlined,
 ;; normalized fold.  Exact over the reals, reassociated in floating
 ;; point, so the comparison carries a tolerance.
 (define normalize-usable?
   (delay
     (with-handlers ([(lambda _ #t) (lambda _ #f)])
-      (let* ([ps #(0.0 1.0 3.0 4.0 8.0 9.0 13.0 15.0)]
-             [wmax 3] [nobs 4]
-             [elem `(/ (- (vector-ref ps (+ ,wmax i))
-                          (vector-ref ps (- (+ ,wmax i) (+ w 1))))
-                       (* 1.0 (+ w 1)))]
-             [defs (list (list 'xd '(w i) (list 4 nobs) elem))]
-             [naive
-              (lambda (j k)
-                (for/sum ([i (in-range nobs)])
-                  (* (veval (subst 'i i (subst 'w j elem))
-                            `((ps . ,ps)))
-                     (veval (subst 'i i (subst 'w k elem))
-                            `((ps . ,ps))))))]
-             ;; the licence must not force itself: build the normalized
-             ;; form from the parts, not through the gated entry point
-             [inl (inline-defs
-                   '(array-sum (* (row xd j) (row xd k))) defs '())]
-             [norm (and inl (normalize-fold inl))])
-        (and norm
-             (for*/and ([j (in-range 3)] [k (in-range 3)])
-               (let ([a (naive j k)]
-                     [b (veval norm `((ps . ,ps) (j . ,j) (k . ,k)))])
-                 (< (abs (- a b)) (* 1e-9 (max 1.0 (abs a)))))))))))
+      (for/and ([times-w+1 '((- (vector-ref ps (+ 3 i)) (vector-ref ps (- (+ 3 i) (+ w 1))))
+                             (array-sum (slice ps (- (+ 3 i) w) (+ (+ 3 i) 1))))])
+        (let* ([ps #(0.0 1.0 3.0 4.0 8.0 9.0 13.0 15.0)]
+               [nobs 4]
+               [elem `(/ ,times-w+1 (* 1.0 (+ w 1)))]
+               [defs (list (list 'xd '(w i) (list 4 nobs) elem))]
+               [naive
+                (lambda (j k)
+                  (for/sum ([i (in-range nobs)])
+                    (* (veval (subst 'i i (subst 'w j elem))
+                              `((ps . ,ps)))
+                       (veval (subst 'i i (subst 'w k elem))
+                              `((ps . ,ps))))))]
+               ;; the licence must not force itself: build the normalized
+               ;; form from the parts, not through the gated entry point
+               [inl (inlined '(array-sum (* (row xd j) (row xd k))) defs)]
+               [norm (and inl (normalize-fold inl))])
+          (and norm
+               (for*/and ([j (in-range 3)] [k (in-range 3)])
+                 (let ([a (naive j k)]
+                       [b (veval norm `((ps . ,ps) (j . ,j) (k . ,k)))])
+                   (< (abs (- a b)) (* 1e-9 (max 1.0 (abs a))))))))))))
+
+;; EXPR with what the definitions cover in the place of the arrays they
+;; define; #f where a row cannot become a view.
+(define (inlined expr defs [dims '()])
+  (inline-defs (inline-bare expr defs dims) defs dims))
 
 ;; The entry point: inline what the definitions cover, distribute, and
 ;; only under the licence.  #f refuses -- unknown read shapes, a row
 ;; that cannot become a view, or a failed self-test.
 (define (inline-normalize expr defs [dims '()])
-  (let ([inlined (inline-defs (inline-bare expr defs dims) defs dims)])
-    (and inlined
-         (let ([out (normalize-fold inlined)])
-           (and (or (equal? expr out) (force normalize-usable?))
-                out)))))
+  (let ([e (inlined expr defs dims)])
+    (and e (normalized e expr))))
+;; E distributed; EXPR is what it was before the rows were in their place
+(define (normalized e [expr e])
+  (let ([out (normalize-fold e)])
+    (and (or (equal? expr out) (force normalize-usable?))
+         out)))

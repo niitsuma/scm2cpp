@@ -17,6 +17,7 @@
 ;;;;                           or one that the C headers have, (define (close f) ..)
 ;;;;   fold-big-constants      constant arithmetic beyond 32 bits
 ;;;;   fractions-to-doubles    an exact fraction, 1/3: a division of ints
+;;;;   comparisons-by-twos     (< a b c): C++ compares two
 ;;;;   one-name-per-global     a second name for a top-level vector: a copy
 ;;;;   top-level-in-order      a definition after a statement of the top
 ;;;;                           level, a main that the program calls
@@ -50,7 +51,7 @@
 
 (provide same-in-cxx note-big-elements
          ;; the passes one by one, for tests
-         list-elements empty-lists-by-name tables-by-name idle-sets-out own-functions-apart fold-big-constants fractions-to-doubles one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters names-by-let keep-replaced-vectors assigned-parameters cond-results value-or do-results
+         list-elements empty-lists-by-name tables-by-name idle-sets-out own-functions-apart fold-big-constants fractions-to-doubles comparisons-by-twos one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters names-by-let keep-replaced-vectors assigned-parameters cond-results value-or do-results
          by-rounds? next-rounds order-arguments effects-in distinct-names locals-off-globals globals-first
          ;; small readers of forms the translator shares
          vref-root vref-depth may-be-same? puts-another? fresh-vector? sexp-has? flatten-symbols param-names names-bound-in arithmetic-heads
@@ -2246,6 +2247,23 @@
 		'null? 'pair? 'char=? 'string=? 'hash-has-key?) _) #t]
     [_ #f]))
 
+;; (< A B C): each two that stand side by side, and what stands between twice:
+;;   (< 0 (+ i j) n)  ->  (and (< 0 (+ i j)) (< (+ i j) n))
+;;   (< a (f x) b)    ->  (let ((x1 a) (x2 (f x)) (x3 b)) (and (< x1 x2) (< x2 x3)))
+;; Scheme asks for all of them, in order, before it compares: where one is more than arithmetic and reading,
+;; each has a name, but for the constants.
+(define comparisons '(< > <= >= = char=? char<? char>? char<=? char>=? string=? string<? string>?))
+(define (comparisons-by-twos e)
+  (define (constant? x) (not (or (symbol? x) (pair? x))))
+  (define (light? x) (and (as-good-twice? x) (not (sexp-has? x '(expt sqrt exp log sin cos tan atan)))))
+  (match (map-subexprs comparisons-by-twos e)
+    [(list (? (lambda (op) (memq op comparisons)) op) x y z zs ...)
+     (define xs (list* x y z zs))
+     (define names (if (andmap light? xs) xs (map (lambda (x) (if (constant? x) x (gensym 'x))) xs)))
+     (define twos `(and ,@(map (lambda (a b) (list op a b)) (drop-right names 1) (cdr names))))
+     (match (for/list ([n names] [x xs] #:unless (eq? n x)) (list n x)) ['() twos] [bs `(let ,bs ,twos)])]
+    [e e]))
+
 ;; A clause of cond that is a test alone gives the test's value:
 ;;   (cond ((> x 1)) (T B))      ->  (cond ((> x 1) #t) (T B))
 ;;   (cond (T B) ((f x)) (U C))  ->  (cond (T B) (else (let ((t (f x))) (cond (t t) (U C)))))
@@ -2794,7 +2812,7 @@
 ;; a name is one variable there, whatever another function calls its own.
 (define (same-in-cxx prog)
   (define passes
-    (list defined-once functions-by-define lambdas-on-the-spot empty-list-by-itself list-elements idle-sets-out tables-by-name own-functions-apart fold-big-constants fractions-to-doubles
+    (list defined-once functions-by-define lambdas-on-the-spot empty-list-by-itself list-elements idle-sets-out tables-by-name own-functions-apart fold-big-constants fractions-to-doubles comparisons-by-twos
           one-name-per-global top-level-in-order dynamic-when-resized rows-from-the-start returned-parameters entries-or-vectors copies-where-made idle-sets-out
           names-by-let rows-of-choices keep-replaced-vectors assigned-parameters cond-results value-or do-results order-arguments
           names-by-let keep-replaced-vectors	; ... for the names that the last one gave
@@ -2812,6 +2830,12 @@
   ;; a name that is defined to be a lambda is a function's, in a body too, but not one that is assigned
   (check-equal? (run '(begin (define f (lambda (x) (define g (lambda (y) (+ x y))) (g 1))) (define h (lambda (x) x)) (define (main) (set! h (lambda (x) (f x))) (display (h 2)) 0)))
 		'(begin (define (f x) (define (g y) (+ x y)) (g 1)) (define h (lambda (x) x)) (define (main) (set! h (lambda (x) (f x))) (display (h 2)) 0)))
+  ;; more than two compared: two at a time, and a name for what is not to be evaluated twice, or not at all
+  (check-equal? (comparisons-by-twos '(if (< 0 (+ i j) n) 1 0)) '(if (and (< 0 (+ i j)) (< (+ i j) n)) 1 0))
+  (check-equal? (comparisons-by-twos '(cond ((= a b (vector-ref v i) 1) (char<? #\a c #\z)) ((< a (f b)) 0)))
+		'(cond ((and (= a b) (= b (vector-ref v i)) (= (vector-ref v i) 1)) (and (char<? #\a c) (char<? c #\z))) ((< a (f b)) 0)))
+  (check-match (comparisons-by-twos '(<= 0 k (f k) n))
+	       `(let ((,x1 k) (,x2 (f k)) (,x3 n)) (and (<= 0 ,x1) (<= ,x1 ,x2) (<= ,x2 ,x3))))
   ;; what puts another vector at a place, by the indexes: there or above it
   (for ([s '((vector-set! m 0 v) (vector-set! m i v) (vector-fill! m v) (vector-set! (vector-ref m 0) 1 v) (vector-fill! (vector-ref m j) v))]
         [there? '(#t #t #t #t #t)]
