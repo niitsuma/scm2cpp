@@ -47,8 +47,10 @@ machine had other work.  Where every core is busy with other
 processes, start Python with `OMP_WAIT_POLICY=passive`.
 
 The batched GPU solver, the cuBLAS variants and the `--cuda`
-estimators are then built as well; without `nvcc` the package installs
-and works exactly the same, minus those.
+estimators are then built as well, for the GPU of that machine; without
+`nvcc` the package installs and works exactly the same, minus those.
+On another model of GPU, or under a driver that refuses the code,
+`cuda_available()` is `False` and everything runs on the CPU.
 
 Three of a hundred candidate columns carry the signal; the solver is
 asked which, and answers with them and nothing else:

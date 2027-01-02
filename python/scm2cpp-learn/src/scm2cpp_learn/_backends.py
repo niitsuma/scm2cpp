@@ -55,7 +55,7 @@ _DP = ctypes.POINTER(ctypes.c_double)
 
 
 def cuda_available():
-    """True when the GPU batch path was built and a device answers."""
+    """True when the GPU batch path was built and a device runs it."""
     if _BATCH is None:
         return False
     g, c, b = np.ones(1), np.zeros(1), np.zeros(1)

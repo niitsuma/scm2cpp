@@ -32,7 +32,9 @@ at once need two such directories and two result files.  The script runs
 translator in memory, 16 seconds instead of under 2.  A copy made with
 `cp -r` brings `compiled/` and `tools/compiled/` along; delete them
 there first.  They name the files of the tree they came from, so `raco
-make` looks at those and finds nothing to do.
+make` looks at those and finds nothing to do.  Where the CUDA toolkit is
+newer than the driver, set `NVCC_APPEND_FLAGS=-arch=native`: such a
+driver refuses the toolkit's PTX, and no kernel would be launched.
 
 Translate and run one program (what the suite does with each file of
 `CASES=` in `run-tests.sh`, and then compares the output with Racket's by
@@ -171,7 +173,8 @@ version and dependency bumped to the release's.
 
 Reinstall (`pip install python/scm2cpp-learn`, no `-e`) after any
 change under `src/scm2cpp_learn/` -- `batch_capi.cu` is compiled at
-install time, and `_libfind.py` binds the C entry points by name, so a
+install time, for the devices that answer then (`run_nvcc` in `setup.py`), and
+`_libfind.py` binds the C entry points by name, so a
 stale `libscm2cpp_batch.so` shows up as a missing symbol or a fallback
 to the CPU, not as an error.  pip builds in the package's directory and
 leaves `build/` (git-ignored) there; an extension is made again when a

@@ -12,8 +12,9 @@ $ pip install scm2cpp-tfs
 ```
 
 Installing needs a C++17 compiler and nothing else.  If `nvcc` is on
-the path, the batched GPU solver is built as well; without it the
-package installs and works the same, minus that one method.
+the path, the batched GPU solver is built as well, for the GPU of that
+machine.  Without it, or where the GPU does not take its code
+(`cuda_available()` is `False` then), the same calls run on the CPU.
 
 ```python
 import numpy as np

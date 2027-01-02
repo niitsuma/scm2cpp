@@ -142,6 +142,7 @@ int main(int argc, char** argv) {
 
   batch_descend<<<(batch + 127) / 128, 128>>>(dg, dc, dbeta, dprev, dlam,
                                               iters, (double)nobs, p, batch);
+  check(cudaGetLastError(), "launch");   // a refused launch is told here only
   check(cudaDeviceSynchronize(), "warmup");
   check(cudaMemcpy(dc, c.data(), c.size() * 8, cudaMemcpyHostToDevice), "re c");
   check(cudaMemcpy(dbeta, beta.data(), beta.size() * 8,
@@ -150,6 +151,7 @@ int main(int argc, char** argv) {
   auto t2 = std::chrono::steady_clock::now();
   batch_descend<<<(batch + 127) / 128, 128>>>(dg, dc, dbeta, dprev, dlam,
                                               iters, (double)nobs, p, batch);
+  check(cudaGetLastError(), "launch");
   check(cudaDeviceSynchronize(), "kernel");
   auto t3 = std::chrono::steady_clock::now();
   double gpu_s = std::chrono::duration<double>(t3 - t2).count();

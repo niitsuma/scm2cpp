@@ -205,6 +205,23 @@ else:
     )
 
 
+def run_nvcc(nvcc, *options):
+    """Run nvcc for the devices that are here, where one answers, else for
+    its default one.  Code for the default one runs on another as PTX, which
+    the driver compiles; a driver older than the toolkit refuses to, and
+    then no kernel can be launched."""
+    try:
+        here = subprocess.run(["nvidia-smi"], capture_output=True).returncode == 0
+    except OSError:
+        here = False
+    if here:
+        try:
+            return subprocess.run([nvcc, "-arch=native", *options], check=True)
+        except subprocess.CalledProcessError:
+            pass    # a toolkit before 11.5 does not know the option
+    return subprocess.run([nvcc, *options], check=True)
+
+
 class BuildWithCuda(build_ext):
     def get_export_symbols(self, ext):
         # The extensions are plain shared libraries the package loads
@@ -230,13 +247,13 @@ class BuildWithCuda(build_ext):
             return
         out = Path(self.build_lib) / "scm2cpp_learn" / "libscm2cpp_batch.so"
         out.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [nvcc, "-O2", "-std=c++17", "-shared",
+        cmd = ["-O2", "-std=c++17", "-shared",
                "-Xcompiler", "-fPIC",
                "-I", str(PKG), "-I", str(GEN),
                str(PKG / "batch_capi.cu"), "-o", str(out),
                "-Wno-deprecated-gpu-targets", "-diag-suppress", "174"]
         try:
-            subprocess.run(cmd, check=True)
+            run_nvcc(nvcc, *cmd)
             print("scm2cpp_learn: built the CUDA batch path")
         except (subprocess.CalledProcessError, OSError) as exc:
             print(f"scm2cpp_learn: no CUDA batch path ({exc}); "
@@ -246,19 +263,12 @@ class BuildWithCuda(build_ext):
         gpu = GEN / "gpu_cuda" / "gpu_capi.cpp"
         if gpu.exists():
             out2 = Path(self.build_lib) / "scm2cpp_learn" / "libscm2cpp_gpu.so"
-            # the installed device's architecture when one answers
-            arch = []
-            try:
-                if subprocess.run(["nvidia-smi"], capture_output=True).returncode == 0:
-                    arch = ["-arch=native"]
-            except OSError:
-                pass
-            cmd2 = [nvcc, "-O3", "-std=c++17", "-shared", "-x", "cu", *arch,
+            cmd2 = ["-O3", "-std=c++17", "-shared", "-x", "cu",
                     "-Xcompiler", "-fPIC", "-I", str(GEN / "gpu_cuda"), "-I", str(GEN),
                     str(gpu), "-o", str(out2), "-lcublas",
                     "-Wno-deprecated-gpu-targets", "-diag-suppress", "174,177,550"]
             try:
-                subprocess.run(cmd2, check=True)
+                run_nvcc(nvcc, *cmd2)
                 print("scm2cpp_learn: built the --cuda estimators")
             except (subprocess.CalledProcessError, OSError) as exc:
                 print(f"scm2cpp_learn: no --cuda estimators ({exc}); "
