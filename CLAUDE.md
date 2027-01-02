@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=517 FAIL=0 (441 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=526 FAIL=0 (446 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -376,7 +376,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=517 FAIL=0 (441 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=526 FAIL=0 (446 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -508,7 +508,7 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    rules know one way to write a loop, `(do ((i 0 (+ i 1))) ((= i n)) ..)`
    with a `set!` for what it adds up, and one name for an array, so the
    program is put into that spelling first (`one-spelling.scm`;
-   `probe/derive-spellings.scm` has one descent in eleven spellings):
+   `probe/derive-spellings.scm` has one descent in twelve spellings):
    named lets, folds, loops from 1, downwards or over several variables
    (one over the rows of a declared matrix even where its rounds depend on
    each other: the rounds keep their order, the rows get numbers that are
@@ -528,14 +528,24 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    whose rows update the scratch, with the original sweep in the else
    branch -- scikit-learn's `precompute='auto'` rule, derived
    (`guard` in the log; `probe/derive-lasso-wide.scm` is the p > n
-   case).  A function may have several sweeps (`probe/derive-sweeps.scm`):
+   case).  Where the loops tell how many rounds there are at most, the
+   guard asks for enough to earn the tables back, `(< p (* 2 iters))`, 50
+   times as many columns with BLAS (`rounds-tests`, from the cost
+   polynomials of the two bodies).  The arrays of a probe are small, and one
+   more condition may send all its calls to the sweep as written, whose
+   answers are right: `test-sides.rkt` asks that some call of each probe
+   takes the derived side of every guard.  A function may have several sweeps (`probe/derive-sweeps.scm`):
    `incrementalize` takes one loop with all its updates of the scratch,
    along as many matrices as there are (`design`), and the driver adds the
    loops behind it along the same ones; a number that is taken off every
    element, an intercept's step, or a multiple of one fixed vector is a
    design with a single direction (`probe/derive-steps.scm`), whose kernels
    are vectors: with the vector of ones, `%1`, which is no array, the sums of the
-   rows; `derived-in` derives each
+   rows; a direction may be a product, a row times the weights of its elements
+   (`probe/derive-weights.scm`); where all of the scratch is multiplied by a number, in a step or
+   between two sweeps, whatever is linear in it is, too (`probe/derive-scaled.scm`); and what an expression is the product of is
+   `array-terms.scm`'s to say: a rule never asks for one order or grouping of the
+   factors; `derived-in` derives each
    `with-arrays` by itself, in an arm or a loop, too, and `derive-region`
    cuts where two sweeps are to be faster under different tests.  The
    log has the rules of every part in a row.  What a step asks for and a
@@ -606,7 +616,7 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    `range-for`s around a dot product of two views, or around a fiber
    update by a scaled view, becomes `(contract (k ..) (i ..) (a la ..)
    (b lb ..))` -- numpy's einsum, every index named on the axis it
-   runs over; `(row a j ..)` puts the summed index last, `(col a j ..)`
+   runs over, with one more operand for each vector of weights; `(row a j ..)` puts the summed index last, `(col a j ..)`
    first). The Gram, the memo build and the restore of every kernel,
    at any rank and with the operands cut either way, are the same
    rule. `array-macros.scm` expands a contraction to its nest (the
@@ -615,13 +625,16 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    (`rewrite-blas.scm`, run when `SCM2CPP_BLAS` is set on the source with
    its own macros opened and the array layer's not yet) lower a contraction
    whose summed labels sit at the front or the back of each operand to one
-   of four ops that `bindings/cblas-binding.scm` / `bindings/cublas-binding.scm`
+   of five ops that `bindings/cblas-binding.scm` / `bindings/cublas-binding.scm`
    declare through the ordinary custom-binding mechanism --
    `blas-gemm!` (two transposition flags, alpha, beta), `blas-gemv!`,
-   `blas-syrk!`, and `blas-gemm-batched!` for labels that both
+   `blas-syrk!`, `blas-gemm-batched!` for labels that both
    operands and the target carry in front unsummed (a loop of dgemm,
    `cublasDgemmStridedBatched` on the device; the C++ is
-   `scm2cpp-blas.hpp` / `scm2cpp-cublas.hpp`) -- so nothing in the
+   `scm2cpp-blas.hpp` / `scm2cpp-cublas.hpp`), and `blas-gemm-weighted!`
+   for a vector over the summed label beside two matrices (the weights go
+   into a copy of one of them; where both are one matrix and no weight is
+   negative, their square roots do, and the product is a dsyrk) -- so nothing in the
    emitter matches a loop for BLAS, and no product shape needs code
    of its own: the flags come from where the summed labels sit. Under
    cuBLAS a matrix the scope only reads is uploaded once at scope
@@ -1001,6 +1014,9 @@ change to the translator, and make a case of what they find.
   `probe/define-memo.scm`, taken by include). `probe/fib.scm` is fib
   both ways side by side; no rewrite finds either (the tabulation
   rule went with the rule search).
+- A NaN is what it is in Racket: `max` and `min` give one where either
+  argument is one (`max2`, `min2` in `scm2cpp.hpp`), and `(eqv? x +nan.0)`
+  asks for it.
 - A number is `std::int64_t` or `double`, an exact fraction a double
   (`1/3` is `(1.0/3)`). `quotient`, `remainder`, `modulo`, `even?` and
   the like take a double for the integer it holds (`cexp-int` in the

@@ -25,7 +25,9 @@
 ;;;;       col-inc!/col-dec! when it walks one column;
 ;;;;       a *= or /= loop becomes array-mul!/array-div!; the operand
 ;;;;       may be one scalar for all elements as well as a vector
-;;;;       expression;
+;;;;       expression.  One that makes the new element of the old one
+;;;;       in another way, s r_i - d x_i say, is (array-set! r E), with
+;;;;       r in E;
 ;;;;   R5  an accumulator initialized to zero and bumped once folds
 ;;;;       into its own binding;
 ;;;;   R6  a binding read exactly once disappears into the fill around
@@ -45,7 +47,10 @@
 ;;;;       these are raised and none asks for what another changes;
 ;;;;   R11 a row, or a column, that an array is updated along, and whose
 ;;;;       number is computed from that of the round, gets a name for
-;;;;       the number: the rules know a row by a name.
+;;;;       the number: the rules know a row by a name;
+;;;;   R12 a name for an element, the mean of the row say, is that element
+;;;;       where a form for a loop has it as a number: the rules ask what
+;;;;       changes from round to round, and a name does.
 ;;;;
 ;;;; Rules apply bottom-up to a fixpoint; one driver firing raises
 ;;;; everything there is to raise.
@@ -54,6 +59,7 @@
          (only-in (file "out-of-sight.scm") names-written written-vars binders heads-in only-a-value?)
          (only-in (file "sexp-walk.scm")
                   walk-collect subst tree-map plus minus unit-offset)
+         (only-in (file "array-terms.scm") change change-in change->form)
          (only-in (file "rewrite-normalize.scm") elem->vexpr))
 
 (provide raise-loops range-fors
@@ -113,8 +119,9 @@
 
 ;; IX as W*N + R, (W R), of a place in an array whose rows have N elements; #f if it is not
 ;; written as the sum of such products and what is the place in the row.
+(define (factors e) (match e [`(* ,es ...) (append-map factors es)] [_ (list e)]))
+(define (sorted-factors e) (sort (factors e) string<? #:key (lambda (x) (format "~s" x))))
 (define (row-and-rest ix N)
-  (define (factors e) (match e [`(* ,es ...) (append-map factors es)] [_ (list e)]))
   (define ns (factors N))
   ;; what is left of the factors FS without those of N, none of which has to be the last
   (define (others fs)
@@ -149,17 +156,35 @@
       [`(let ,(? symbol?) . ,_) #t]
       [_ #f]))
   (pair? (walk-collect loop? e)))
+;; does the form E give an array, or a row of it, a vector expression, or add one to it?
+(define (updating? e) (match (change-in e) [(change _ (or 'set 'inc 'dec) _ _ _) #t] [_ #f]))
 ;; The number, computed from I, of the row or column of a matrix that the statements SS of a loop over I
 ;; update an array along; or #f.  It is the same wherever they ask for it.
 (define (computed-number i ss)
   (define changing (set-union (binders ss) (written-vars ss)))
   (define (fixed? e)
     (match e [(? symbol?) (not (set-member? changing e))] [`(,(or '+ '- '*) ,es ..1) (andmap fixed? es)] [_ (exact-integer? e)]))
-  (for/or ([e (walk-collect pair? ss)])
-    (match e
-      [`(,(or 'array-dec! 'array-inc! 'row-dec! 'row-inc! 'col-dec! 'col-inc!) ,_ ... (scale ,_ (,(or 'row 'col) ,_ ,(? pair? number))))
-       (and (positive? (occurrences number i)) (fixed? number) number)]
+  (for*/or ([e (walk-collect updating? ss)] [v (walk-collect pair? (last e))])
+    (match v
+      [`(,(or 'row 'col) ,_ ,(? pair? number)) (and (positive? (occurrences number i)) (fixed? number) number)]
       [_ #f])))
+;; The statements SS, in which a form for a loop has the element E where it had its name X as a number; the number of a
+;; row, or an end of a slice, stays a name.  As they are where the element, or which one it is, may change.
+(define (with-element x e ss)
+  (define changing (set-union (written-vars ss) (binders ss)))
+  (define (numbers v) (match v [(== x eq?) e] [`(,(and op (or '+ '- '* '/ 'scale)) ,vs ...) (cons op (map numbers vs))] [_ v]))
+  (define (form s)
+    (match s
+      [`(array-sum ,v) `(array-sum ,(numbers v))]
+      [(? updating? `(,h ,at ..1 ,v)) `(,h ,@at ,(numbers v))]
+      [_ s]))
+  (if (ormap (lambda (y) (set-member? changing y)) (cons x (flatten e))) ss (map (lambda (s) (tree-map form s)) ss)))
+;; an element, or what is computed from elements and the numbers that stand there
+(define (element? e)
+  (match e
+    [`(,(or 'vector-ref 'array-ref) ,(? symbol?) . ,_) #t]
+    [`(,(or '+ '- '* '/) ,es ..1) (and (ormap pair? es) (andmap (lambda (x) (or (number? x) (element? x))) es))]
+    [_ #f]))
 
 (define (raise-step e dims base-exts)
   ;; the trailing and the leading extent of a declared array of rank
@@ -191,26 +216,38 @@
   ;; TERM for all I below N, as a vector expression, or #f
   (define (view term i N)
     (define v (elem->vexpr term i N dims))
-    (define numbers (append-map (lambda (x) (match x [`(scale ,s ,_) (list s)] [`(,(or 'row 'col 'slice) ,_ ,is ...) is] [_ '()])) (walk-collect pair? v)))
-    (and (andmap early? numbers) v))
-  ;; R4: the loop over I, below N, that gives each element (A IS ..) the value RHS, as one form, or #f: an update of the
-  ;; vector A, or along the last axis of a declared array, or the first, the other indices fixed, once R2 has read the
-  ;; flat index as axes: a row of a matrix, a column, a fiber of a tensor.  What is not the element has to be
-  ;; the same number for all of them, where the loop goes over all there are, or a vector expression.
+    (define (numbers v)
+      (match v
+        [`(scale ,s ,u) (cons s (numbers u))]
+        [`(,(or 'row 'col 'slice) ,_ ,is ...) is]
+        [`(,(or '+ '- '* '/) ,us ...) (append-map numbers us)]
+        [_ (list v)]))
+    (and v (andmap early? (numbers v)) v))
+  ;; R4: the loop over I, below N, that gives each element (A IS ..) the value RHS, which it has a part in, as one form, or
+  ;; #f: a change of the vector A, or along the last axis of a declared array, or the first, the other indices fixed, once
+  ;; R2 has read the flat index as axes: a row of a matrix, a column, a fiber of a tensor.  What is not the element has to be
+  ;; the same number for all of them, where the loop goes over all there are, or a vector expression.  One index may go
+  ;; through all elements of a matrix, too, N being their number.
   (define (self-update i N a is rhs)
     (define (along? length-of) (and (equal? (length-of a) N) (equal? (rank a) (length is)) (= 1 (count (lambda (x) (eq? x i)) is))))
-    (define-values (forms at all?)
-      (cond [(null? (cdr is)) ; (a matrix that is gone through by one index is no vector)
-             (values (if (rank a) '() '((- . array-dec!) (+ . array-inc!) (* . array-mul!) (/ . array-div!))) '() (equal? (assq a base-exts) (cons a N)))]
-            [(and (eq? (last is) i) (along? row-width)) (values '((- . row-dec!) (+ . row-inc!)) (drop-right is 1) #t)]
-            [(and (eq? (car is) i) (along? col-height)) (values '((- . col-dec!) (+ . col-inc!)) (cdr is) #t)]
-            [else (values '() '() #f)]))
+    (define flat? (and (null? (cdr is)) (rank a) #t))
+    (define-values (part at all?)
+      (cond [flat? (values (and (equal? (sorted-factors `(* ,@(cadr (assq a dims)))) (sorted-factors N)) 'array) '() #t)]
+            [(null? (cdr is)) (values 'array '() (equal? (assq a base-exts) (cons a N)))]
+            [(and (eq? (last is) i) (along? row-width)) (values 'row (drop-right is 1) #t)]
+            [(and (eq? (car is) i) (along? col-height)) (values 'col (cdr is) #t)]
+            [else (values #f '() #f)]))
+    (define (form how by) (and by (change->form (change part how a at by))))
     (define (this? e) (equal? e `(,(if (null? at) 'vector-ref 'array-ref) ,a ,@is)))
+    (define names '((- . dec) (+ . inc) (* . mul) (/ . div)))
     (match rhs
+      [_ #:when (not part) #f]
       [(or `(,op ,(? this?) ,term) `(,(and op (or '+ '*)) ,term ,(? this?)))
-       #:when (and (assq op forms) (zero? (occurrences (list term N) a)))
-       (define change (if (zero? (occurrences term i)) (and all? (only-a-value? term) (early? term) term) (view term i N)))
-       (and change `(,(cdr (assq op forms)) ,a ,@at ,change))]
+       #:when (and (assq op names) (zero? (occurrences (list term N) a)))
+       (form (cdr (assq op names)) (if (zero? (occurrences term i)) (and all? (only-a-value? term) (early? term) term) (and (not flat?) (view term i N))))]
+      [(? pair?)
+       #:when (and all? (not flat?) (zero? (occurrences N a)) (< 0 (occurrences rhs a)) (= (occurrences rhs a) (length (walk-collect this? rhs))))
+       (form 'set (view rhs i N))]
       [_ #f]))
   (match e
     ;; R1: the counting do
@@ -286,6 +323,12 @@
                  ;; or has a variable of its own by a name in it
                  (for/and ([x (set-union (names-written r) (binders r))]) (zero? (occurrences E x))))
      `(,setter ,a ,@(map (lambda (x) (subst v E x)) r))]
+    ;; R12: a name for an element
+    [(and (? (lambda (_) (not (null? dims)))) `(let ((,(? symbol? xs) ,vs) ...) ,ss ..1))
+     #:when (for/or ([x xs] [v vs]) (and (element? v) (not (equal? (with-element x v ss) ss))))
+     (define new (for/fold ([ss ss]) ([x xs] [v vs] #:when (element? v)) (with-element x v ss)))
+     (define kept (for/list ([x xs] [v vs] #:unless (and (element? v) (zero? (occurrences new x)))) (list x v)))
+     (cond [(pair? kept) `(let ,kept ,@new)] [(null? (cdr new)) (car new)] [else `(begin ,@new)])]
     ;; R9: a let for its value
     [`(let ((,(? symbol? v) ,E)) ,v2) #:when (eq? v v2) E]
     ;; R8: a for/sum over a window

@@ -33,7 +33,8 @@
 ;;;; these alternate with normalization until nothing fires.
 
 (require (only-in (file "rewrite-incremental.scm")
-                  coordinates free-symbols pure? pure-heads parts-in tests-for-early axis-length one-number?)
+                  coordinates free-symbols pure? pure-heads parts-in tests-for-early axis-length)
+         (only-in (file "array-terms.scm") factors same-value? one-number?)
          (only-in (file "out-of-sight.scm") written-vars binders has-value? only-a-value?)
          (only-in (file "sexp-walk.scm") walk-collect subst tree-map))
 
@@ -193,9 +194,9 @@
                        (and (for/and ([s sidx]) (memq s (map cdr sig)))
                             (or (< (length sidx) (length bidx)) (equal? (map cdr sig) sidx))
                             (for/and ([p sig] [n bexts]) (equal? n (list-ref sexts (index-of sidx (cdr p)))))
-                            (equal? sexpr
-                                    (for/fold ([e bexpr]) ([p sig])
-                                      (subst (car p) (cdr p) e)))
+                            (same-value? sexpr
+                                         (for/fold ([e bexpr]) ([p sig])
+                                           (subst (car p) (cdr p) e)))
                             (list sn bn sig))))))))
   ;; a table that absorbs another may not itself be merged away: the
   ;; read rewrite targets it by name.  Of two that are the same either may go, and who
@@ -230,14 +231,21 @@
 ;; column, as long as the axis of T, so the one that is asked for is in T, too.
 (define (read-entries e def shapes)
   (match-define (list t is ns elem) def)
-  ;; the indices for which P is E, with those that are known; + and * in any order
+  ;; the indices for which P is E, with those that are known; what is multiplied, or added, may stand in any order
   (define (indices p e known)
-    (define (both a b c d) (let ([half (indices a c known)]) (and half (indices b d half))))
     (match* (p e)
       [((? (lambda (p) (memq p is))) _) (match (assq p known) [(cons _ found) (and (equal? found e) known)] [_ (cons (cons p e) known)])]
-      [((list (and h (or '+ '*)) a b) (list h2 c d)) #:when (eq? h h2) (or (both a b c d) (both a b d c))]
-      [((cons a b) (cons c d)) (both a b c d)]
+      [((list (or '* '/ 'scale) _ ...) (list (or '* '/ 'scale) _ ...))
+       (match-define (list (cons over under) (cons over2 under2)) (map factors (list p e)))
+       (let ([half (paired over over2 known)]) (and half (paired under under2 half)))]
+      [((list '+ ps ...) (list '+ es ...)) (paired ps es known)]
+      [((cons a b) (cons c d)) (let ([half (indices a c known)]) (and half (indices b d half)))]
       [(_ _) (and (equal? p e) known)]))
+  ;; .. for which each of PS is another one of ES
+  (define (paired ps es known)
+    (match ps
+      ['() (and (null? es) known)]
+      [(cons p ps) (for/or ([e es]) (let ([half (indices p e known)]) (and half (paired ps (remq e es) half))))]))
   (define (read e)
     (define found (and (pair? e) (eq? (car e) (car elem)) (only-a-value? e) (indices elem e '())))
     (if found `(array-ref ,t ,@(for/list ([i is]) (cdr (assq i found)))) e))

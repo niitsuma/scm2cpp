@@ -48,10 +48,10 @@
 ;;                                       does.
 ;;       (array-permute! a idx)          a = a[idx] in place, through a
 ;;                                       temporary copy of a
-;;       (row-inc! a i e)                row i of 2-D a, += e
-;;       (row-dec! a i e)                row i of 2-D a, -= e
-;;       (col-inc! a j e)                column j of 2-D a, += e
-;;       (col-dec! a j e)                column j of 2-D a, -= e
+;;       (row-inc! a i e)                row i of 2-D a, += e; likewise
+;;       (row-dec! a i e)                row-set!, row-mul!, row-div!, for
+;;       (col-inc! a j e)                =, *= and /=
+;;       (col-dec! a j e)                column j, and col-set! etc.
 ;;       (row a j), (col a j)            row j / column j of a declared
 ;;                                       2-D a as a vector operand (a
 ;;                                       column is strided); with more
@@ -70,6 +70,10 @@
 ;;                                       expression over such names of one
 ;;                                       shape.  array-inc!/array-dec!: += -=.
 ;;                                       matmul below is the two-index case.
+;;                                       More operands are a longer product:
+;;                                       (contract (k) (i j) (x i k) (w k) (x j k))
+;;                                       is the Gram matrix of x with the
+;;                                       weights w, x diag(w) x'.
 ;;       (array-set! y (matmul a b))     whole-array matrix product, numpy's
 ;;       (array-inc! y (matmul a b))     y = a @ b, y += a @ b, y -= a @ b;
 ;;       (array-dec! y (matmul a b))     a, b, c declared 2-D names, v an
@@ -94,7 +98,7 @@
 ;;   - a view, a vector: (row a j), (col a j), or a slice (slice u lo hi)
 ;;     or (slice u lo hi step) of a vector, the numpy u[lo:hi:step] with
 ;;     the half-open interval, which is empty where hi is not above lo;
-;;   - (+ - *) over such expressions of one shape and scalars, the scalars
+;;   - (+ - * /) over such expressions of one shape and scalars, the scalars
 ;;     broadcasting;
 ;;   - (scale c e), the scalar multiple named as such.
 ;; The expression tree stays visible until expansion, so the derivation
@@ -317,7 +321,8 @@
 ;; The names that it reads itself, before any macro is opened: its forms, and
 ;; those that mean something in an expression over arrays.
 (define read-by-with-arrays
-  '(with-arrays array-ref array-set! array-inc! array-dec! array-mul! array-div! row-inc! row-dec! col-inc! col-dec!
+  '(with-arrays array-ref array-set! array-inc! array-dec! array-mul! array-div!
+    row-set! row-inc! row-dec! row-mul! row-div! col-set! col-inc! col-dec! col-mul! col-div!
     array-gather! array-permute! array-sum array-dot array-reduce
     row col slice sub box scale matmul transpose contract))
 
@@ -344,8 +349,8 @@
 
     ;; a whole array; a row or a column of one, or a fiber
     [`(,(? update? set) ,(? symbol? y) ,e) (or (update set y e) (map walk f))]
-    [`(,(and set (or 'row-inc! 'row-dec!)) ,(? dims a) ,js ..1 ,e) (update set `(row ,a ,@js) e 'k)]
-    [`(,(and set (or 'col-inc! 'col-dec!)) ,(? dims a) ,js ..1 ,e) (update set `(col ,a ,@js) e 'k)]
+    [`(,(and set (or 'row-set! 'row-inc! 'row-dec! 'row-mul! 'row-div!)) ,(? dims a) ,js ..1 ,e) (update set `(row ,a ,@js) e 'k)]
+    [`(,(and set (or 'col-set! 'col-inc! 'col-dec! 'col-mul! 'col-div!)) ,(? dims a) ,js ..1 ,e) (update set `(col ,a ,@js) e 'k)]
     [`(array-gather! ,(? dims to) ,(? dims from) ,(? dims idx)) (gather to from idx)]
     [`(array-permute! ,(? dims a) ,(? dims idx)) (gather a a idx)]
 
@@ -363,8 +368,8 @@
   (case set
     [(array-inc! row-inc! col-inc!) '+]
     [(array-dec! row-dec! col-dec!) '-]
-    [(array-mul!) '*]
-    [(array-div!) '/]
+    [(array-mul! row-mul! col-mul!) '*]
+    [(array-div! row-div! col-div!) '/]
     [else #f]))
 (define (update? x) (and (memq x '(array-set! array-inc! array-dec! array-mul! array-div!)) #t))
 (define (scaling? set) (and (memq set '(array-mul! array-div!)) #t))
@@ -433,7 +438,7 @@
     [`(scale ,c ,x)
      (unless (null? (arrays-in c)) (error "scale: wants a scalar then a vector" e))
      (arrays-in x)]
-    [`(,(or '+ '- '*) ,parts ...) (append-map arrays-in parts)]
+    [`(,(or '+ '- '* '/) ,parts ...) (append-map arrays-in parts)]
     [_ '()]))
 (define (rank e)			; #f: a number
   (match (remove-duplicates (map length (map shape (arrays-in e))))
@@ -471,7 +476,8 @@
       [`(slice ,u ,numbers ...) `(slice ,(settled u) ,@(map number numbers))]
       [`(scale ,c ,x) `(scale ,(number c) ,(settled x))]
       [`(,(and op (or '+ '- '* 'matmul 'transpose)) ,parts ...) `(,op ,@(map settled parts))]
-      [`(contract ,ks ,is (,a ,la ...) (,b ,lb ...)) `(contract ,ks ,is (,(settled a) ,@la) (,(settled b) ,@lb))]
+      [`(/ ,parts ...) #:when (pair? (arrays-in e)) `(/ ,@(map settled parts))]
+      [`(contract ,ks ,is (,as ,lss ...) ...) `(contract ,ks ,is ,@(for/list ([a as] [ls lss]) (cons (settled a) ls)))]
       [_ (number e)]))
   (define form (apply loops (map settled es)))
   (if (null? (bindings)) form `(let ,(bindings) ,form)))
@@ -511,13 +517,15 @@
     [(_ _) (not (eq? (root y) (root a)))]))
 (define (root a) (if (symbol? a) a (root (second a))))
 ;; it is not, or is of no use: all of E is made first, in an array of the extents DS
-(define (by-way-of-an-array set y e ds stem)
-  (define rhs (gensym 'rhs))
+(define (by-way-of-an-array set y e ds stem) (with-made 'rhs e ds stem (lambda (rhs) (update-all set y rhs stem))))
+;; an array of the extents DS, which has E in it, around what (IN its name) is
+(define (with-made name e ds stem in)
+  (define made (gensym name))
   (define extents (for/list ([n ds]) (if (below-zero? n) `(max 0 ,n) n)))
-  (parameterize ([declared (cons (list rhs extents) (declared))])
-    `(let ((,rhs (make-vector ,(size rhs) 0.0)))
-       ,(update 'array-set! rhs e stem)
-       ,(update-all set y rhs stem))))
+  (parameterize ([declared (cons (list made extents) (declared))])
+    `(let ((,made (make-vector ,(size made) 0.0)))
+       ,(update 'array-set! made e stem)
+       ,(in made))))
 ;; may E be a number?  It is not if it is one of the forms that stand for an
 ;; array, of a name that is not declared
 (define (number-like? e)
@@ -579,10 +587,10 @@
     (lambda (e)
       (match e
 	;; the whole product is made first where Y is scaled by it, or read for it
-	[(or `(matmul ,a ,b) `(contract ,_ ,_ (,a ,_ ...) (,b ,_ ...)))	; (a label may have Y's name)
-	 #:when (or (scaling? set) (memq y (flatten (list a b))))
+	[(or `(matmul ,as ...) `(contract ,_ ,_ (,as ,_ ...) ...))	; (a label may have Y's name)
+	 #:when (or (scaling? set) (memq y (flatten as)))
 	 (by-way-of-an-array set y e (dims y) 'i)]
-	[`(contract ,ks ,is (,a ,la ...) (,b ,lb ...)) (contraction set y ks is a la b lb)]
+	[`(contract ,ks ,is ,(and operands `(,_ ,_ ...)) ...) (contraction set y ks is operands)]
 	[`(matmul ,a ,b) (product set y a b)]
 	[_ (error "a product is (matmul a b) or (contract (k ..) (i ..) (a la ..) (b lb ..))" e)]))))
 
@@ -595,26 +603,35 @@
 	      (put 'array-set! y (list j i) (element y (list i j))))))
 
 ;; numpy's einsum: a loop for each label of Y, in Y's order, around the sum over
-;; the labels KS, which Y does not have
-(define (contraction set y ks is a la b lb)
-  (define (labelled labels e)
-    (unless (eqv? (rank e) (length labels)) (error "contract: operand shape" e))
-    (map cons labels (shape (first (arrays-in e)))))
-  (define extents (append (labelled la a) (labelled lb b)))
+;; the labels KS, which Y does not have, of the product of the OPERANDS, each (E LABEL ..).
+;; A weight, which is one of more than two, is asked for again and again: it is made
+;; once where it is an expression.
+(define (contraction set y ks is operands)
+  (define (labelled o)
+    (unless (eqv? (rank (first o)) (length (rest o))) (error "contract: operand shape" (first o)))
+    (map cons (rest o) (shape (first (arrays-in (first o))))))
+  (define extents (append-map labelled operands))
+  (define weight (and (> (length operands) 2) (findf (lambda (o) (not (symbol? (first o)))) operands)))
   (define variables (append (for/list ([l is]) (cons l (gensym 'y))) (for/list ([l ks]) (cons l (gensym 'k)))))
   (define (look-up l table) (match (assq l table) [(cons _ x) x] [_ (error "contract: label not bound" l)]))
   (define (extent l) (look-up l extents))
   (define (var l) (look-up l variables))
-  (define sum
-    (for/foldr ([inner `(* ,(element a (map var la)) ,(element b (map var lb)))]) ([k ks])
+  (define (sum)
+    (define elements (for/list ([o operands]) (element (first o) (map var (rest o)))))
+    (for/foldr ([inner (if (= (length elements) 1) (first elements) `(* ,@elements))]) ([k ks])
       (sum-over (var k) (extent k) inner)))
   (match is
-    [(list i j)
-     #:when (and (eq? set 'array-set!) (symbol? a) (eq? a b) (not (equal? la lb))
-		 (equal? la (map (lambda (l) (if (eq? l j) i l)) lb)))
-     (symmetric y (var i) (var j) (extent i) sum)]
-    [_ (for/foldr ([inner (put set y (map var is) sum)]) ([i is])
+    [_ #:when weight
+       (with-made 'made (first weight) (map cdr (labelled weight)) 'i
+	 (lambda (made) (contraction set y ks is (for/list ([o operands]) (if (eq? o weight) (cons made (rest o)) o)))))]
+    [(list i j) #:when (and (eq? set 'array-set!) (mirrored? i j operands)) (symmetric y (var i) (var j) (extent i) (sum))]
+    [_ (for/foldr ([inner (put set y (map var is) (sum))]) ([i is])
 	 (loop (var i) 0 (extent i) inner))]))
+;; Is the product of the OPERANDS, names of arrays, the same one where the labels I and J change places?
+(define (mirrored? i j operands)
+  (define (turned o) (for/list ([l o]) (cond [(eq? l i) j] [(eq? l j) i] [else l])))
+  (and (andmap (lambda (o) (symbol? (first o))) operands)
+       (null? (for/fold ([left operands]) ([o operands]) (remove (cons (first o) (turned (rest o))) left)))))
 
 ;; (matmul a b), A and B declared matrices, with the loops in the order that suits
 ;; rows, which are contiguous
@@ -670,8 +687,8 @@
   (define (opened use) ((hash-ref layer-macros (car use)) use))
 
   ;; what a form is written as, the made names numbered: U and V are vectors of
-  ;; n, W is one of p, X is an (n p) matrix
-  (define (written form) (second (numbered (opened `(with-arrays ((u (n)) (v (n)) (w (p)) (x (n p))) ,form)))))
+  ;; n, W is one of p, X is an (n p) matrix, S an (n n) one
+  (define (written form) (second (numbered (opened `(with-arrays ((u (n)) (v (n)) (w (p)) (x (n p)) (s (n n))) ,form)))))
   (define (numbered e)
     (define names (make-hasheq))
     (define counts (make-hash))
@@ -731,6 +748,20 @@
       (do ((k1 0 (+ k1 1))) ((= k1 (- p 0))) (vector-set! rhs1 k1 (vector-ref x (+ 0 k1))))
       (do ((k2 0 (+ k2 1))) ((= k2 (- p 0)))
 	(vector-set! x (+ (* i p) k2) (+ (vector-ref x (+ (* i p) k2)) (vector-ref rhs1 k2)))))]
+   ;; the quotient of two vectors; that of two numbers is one number
+   [(array-set! u (/ v u)) (do ((i1 0 (+ i1 1))) ((= i1 n)) (vector-set! u i1 (/ (vector-ref v i1) (vector-ref u i1))))]
+   [(array-div! u (/ (g c) 2.0)) (let ((c1 (/ (g c) 2.0))) (do ((i1 0 (+ i1 1))) ((= i1 n)) (vector-set! u i1 (/ (vector-ref u i1) c1))))]
+   ;; a weight that is an expression is made once, and the product is symmetric
+   [(array-set! s (contract (k) (i j) (x i k) ((/ 1.0 w) k) (x j k)))
+    (let ((made1 (make-vector p 0.0)))
+      (do ((i1 0 (+ i1 1))) ((= i1 p)) (vector-set! made1 i1 (/ 1.0 (vector-ref w i1))))
+      (do ((y1 0 (+ y1 1))) ((= y1 n))
+	(do ((y2 y1 (+ y2 1))) ((= y2 n))
+	  (vector-set! s (+ (* y1 n) y2)
+		       (let fold1 ((k1 0) (sum1 0.0))
+			 (if (= k1 p) sum1
+			     (fold1 (+ k1 1) (+ sum1 (* (vector-ref x (+ (* y1 p) k1)) (vector-ref made1 k1) (vector-ref x (+ (* y2 p) k1))))))))
+	  (vector-set! s (+ (* y2 n) y1) (vector-ref s (+ (* y1 n) y2))))))]
    ;; a label is no array, though it is spelled like one
    [(array-inc! u (contract (u) (i) (x i u) (w u)))
     (do ((y1 0 (+ y1 1))) ((= y1 n))
@@ -801,15 +832,15 @@
        (match-define (list (table (list rows inner) a-at) (table (list inner columns ...) b-at)) (list (m a) (m b)))
        (fill (cons rows columns)
 	     (lambda (ix) (summed (list inner) (lambda (k) (* (a-at (cons (first ix) k)) (b-at (append k (rest ix))))))))]
-      [`(contract ,ks ,is (,a ,la ...) (,b ,lb ...))
-       (match-define (list (table da a-at) (table db b-at)) (list (m a) (m b)))
-       (define (extent l) (cdr (assq l (append (map cons la da) (map cons lb db)))))
+      [`(contract ,ks ,is (,es ,lss ...) ...)
+       (define tables (map m es))
+       (define (extent l) (cdr (assq l (append* (for/list ([ls lss] [t tables]) (map cons ls (table-dims t)))))))
        (fill (map extent is)
 	     (lambda (ix)
 	       (summed (map extent ks)
 		       (lambda (kx)
 			 (define (at ls) (for/list ([l ls]) (cdr (assq l (map cons (append is ks) (append ix kx))))))
-			 (* (a-at (at la)) (b-at (at lb)))))))]
+			 (for/product ([t tables] [ls lss]) ((table-at t) (at ls)))))))]
       [`(array-sum ,e) (m `(array-reduce + 0.0 ,e))]
       [`(array-dot ,u ,v) (m `(array-sum (* ,u ,v)))]
       [`(array-reduce ,op ,id ,e)
@@ -838,8 +869,8 @@
       [`(array-set! ,to (gathered ,from ,idx))
        (define new (for/list ([i (hash-ref store idx)]) (vector-ref (hash-ref store from) i)))
        (for ([x new] [i (in-naturals)]) (give! to (list i) (op-of 'array-set!) x))]
-      [`(,(and set (or 'row-inc! 'row-dec! 'col-inc! 'col-dec!)) ,a ,js ... ,e)
-       (define-values (row? x) (values (memq set '(row-inc! row-dec!)) (m e)))
+      [`(,(and set (app symbol->string (and name (regexp #rx"^(row|col)-")))) ,a ,js ... ,e)
+       (define-values (row? x) (values (regexp-match? #rx"^row" name) (m e)))
        (for ([k ((if row? last first) (dims-of a))])
 	 (give! a (if row? (append (map m js) (list k)) (cons k (map m js))) (op-of set) (if (table? x) ((table-at x) (list k)) x)))]
       [`(,set ,a ,e)
@@ -876,6 +907,12 @@
 		(s (contract (k) (i j) (x i k) (x j k))) (g (contract (k) (i j) (x k i) (x k j))) (s (contract (k) (i j) (x i k) (y j k)))
 		(u (contract (k) (i) ((+ x y) i k) (w k))) (t (contract () (i j k) (t i j k) (r i j k)))
 		(u (contract (k) (i) (x i k) ((row g 1) k)))
+		;; .. of more operands, and of one
+		(s (contract (k) (i j) (x i k) (w k) (x j k))) (s (contract (k) (i j) (x i k) ((- (row y 1) 3.0) k) (x j k)))
+		(g (contract (k) (i j) (x k i) (u k) (y k j))) (u (contract (k) (i) (x i k) (w k) (y i k))) (u (contract (k) (i) (y i k)))
+		(g (contract (k l) (i j) (x k i) (s k l) (x l j))) (s (contract () (i j) (u i) (v j) (s j i)))
+		;; quotients
+		(u (/ v 2.0)) (u (/ 2.0 (+ v 0.25))) (x (/ (* x y) (- y 0.25))) (w (/ (scale 2.0 (row x 1)) (+ w (scale 0.5 (row y 0)))))
 		;; the array that is written on the right, too
 		(u (scale (array-ref u 1) v)) (u (+ u (array-sum u))) (x (- y (scale (array-ref x 0 0) x))) (u (* (vector-ref u 2) (col s 0)))
 		(s (matmul s (transpose s))) (s (matmul s s)) (x (matmul s x)) (g (matmul (transpose g) g))
@@ -890,6 +927,8 @@
 		(array-gather! u v which) (array-permute! u which) (array-gather! u u which)
 		(row-inc! s 1 (col s 2)) (row-dec! s 2 (row s 1)) (col-inc! g 0 (scale (array-ref g 0 0) (row g 2)))
 		(row-inc! g 1 (slice (row g 0) 0 3)) (col-dec! s 3 (- (row s 0) (col s 3)))
+		(row-set! x 1 w) (col-set! x 2 (scale 2.0 u)) (row-set! t 1 0 (- (row t 1 0) (* 0.5 (row r 2 1)))) (row-set! s 1 (* 2.0 (col s 2)))
+		(row-mul! x 1 2.0) (row-div! x 0 (array-ref x 0 1)) (col-mul! x 1 u) (col-div! t 1 4 (+ w 9.0)) (row-mul! t 2 1 (array-sum w))
 		(range-for (i n) (range-for (j p) (array-set! y i j (array-sum (box x i j)))))
 		(range-for (i p) (range-for (j p) (array-set! g i j (array-reduce max -9.0 (box x i j)))))
 		;; a number out of an array

@@ -49,6 +49,18 @@
 ;; pr-b-nan
 (define (pr-b-nan-main) (let ((x (- +inf.0 +inf.0))) (display (if (= x x) 1 0)) (newline) (display (if (< x 1.0) 1 0)) (newline) (display (if (> (max 1.0 2.0) x) 1 0)) (newline)) 0)
 
+;; pr-b-nan-max: a NaN on either side of max and min, and one among the elements of a vector; eqv? and equal? find it
+(define (pr-b-nan-max-top v n) (let loop ((i 1) (m (vector-ref v 0))) (if (= i n) m (loop (+ i 1) (max m (vector-ref v i))))))
+(define (pr-b-nan-max-clip x lo hi) (min (max x lo) hi))
+(define (pr-b-nan-max-main)
+  (let ((x (- +inf.0 +inf.0)))
+    (display (max 0 x)) (newline) (display (max x 0)) (newline) (display (min 1.0 x)) (newline) (display (min x 1.0)) (newline)
+    (display (pr-b-nan-max-top (vector 1.0 x 3.0) 3)) (newline) (display (pr-b-nan-max-top (vector x 1.0 3.0) 3)) (newline)
+    (display (pr-b-nan-max-clip x 0.0 2.0)) (newline) (display (pr-b-nan-max-clip 3.0 0.0 x)) (newline) (display (pr-b-nan-max-clip 3.0 0.0 2.0)) (newline)
+    (display (for/fold ((m 0.0)) ((i (in-range 4))) (min m (if (= i 1) x (* 1.0 i))))) (newline)
+    (display (eqv? x +nan.0)) (display " ") (display (eqv? 1.0 +nan.0)) (display " ") (display (= x x)) (newline)
+    (display (equal? (vector 1.0 x) (vector 1.0 x))) (display " ") (display (equal? (vector 1.0 x) (vector x 1.0))) (newline)) 0)
+
 ;; pr-b-row-swap
 (define (pr-b-row-swap-main) (let ((m (vector (vector 1 2) (vector 3 4)))) (let ((t (vector-ref m 0))) (vector-set! m 0 (vector-ref m 1)) (vector-set! m 1 t)) (display (+ (* 1000 (vector-ref (vector-ref m 0) 0)) (vector-ref (vector-ref m 1) 1))) (newline)) 0)
 
@@ -103,6 +115,8 @@
   (pr-b-loop-swap-args-main)
   (display "pr-b-nan") (newline)
   (pr-b-nan-main)
+  (display "pr-b-nan-max") (newline)
+  (pr-b-nan-max-main)
   (display "pr-b-row-swap") (newline)
   (pr-b-row-swap-main)
   (display "pr-b-shadow-builtin-local") (newline)

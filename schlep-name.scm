@@ -398,7 +398,7 @@
     "push_front" "push_heap" "random_shuffle" "rbegin" "reduce" "ref" "remove" "remove_copy"
     "remove_copy_if" "remove_if" "rend" "replace" "replace_copy" "replace_copy_if" "replace_if"
     "resize_to" "reverse" "reverse_copy" "reverse_fold" "reverse_iter_fold" "rotate" "rotate_copy"
-    "sample" "search" "search_n" "segmented_fold_until" "segments" "set_box" "set_car" "set_cdr"
+    "same_number" "sample" "search" "search_n" "segmented_fold_until" "segments" "set_box" "set_car" "set_cdr"
     "set_difference" "set_intersection" "set_symmetric_difference" "set_union" "shared_ptr"
     "shift" "shuffle" "size" "sort" "sort_heap" "stable_partition" "stable_sort" "stod" "stof"
     "stoi" "stol" "stold" "stoll" "stoul" "stoull" "string_append" "string_copy" "string_downcase"

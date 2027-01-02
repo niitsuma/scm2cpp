@@ -16,7 +16,7 @@
 ;;;;               x[j*n+i] is a row of a p-by-n matrix.
 ;;;;   scratch     the vector an update site decrements (or increments)
 ;;;;               by a scaled row -- (array-dec! V (scale D (row X J)))
-;;;;               once the loops are raised -- and the coefficients the vector
+;;;;               once the loops are raised, or that row times weights -- and the coefficients the vector
 ;;;;               written at the same coordinate J.  All the scratches
 ;;;;               are offered at once, and if nothing comes of that each
 ;;;;               candidate pair; the first the driver differences is
@@ -24,8 +24,9 @@
 ;;;;   place       every with-arrays that is a statement is derived by
 ;;;;               itself, in an arm of a test or in a loop, too; one in
 ;;;;               a loop with the loop around it if that can be, for
-;;;;               then its tables are made once.  Each has the test in
-;;;;               front of it under which it is the faster one, and two
+;;;;               then its tables are made once.  Each has the tests in
+;;;;               front of it under which it is the faster one, by the
+;;;;               shapes and by the number of rounds, and two
 ;;;;               sweeps that are so under different tests are two.
 ;;;;   liveness    the caller says which parameters are outputs; a
 ;;;;               scratch that is one, or a variable of the top level,
@@ -47,7 +48,8 @@
 
 (require (only-in (file "rewrite-driver.scm") derive-fixpoint/log counts)
          (only-in (file "rewrite-lagsum.scm") never-negative?)
-         (only-in (file "rewrite-incremental.scm") free-symbols first-round update-in update-j)
+         (only-in (file "rewrite-incremental.scm") free-symbols first-round directions-in)
+         (only-in (file "array-terms.scm") factors quotient-of extent-of)
          (only-in (file "rewrite-raise.scm") raise-loops range-fors)
          (only-in (file "out-of-sight.scm")
                   mentions binders names-apart? names-written in-function changed-out-of-sight? used-out-of-sight?
@@ -56,9 +58,10 @@
          (only-in (file "array-macros.scm") layer-macros)
          (only-in (file "rewrite-invariant.scm") hoist-invariant-products memo-invariant-calls)
          (only-in (file "one-spelling.scm") in-one-spelling)
-         (only-in (file "rewrite-cost.scm") program-cost poly<?))
+         (only-in (file "rewrite-cost.scm") program-cost poly<? outlays less-than expr->poly)
+         (only-in (file "rewrite-blas.scm") blas-mode))
 
-(provide derive-enabled? derive-program derive-forms derive-log)
+(provide derive-enabled? derive-program derive-forms derive-log side-marks)
 
 (define (derive-enabled?)
   (equal? (getenv "SCM2CPP_DERIVE") "1"))
@@ -80,18 +83,18 @@
 ;; ---- the scratch and the coefficients, read off the raised sweep ----
 
 ;; Candidate (v . beta) pairs, in order of appearance.  V is the target
-;; of an update that the differencing knows (update-in), with the shapes DECLS;
-;; BETA is any vector written at the update's coordinate, or #f if there is none.
+;; of an update that the differencing knows (directions-in), with the shapes DECLS;
+;; BETA is any vector written at a coordinate of the update's direction, or #f if there is none.
 (define (scratch-candidates raised decls)
   (define updates
-    (for*/list ([e (walk-collect pair? raised)] [found (in-value (update-in e decls))] #:when found)
-      (cons (car found) (update-j (cdr found)))))
+    (for*/list ([e (walk-collect pair? raised)] [found (in-value (directions-in e decls))] #:when found)
+      (cons (car found) (append-map indices (cdr found)))))
   (define pairs
-    (for*/list ([u updates] #:when (symbol? (cdr u))
+    (for*/list ([u updates]
                [e (walk-collect pair? raised)]
                #:when (match e
-                        [`(,(or 'vector-set! 'array-set!) ,(? symbol? b) ,(== (cdr u)) ,_)
-                         (not (eq? b (car u)))]
+                        [`(,(or 'vector-set! 'array-set!) ,(? symbol? b) ,i ,_)
+                         (and (memq i (cdr u)) (not (eq? b (car u))))]
                         ;; the matrix or tensor coefficients of a row,
                         ;; column or fiber update, the direction's index
                         ;; at any axis (W[i,t] for the t-th column of
@@ -99,10 +102,13 @@
                         ;; coefficients themselves, so this pairing only
                         ;; picks the scratch out
                         [`(array-set! ,(? symbol? b) ,is ... ,_)
-                         (and (memq (cdr u) is) (not (eq? b (car u))))]
+                         (and (pair? (set-intersect (cdr u) is)) (not (eq? b (car u))))]
                         [_ #f]))
      (cons (car u) (cadr e))))
   (remove-duplicates (append pairs (for/list ([u updates] #:unless (assq (car u) pairs)) (cons (car u) #f)))))
+;; the names that the rows and columns in the direction U are numbered by
+(define (indices u)
+  (append-map (lambda (e) (match e [`(,(or 'row 'col) ,_ ,is ...) (filter symbol? is)] [_ '()])) (walk-collect pair? u)))
 
 ;; ---- one function ----
 
@@ -211,7 +217,8 @@
 ;; indices taken out -- (vector-ref V j) is V -- so it may name a
 ;; vector the scope did not declare (the saved coefficients, say);
 ;; those get a declaration on the nested with-arrays whose body they
-;; stand in.
+;; stand in.  What is in the product and has no index of the loops,
+;; weights say, is one operand: (contract (i) (j k) (X j i) (W i) (X k i)).
 ;;
 ;; A contraction is about whole arrays, all of them read before any is
 ;; written: a loop over a part of an axis is none, nor is one whose
@@ -230,7 +237,7 @@
        (set-box! used (cons v (unbox used))) v]
       [(? number?) e]
       [(? symbol?) (and (not (memq e ks)) e)]
-      [`(,(and op (or '+ '- '*)) ,args ...)
+      [`(,(and op (or '+ '- '* '/)) ,args ...)
        (let ([ds (map (lambda (a) (deindex a ks used dims)) args)])
          (and (andmap values ds) `(,op ,@ds)))]
       [_ #f]))
@@ -261,22 +268,35 @@
   ;; do the loops KS, of the extents ES, go over whole axes of these
   ;; operands, and is an index K that no loop has one extent long?
   (define (whole-axes? operands ks es k dims)
-    (define axes (append* (for/list ([o operands]) (match (assq (car o) dims) [(list _ ns) (map cons (cdr o) ns)] [_ '()]))))
+    (define (shape a) (match (assq a dims) [(list _ ns) ns] [_ (cond [(extent-of a dims) => list] [else #f])]))
+    (define axes (append* (for/list ([o operands]) (let ([ns (shape (car o))]) (if ns (map cons (cdr o) ns) '())))))
     (define (extents l) (remove-duplicates (for/list ([a axes] #:when (eq? (car a) l)) (cdr a))))
     (and (for/and ([i ks] [n es]) (equal? (extents i) (list n))) (<= (length (extents k)) 1)))
-  ;; g[ks..] = sum over the dot product's index of u * v: the memo
+  ;; g[ks..] = sum over the dot product's index of a product: the memo
   ;; build and the Gram, at any rank
   (define (memo-fold ks es stmt dims)
     (match stmt
-      [`(array-set! ,(? symbol? g) ,gks ... (array-sum (* ,u ,v)))
-       #:when (and (equal? gks ks) (equal? (rank-of g dims) (length ks)))
-       (let* ([k (gensym 'k)] [lu (labels u k dims)] [lv (labels v k dims)])
-         (and lu lv (not (memq g (list (car lu) (car lv))))
-              (whole-axes? (list (cons g ks) lu lv) ks es k dims)
-              (let ([free (filter (lambda (l) (not (eq? l k))) (append (cdr lu) (cdr lv)))])
-                (and (same-set? free ks)
-                     `(array-set! ,g (contract (,k) ,ks ,lu ,lv))))))]
+      [`(array-set! ,(? symbol? g) ,gks ... (array-sum ,product))
+       #:when (and (equal? gks ks) (equal? (rank-of g dims) (length ks)) (zero? (mentions g product)))
+       (let* ([k (gensym 'k)] [operands (operands-of product ks k dims)])
+         (and operands
+              (same-set? (remq* (list k) (append-map cdr operands)) ks)
+              (whole-axes? (cons (cons g ks) operands) ks es k dims)
+              `(array-set! ,g (contract (,k) ,ks ,@operands))))]
       [_ #f]))
+  ;; The PRODUCT of vectors as the operands of a contraction, or #f: each factor with an index of the loops KS, and
+  ;; the rest as one vector, in the place of its first factor.
+  (define (operands-of product ks k dims)
+    (match-define (cons over under) (factors product))
+    (define (rest? e) (andmap (lambda (i) (zero? (mentions i e))) ks))
+    (define others (filter rest? over))
+    (define rest (quotient-of others under))
+    (define-values (before after) (splitf-at over (negate rest?)))
+    (define operands
+      (append (for/list ([e before]) (labels e k dims))
+              (if (and (null? others) (null? under)) '() (list (and (andmap rest? under) (extent-of rest dims) (list rest k))))
+              (for/list ([e after] #:unless (rest? e)) (labels e k dims))))
+    (and (pair? (cdr operands)) (andmap values operands) operands))
   ;; the restore: the fibers of r at kts.. -= d[ks..] * (view x js..)
   ;; over the loops ks.., js.. being the summed indices; a d that is one
   ;; number for all of them is no operand
@@ -604,9 +624,10 @@
                             [(body freed) (distribute-fills body decls)])
                 (define sizes (size-tests body raised dims exts))
                 (define pays (if swept? (map cadr faster) (cost-tests body raised dims exts vars)))
+                (define rounds (if swept? (rounds-tests derived body raised (map cadr faster) dims exts vars) '()))
                 ;; the rules go by names: each must still be where one can see it
                 (and sizes pays (names-apart? body)
-                     (let ([all (append first sizes tests pays)])
+                     (let ([all (append first sizes tests pays rounds)])
                        (and (not (memq 'no (map answer all)))
                             (cons (result (list `(with-arrays ,decls ,@(choice (filter (lambda (t) (not (answer t))) all) body ss)))
                                           (append log (if mm? '(matmul) '())
@@ -615,12 +636,12 @@
                                           freed)
                                   pays))))))))]))
 
-;; The body: DERIVED where all TESTS hold, ORIGINAL elsewhere
+;; The body: DERIVED where all TESTS hold, ORIGINAL elsewhere.  (side-marks) has the statements that stand in front
+;; of either, for who wants to know which of them a program comes to (test-sides.rkt)
+(define side-marks (make-parameter (lambda (derived?) '())))
 (define (choice tests derived original)
-  (match tests
-    ['() derived]
-    [(list test) `((if ,test (begin ,@derived) (begin ,@original)))]
-    [_ `((if (and ,@tests) (begin ,@derived) (begin ,@original)))]))
+  (define (sides test) `((if ,test (begin ,@((side-marks) #t) ,@derived) (begin ,@((side-marks) #f) ,@original))))
+  (match tests ['() derived] [(list test) (sides test)] [_ (sides `(and ,@tests))]))
 
 ;; A table is made, and filled, before the loops that read it, which may not
 ;; run at all: (range-for (t n) (range-for (j (- n 1)) ..)) is nothing where n
@@ -659,21 +680,28 @@
 (define (cost-tests derived raised dims exts params)
   (define cd (program-cost derived dims exts))
   (define co (program-cost raised dims exts))
-  (define (evaluable? q) (for/and ([m q]) (andmap (lambda (s) (memq s params)) (car m))))
   (cond
     [(poly<? cd co) '()]
     [(poly<? co cd) #f]
-    [(and (evaluable? cd) (evaluable? co))
-     (define scale (apply lcm 1 (map (lambda (m) (denominator (cdr m))) (append cd co))))
-     (define (expr q)
-       (define terms (for/list ([m q])
-                       (let ([c (* scale (cdr m))])
-                         (cond [(null? (car m)) c]
-                               [(= c 1) (if (null? (cdar m)) (caar m) `(* ,@(car m)))]
-                               [else `(* ,c ,@(car m))]))))
-       (cond [(null? terms) 0] [(null? (cdr terms)) (car terms)] [else `(+ ,@terms)]))
-     (list `(< ,(expr cd) ,(expr co)))]
+    [(and (evaluable? cd params) (evaluable? co params)) (list (less-than cd co))]
     [else #f]))
+(define (evaluable? q vars) (for/and ([m q]) (andmap (lambda (s) (memq s vars)) (car m))))
+
+;; The products that the sweeps of DERIVED read are made before them, P*P*N steps of work for P rows of N, and a round
+;; of the sweep that they make short had 2*P*N: they are worth it after P/2 rounds, be those counted by one loop
+;; or by several around each other.  The tests that ask for so many, (< P (* 2 ITERS)), beside the tests PAYS; none where nobody
+;; can say how many there may be, as in a loop that goes on until something holds, if that says nothing of ITERS.  BLAS makes a
+;; product in a fraction of the time.  BODY is DERIVED with its products as contractions; one that is none stays a loop.
+(define (rounds-tests derived body raised pays dims exts vars)
+  (define (cost ss) (program-cost ss dims exts #:loops #t))
+  (define (sizes e) (for/list ([t (expr->poly e)] #:when (positive? (cdr t))) (car t)))
+  (define less (append* (for/list ([t pays]) (match (sizes (caddr t)) [(list n) (for/list ([m (sizes (cadr t))]) (cons m n))] [_ '()]))))
+  (define by-loops?
+    (pair? (walk-collect (lambda (e) (match e [`(range-for ,_ (range-for ,_ (array-set! ,_ ,_ ... (array-sum ,_)))) #t] [_ #f])) body)))
+  (define gain (if by-loops? 1 (match (blas-mode) [#f 1] ['cblas 50] [_ 100]))) ; as fast as by loops: 30 times with one thread, and more with several
+  (for/list ([o (outlays (cost derived) (cost raised) less)]
+             #:when (and (evaluable? (car o) vars) (evaluable? (cdr o) vars)))
+    (less-than (car o) (for/list ([t (cdr o)]) (cons (car t) (* gain (cdr t)))))))
 
 ;; ---- the file ----
 

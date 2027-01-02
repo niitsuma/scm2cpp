@@ -137,7 +137,7 @@
     (do ((k 0 (+ k 1))) ((= k 11))
       (let ((r (vector-copy y)) (b (make-vector p 0.0)) (c (make-vector q 0.0)))
         (vector-set! b 0 0.25)
-        (cond ((= k 0) (two-blocks x z r b c 0.125 2 n p q)) ((= k 1) (active-set x r b active 0.125 2 n p))
+        (cond ((= k 0) (two-blocks x z r b c 0.125 3 n p q)) ((= k 1) (active-set x r b active 0.125 2 n p))
               ((= k 2) (path x y r b lams betas 2 n p 2)) ((= k 3) (either x z r b c 0.0 2 n p q))
               ((= k 4) (either x z r b c 0.125 2 n p q)) ((= k 5) (either x z r b c 0.5 2 n p 0))
               ((= k 6) (in-turn x z r b c 0.125 2 n p q)) ((= k 7) (there-and-back x r b 2 n p))

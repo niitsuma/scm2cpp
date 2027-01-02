@@ -3,7 +3,7 @@
 ;;;;
 ;;;; The whole-array product forms of array-macros.scm,
 ;;;;
-;;;;   (array-set! y (contract (k ..) (i ..) (a la ..) (b lb ..)))   numpy's einsum
+;;;;   (array-set! y (contract (k ..) (i ..) (a la ..) (b lb ..) ..))   numpy's einsum
 ;;;;   (array-set! y (matmul a b))  and the other matmul shapes        its two-index case
 ;;;;
 ;;;; (and array-inc!, array-dec! for += and -=) each expand to the
@@ -15,6 +15,7 @@
 ;;;;   (blas-gemm! y a b alpha beta ta tb m n k)   bindings/cblas-binding.scm
 ;;;;   (blas-gemv! y a v alpha beta ta m k)        or bindings/cublas-binding.scm,
 ;;;;   (blas-syrk! y a alpha beta ta m k)          loaded with the flag
+;;;;   (blas-gemm-weighted! y a w b alpha beta ta tb m n k)
 ;;;;
 ;;;; so the type inference, the mutation summaries and the emitter see
 ;;;; an ordinary declared op (custom-binding.scm) and nothing here
@@ -25,9 +26,11 @@
 ;;;; storage makes the other axes one contiguous dimension then):
 ;;;; the operand whose free labels come first in y's is the left one,
 ;;;; stored m x k (ta = 0) or k x m (ta = 1), the other the right one,
-;;;; stored k x n (tb = 0) or n x k (tb = 1).  A right operand of rank
-;;;; one is a gemv; the same name on both sides with the summed labels
-;;;; in the same place is a syrk (the Gram matrix).  Labels that both
+;;;; stored k x n (tb = 0) or n x k (tb = 1).  The same name on both sides
+;;;; with the summed labels in the same place is a syrk (the Gram matrix).
+;;;; An operand that has the summed labels and no other is a vector over the
+;;;; terms, several are their product: with one matrix it makes a gemv, and
+;;;; with two it is the weights of the terms (blas-gemm-weighted!).  Labels that both
 ;;;; operands and y carry in front, unsummed, are a batch: the slabs
 ;;;; below them are contiguous, and the gemm runs over them in one
 ;;;; call (blas-gemm-batched!: a loop of dgemm, or
@@ -57,7 +60,10 @@
          (only-in "macro-expand.scm" macro-names)
          (only-in "out-of-sight.scm" binders in-function changed-out-of-sight?))
 
-(provide blas-mode blas-binding-path lower-blas-forms lower-library-calls)
+(provide blas-mode blas-binding-path lower-blas-forms lower-library-calls product-ops)
+
+;; what a product may become; the bindings declare them, and --cuda runs them on the device
+(define product-ops '(blas-gemm! blas-gemv! blas-syrk! blas-gemm-weighted! blas-gemm-batched!))
 
 (define (blas-mode)
   (let ([m (getenv "SCM2CPP_BLAS")])
@@ -114,8 +120,6 @@
 (define (read-only? x body)
   (let walk ([e body])
     (define (operand o) (or (eq? o x) (walk o)))
-    (define (leaves-read? o)         ; a pure operand expression
-      (or (not (pair? o)) (andmap leaves-read? o)))
     (cond
       [(eq? e x) #f]
       [(not (list? e)) #t]
@@ -123,10 +127,7 @@
       [(memq (car e) indexing-heads)
        (and (pair? (cdr e)) (operand (cadr e)) (andmap walk (cddr e)))]
       [(memq (car e) product-heads) (andmap operand (cdr e))]
-      [(eq? (car e) 'contract)
-       (and (= (length e) 5)
-            (leaves-read? (car (list-ref e 3)))
-            (leaves-read? (car (list-ref e 4))))]
+      [(eq? (car e) 'contract) #t]       ; it reads its operands
       [else (andmap walk e)])))
 
 ;; FORMS -> FORMS with the products lowered, given OP? deciding which
@@ -136,11 +137,11 @@
   (define (decl-dims o decls)
     (and (symbol? o) (assq o decls) (cadr (assq o decls))))
   ;; the dims of an operand expression: a declared name, (scale c e),
-  ;; + - * over such; #f otherwise
+  ;; + - * / over such; #f otherwise
   (define (edims e decls)
     (cond [(symbol? e) (decl-dims e decls)]
           [(and (pair? e) (eq? (car e) 'scale) (= (length e) 3)) (edims (caddr e) decls)]
-          [(and (pair? e) (memq (car e) '(+ - *))) (ormap (lambda (x) (edims x decls)) (cdr e))]
+          [(and (pair? e) (memq (car e) '(+ - * /))) (ormap (lambda (x) (edims x decls)) (cdr e))]
           [else #f]))
   (define (prod es) (cond [(null? es) 1] [(null? (cdr es)) (car es)] [else `(* ,@es)]))
 
@@ -211,7 +212,7 @@
                   #t))))
 
   ;; ---- the contraction ----
-  (define (lower-contract op y ks ys oa ob decls device ro)
+  (define (lower-contract op y ks ys operands decls device ro)
     (define (info o)
       (match o
         [`(,e ,ls ...)
@@ -227,89 +228,64 @@
     ;; the batch: labels shared by both operands, unsummed, which must
     ;; lead both operands' axis lists and y's, in one order
     (define (batch-of A B)
-      (let ([shared (filter (lambda (l) (and (memq l (cadr B)) (not (memq l ks)))) (cadr A))])
-        (and (pair? shared)
-             (= (length shared) (length (remove-duplicates shared)))
-             (let ([nb (length shared)])
-               (and (>= (length ys) nb)
-                    (equal? (take (cadr A) nb) shared)
-                    (equal? (take (cadr B) nb) shared)
-                    (equal? (take ys nb) shared)
-                    shared)))))
-    (define (extents A ls)
-      (for/list ([l ls]) (list-ref (caddr A) (index-of (cadr A) l))))
+      (define shared (filter (lambda (l) (memq l (cadr B))) (free (cadr A))))
+      (define (leads? ls) (and (>= (length ls) (length shared)) (equal? (take ls (length shared)) shared)))
+      (if (and (not (check-duplicates shared)) (andmap leads? (list (cadr A) (cadr B) ys))) shared '()))
+    (define (extent A ls) (prod (for/list ([l ls]) (list-ref (caddr A) (index-of (cadr A) l)))))
     (define alpha (if (eq? op 'array-dec!) -1.0 1.0))
     (define beta (if (eq? op 'array-set!) 0.0 1.0))
-    ;; a matrix operand as the op takes it: a fresh (materialised) one
-    ;; is copied to the device at the call under cublas
-    (define (as-operand name fresh? shape)
-      (if fresh?
-          (if cuda? `(dmat-upload ,name ,(prod shape) 1) name)
-          (operand name decls device ro)))
-    (let* ([A0 (info oa)] [B0 (info ob)]
-           [batch (and A0 B0 (batch-of A0 B0))]
-           [nb (if batch (length batch) 0)]
-           ;; below the batch labels the operands are ordinary
-           [strip (lambda (X) (and X (list (car X) (drop (cadr X) nb) (drop (caddr X) nb))))]
-           [A (strip A0)] [B (strip B0)]
-           [ys (if batch (drop ys nb) ys)]
-           [batch-count (and batch (prod (for/list ([l batch]) (list-ref (caddr A0) (index-of (cadr A0) l)))))])
-      (and A B (pair? ks)
-           (let ([pa (kpos (cadr A))] [pb (kpos (cadr B))]
-                 [fa (free (cadr A))] [fb (free (cadr B))])
-             (and pa pb (or (pair? fa) (pair? fb))
-                  (let-values ([(L R pL pR fL fR)
-                                (cond [(equal? ys (append fa fb)) (values A B pa pb fa fb)]
-                                      [(equal? ys (append fb fa)) (values B A pb pa fb fa)]
-                                      [else (values #f #f #f #f #f #f)])])
-                    (and L
-                         (let* ([m (prod (extents L fL))]
-                                [n (prod (extents R fR))]
-                                [k (prod (extents L ks))]
-                                [ta (if (eq? pL 'back) 0 1)]
-                                [tb (if (eq? pR 'front) 0 1)])
-                           (cond
-                             ;; a batch: every slab the same gemm
-                             [(and batch (op? 'blas-gemm-batched!))
-                              (let-values ([(l wrapl freshl) (array-operand (car L) (caddr L) decls)]
-                                           [(r wrapr freshr) (array-operand (car R) (caddr R) decls)])
-                                (let ([dl (as-operand l freshl (caddr L))]
-                                      [dr (as-operand r freshr (caddr R))])
-                                  (and dl dr
-                                       (wrapl (wrapr `(blas-gemm-batched! ,y ,dl ,dr ,alpha ,beta ,ta ,tb
-                                                                          ,m ,n ,k ,batch-count))))))]
-                             [batch #f]
-                             ;; the Gram: one name, the summed labels in one place
-                             [(and (symbol? (car L)) (eq? (car L) (car R)) (eq? pL pR)
-                                   (pair? fL) (pair? fR) (op? 'blas-syrk!))
-                              (let ([da (operand (car L) decls device ro)])
-                                (and da `(blas-syrk! ,y ,da ,alpha ,beta ,ta ,m ,k)))]
-                             ;; a vector on the left and a matrix on the right -- the
-                             ;; restore, r -= x' d -- is the same gemv the other way
-                             ;; round: y = op(R)^T-wise, the vector on the host
-                             [(and (null? fL) (= 1 (length (cadr L))) (pair? fR)
-                                   (= 2 (length (cadr R))) (op? 'blas-gemv!))
-                              (let-values ([(r wrapr freshr) (array-operand (car R) (caddr R) decls)]
-                                           [(l wrapl freshl) (array-operand (car L) (caddr L) decls)])
-                                (let ([dr (as-operand r freshr (caddr R))])
-                                  (and dr
-                                       (wrapr (wrapl `(blas-gemv! ,y ,dr ,l ,alpha ,beta
-                                                                  ,(if (eq? pR 'front) 1 0) ,n ,k))))))]
-                             ;; a vector on the right: gemv, the vector on the host
-                             [(and (null? fR) (= 1 (length (cadr R))) (op? 'blas-gemv!))
-                              (let-values ([(l wrapl freshl) (array-operand (car L) (caddr L) decls)]
-                                           [(r wrapr freshr) (array-operand (car R) (caddr R) decls)])
-                                (let ([dl (as-operand l freshl (caddr L))])
-                                  (and dl
-                                       (wrapl (wrapr `(blas-gemv! ,y ,dl ,r ,alpha ,beta ,ta ,m ,k))))))]
-                             [(op? 'blas-gemm!)
-                              (let-values ([(l wrapl freshl) (array-operand (car L) (caddr L) decls)]
-                                           [(r wrapr freshr) (array-operand (car R) (caddr R) decls)])
-                                (let ([dl (as-operand l freshl (caddr L))]
-                                      [dr (as-operand r freshr (caddr R))])
-                                  (and dl dr
-                                       (wrapl (wrapr `(blas-gemm! ,y ,dl ,dr ,alpha ,beta ,ta ,tb ,m ,n ,k))))))]
-                             [else #f])))))))))
+    ;; The call that MAKE writes, of the operands by name: an expression is
+    ;; materialised first.  A matrix is given as the op takes it (a fresh one is
+    ;; copied to the device at the call under cublas), a vector stays on the host.
+    (define (call-on matrices vectors make)
+      (define-values (names wraps)
+        (for/lists (names wraps) ([A (append matrices vectors)] [i (in-naturals)])
+          (let-values ([(name wrap fresh?) (array-operand (car A) (caddr A) decls)])
+            (values (cond [(>= i (length matrices)) name]
+                          [(not fresh?) (operand name decls device ro)]
+                          [cuda? `(dmat-upload ,name ,(prod (caddr A)) 1)]
+                          [else name])
+                    wrap))))
+      (and (andmap values names) ((apply compose1 wraps) (apply make names))))
+    ;; what goes over the terms and nothing else: one vector, V
+    (define-values (along others) (partition (lambda (o) (equal? (cdr o) ks)) operands))
+    (define V (and (pair? along) (info (cons (for/fold ([v (caar along)]) ([o (cdr along)]) `(* ,v ,(car o))) ks))))
+    (match (and (pair? ks) (pair? ys) (or (null? along) V) (map info others))
+      ;; y = op(A) v
+      [(list (? values A))
+       (let ([pA (kpos (cadr A))])
+         (and V pA (equal? ys (free (cadr A))) (op? 'blas-gemv!)
+              (call-on (list A) (list V)
+                       (lambda (a v) `(blas-gemv! ,y ,a ,v ,alpha ,beta ,(if (eq? pA 'back) 0 1) ,(extent A ys) ,(extent A ks))))))]
+      ;; y = op(L) op(R), below the labels of a batch if there is one
+      [(list (? values A0) (? values B0))
+       (let*-values ([(batch) (batch-of A0 B0)]
+                     [(below) (lambda (X) (list (car X) (drop (cadr X) (length batch)) (drop (caddr X) (length batch))))]
+                     [(A B) (values (below A0) (below B0))]
+                     [(fA fB) (values (free (cadr A)) (free (cadr B)))]
+                     [(rows+columns) (drop ys (length batch))]
+                     [(L R) (cond [(equal? rows+columns (append fA fB)) (values A B)]
+                                  [(equal? rows+columns (append fB fA)) (values B A)]
+                                  [else (values #f #f)])])
+         (and L (pair? rows+columns) (kpos (cadr L)) (kpos (cadr R))
+              (let* ([ta (if (eq? (kpos (cadr L)) 'back) 0 1)]
+                     [tb (if (eq? (kpos (cadr R)) 'front) 0 1)]
+                     [m (extent L (free (cadr L)))]
+                     [k (extent L ks)]
+                     [sizes (list alpha beta ta tb m (extent R (free (cadr R))) k)])
+                (cond
+                  ;; every slab of a batch the same gemm
+                  [(pair? batch)
+                   (and (not V) (op? 'blas-gemm-batched!)
+                        (call-on (list L R) '() (lambda (l r) `(blas-gemm-batched! ,y ,l ,r ,@sizes ,(extent A0 batch)))))]
+                  [V (and (op? 'blas-gemm-weighted!)
+                          (call-on (list L R) (list V) (lambda (l r w) `(blas-gemm-weighted! ,y ,l ,w ,r ,@sizes))))]
+                  ;; the Gram: one name, the summed labels in one place
+                  [(and (symbol? (car L)) (eq? (car L) (car R)) (not (= ta tb)) (op? 'blas-syrk!))
+                   (call-on (list L) '() (lambda (a) `(blas-syrk! ,y ,a ,alpha ,beta ,ta ,m ,k)))]
+                  [else (and (op? 'blas-gemm!)
+                             (call-on (list L R) '() (lambda (l r) `(blas-gemm! ,y ,l ,r ,@sizes))))]))))]
+      [_ #f]))
 
   (define (update? op) (memq op '(array-set! array-inc! array-dec! array-mul! array-div!)))
   (define (stmt e decls device ro)
@@ -323,16 +299,16 @@
       ;; the same when nothing is lowered), and the array-set! of that
       ;; temporary is lowered
       [`(,(? update? op) ,(? symbol? y)
-         ,(and product `(contract ,(? list? ks) ,(? list? ys) ,(and oa `(,a ,_ ...)) ,(and ob `(,b ,_ ...)))))
+         ,(and product `(contract ,(? list? ks) ,(? list? ys) ,(? pair? operands) ...)))
        #:when (assq y decls)
-       (cond [(or (memq op '(array-mul! array-div!)) (memq y (flatten (list a b)))) ; (a label may have y's name)
+       (cond [(or (memq op '(array-mul! array-div!)) (memq y (flatten (map car operands)))) ; (a label may have y's name)
               (let* ([d (decl-dims y decls)] [tmp (gensym 'prod)])
                 (stmt `(let ((,tmp (make-vector ,(prod d) 0.0)))
                          (with-arrays ((,tmp ,d))
                            (array-set! ,tmp ,product)
                            (,op ,y ,tmp)))
                       decls device ro))]
-             [else (or (lower-contract op y ks ys oa ob decls device ro) e)])]
+             [else (or (lower-contract op y ks ys operands decls device ro) e)])]
       [`(with-arrays ,(? list? inner) ,body ...) (scope inner body decls)]
       [(? pair?) (map (lambda (s) (stmt s decls device ro)) e)]
       [_ e]))
@@ -359,6 +335,21 @@
    [(array-set! g (matmul x (transpose x))) (blas-syrk! g x 1.0 0.0 0 n p)]
    [(array-dec! u (matmul x v)) (blas-gemv! u x v -1.0 1.0 0 n p)]
    [(array-inc! g (contract (l) (i j) (x i l) (x j l))) (blas-syrk! g x 1.0 1.0 0 n p)]
+   ;; the terms with weights: a vector, or what is one, or two; for one matrix they are its vector
+   [(array-set! g (contract (l) (i j) (x i l) (v l) (x j l))) (blas-gemm-weighted! g x v x 1.0 0.0 0 1 n n p)]
+   [(array-dec! k (contract (l) (i j) ((/ 1.0 u) l) (x l i) (x l j)))
+    (let ((d (make-vector n 0.0)))
+      (with-arrays ((d (n))) (array-set! d (/ 1.0 u)))
+      (blas-gemm-weighted! k x d x -1.0 1.0 1 0 p p n))]
+   [(array-set! u (contract (l) (i) (v l) (x i l) (v l)))
+    (let ((d (make-vector p 0.0)))
+      (with-arrays ((d (p))) (array-set! d (* v v)))
+      (blas-gemv! u x d 1.0 0.0 0 n p))]
+   [(array-inc! v (contract (l) (i) (u l) (x l i))) (blas-gemv! v x u 1.0 1.0 1 p n)]
+   ;; what has no operation: three matrices, a sum over nothing, and one of a single array
+   [(array-set! g (contract (l) (i j) (x i l) (x j l) (x i l))) (array-set! g (contract (l) (i j) (x i l) (x j l) (x i l)))]
+   [(array-set! g (contract () (i j) (u i) (u j))) (array-set! g (contract () (i j) (u i) (u j)))]
+   [(array-set! u (contract (l) (i) (x i l))) (array-set! u (contract (l) (i) (x i l)))]
    ;; a label is no array, though it is spelled like one
    [(array-set! k (contract (k) (i j) (x i k) (x j k))) (blas-syrk! k x 1.0 0.0 0 n p)]
    ;; Y in its own product, and Y scaled by a product: the product is made first

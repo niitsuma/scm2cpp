@@ -324,15 +324,16 @@
 (define (tests-of . body)
   (define decls '((y (n)) (g (p q)) (w (n)) (c (p)) (x (p n)) (r (n)) (b (p))))
   (match (derive-forms `((define (f ,@(map car decls) n p q m h iters) (with-arrays ,decls ,@body))) (lambda (g ps) ps))
-    [`((define ,_ (with-arrays ,_ (if ,t ,_ ,_)))) (match t [`(and ,ts ... ,_) ts] [_ '()])]
+    [`((define ,_ (with-arrays ,_ (if ,t ,_ ,_))))
+     (filter (lambda (t) (not (match t [`(< p . ,_) #t] [`(< ,(? pair?) ,_) #t] [_ #f]))) (match t [`(and ,ts ...) ts] [_ (list t)]))]
     [_ 'as-it-was]))
 (define (lagged a b) `(array-sum (* (slice y ,a (+ ,a m)) (slice y ,b (+ ,b m)))))
 (define (sums of) `(range-for (t iters) (range-for (j ,(cadr of)) (vector-set! w j (+ (vector-ref w j) ,(car of))))))
 (for ([c `((((<= 0 (- (+ p q) 1)))           (range-for (j p) (range-for (k q) (array-set! g j k ,(lagged 'j 'k)))))
            (as-it-was                        (range-for (j p) (range-for (k q) (array-set! g j k (+ ,(lagged 'j '(+ k h)) ,(lagged 'j 'k))))))
-           (((<= 0 (- n 1)) (< 0 iters))     ,(sums '((/ 1.0 (+ 9.0 (vector-ref y j))) (- n 1))))
+           (((<= 0 (- n 1)) (< 0 iters))     ,(sums '((sqrt (+ 9.0 (vector-ref y j))) (- n 1))))
            (as-it-was                        ,(sums '((if (< j m) (/ 1.0 (vector-ref y j)) 1.0) (- n 1))))
-           (as-it-was                        (begin (set! n (- n 1)) ,(sums '((/ 1.0 (+ 9.0 (vector-ref y j))) (- n 1)))))
+           (as-it-was                        (begin (set! n (- n 1)) ,(sums '((sqrt (+ 9.0 (vector-ref y j))) (- n 1)))))
            (()                               (range-for (j p) (vector-set! c j (array-sum (slice y j (+ j m))))))
            ;; the coefficient is read before the sweeps where the memo is formed
            (((< 0 iters))                    (range-for (t iters)
@@ -384,28 +385,39 @@
 (define all-declared (shapes-of 'x 'z 'r 'b 'c 'w))
 (define (rounds . ss) `(range-for (t iters) ,@ss))
 (define (along x b p) `(range-for (j ,p) (let* ((old (vector-ref ,b j)) (new (+ old (* 0.1 (array-sum (* (row ,x j) r)))))) (vector-set! ,b j new) (array-dec! r (scale (- new old) (row ,x j))))))
+;; The tables of P rows are worth it where P < N, and if there are rounds enough to make up for them, be they of one loop,
+;; of two, or of loops around each other; nothing is asked of rounds that nobody can count.
 (let ([x (along 'x 'b 'p)] [z (along 'z 'c 'q)] [again '(range-for (i n) (vector-set! r i (vector-ref w i)))] [x-alone (shapes-of 'x 'r 'b)])
   (for ([c `(;; one after the other in each round; in two loops, each to be faster by itself
-             ((1 ((< (+ p q) n)))                 ,(all-declared (rounds x z)))
-             ((1 ((< p n)))                       ,(all-declared (rounds x x)))
-             ((2 ((< p n)) ((< q n)))             ,(all-declared (rounds x) (rounds z)))
-             ((1 ((< p n)))                       ,(all-declared (rounds x) '(vector-set! w 0 1.0) (rounds x)))
+             ((1 ((< (+ p q) n) (< (+ p q) (* 2 iters)))) ,(all-declared (rounds x z)))
+             ((1 ((< p n) (< p (* 4 iters)))) ,(all-declared (rounds x x)))
+             ((2 ((< p n) (< p (* 2 iters))) ((< q n) (< q (* 2 iters)))) ,(all-declared (rounds x) (rounds z)))
+             ((1 ((< p n) (< p (* 4 iters)))) ,(all-declared (rounds x) '(vector-set! w 0 1.0) (rounds x)))
+             ((1 ((< p n) (< p (+ (* 2 iters) (* 20 m))))) ,(all-declared (rounds x) `(range-for (t 10) (range-for (k m) ,x))))
+             ;; .. with a factor of all of r in the rounds, or between the two loops; not by another number for each element
+             ((1 ((< p n) (< p (* 2 iters)))) ,(all-declared (rounds x '(array-mul! r 0.5))))
+             ((1 ((< p n) (< p (* 4 iters)))) ,(all-declared (rounds x) '(range-for (i n) (vector-set! r i (/ (vector-ref r i) (+ 1.0 m)))) (rounds x)))
+             ((2 ((< p n) (< p (* 2 iters)))) ,(all-declared (rounds x) '(array-mul! r w) (rounds x)))
              ;; the arms of a test; what the test has said need not be asked, and may say that there is nothing to win
-             ((2 ((< p n)) ((< q n)))             ,(all-declared `(if (> m 0) ,(rounds x) ,(rounds z))))
-             ((2 ((< p n)) ((< q n)))             ,(all-declared '(vector-set! w 0 1.0) `(if (> m 0) ,(rounds x) ,(rounds z))))
-             ((2 ((< p n)) ((< q n)))             (if (> m 0) ,(all-declared (rounds x) (rounds z)) 0))
-             ((2 ((< p n)) ((< p n)))             (cond ((= m 0) ,(x-alone (rounds x))) ((= m 1) 0) (else ,(x-alone (rounds x)))))
+             ((2 ((< p n) (< p (* 2 iters))) ((< q n) (< q (* 2 iters)))) ,(all-declared `(if (> m 0) ,(rounds x) ,(rounds z))))
+             ((2 ((< p n) (< p (* 2 iters))) ((< q n) (< q (* 2 iters)))) ,(all-declared '(vector-set! w 0 1.0) `(if (> m 0) ,(rounds x) ,(rounds z))))
+             ((2 ((< p n) (< p (* 2 iters))) ((< q n) (< q (* 2 iters)))) (if (> m 0) ,(all-declared (rounds x) (rounds z)) 0))
+             ((2 ((< p n) (< p (* 2 iters))) ((< p n) (< p (* 2 iters)))) (cond ((= m 0) ,(x-alone (rounds x))) ((= m 1) 0) (else ,(x-alone (rounds x)))))
              ((0)                                 (cond ((g m) => (lambda (k) ,(x-alone (rounds x)))) (else 0)))
-             ((1)                                 (if (> n p) ,(x-alone (rounds x)) 0))
-             ((1)                                 (unless (or (= m 0) (>= p n)) ,(x-alone (rounds x))))
+             ((1 ((< p (* 2 iters))))             (if (> n p) ,(x-alone (rounds x)) 0))
+             ((1 ((< p (* 2 iters))))             (unless (or (= m 0) (>= p n)) ,(x-alone (rounds x))))
+             ((1)                                 (if (and (> n p) (< p (* 2 iters))) ,(x-alone (rounds x)) 0))
              ((0)                                 (if (> n p) 0 ,(x-alone (rounds x))))
-             ((1 ((< p n)))                       (when (> n p) (set! p (+ p 1)) (let ((k p)) ,(x-alone (rounds x)))))
+             ((1 ((< p n) (< p (* 2 iters))))     (when (> n p) (set! p (+ p 1)) (let ((k p)) ,(x-alone (rounds x)))))
              ;; declared in a loop, whose tables are made in front of it if it has a round
-             ((1 ((< 0 m) (< p n)))               (range-for (h m) ,(all-declared again (rounds x))))
-             ((1 ((< 0 m) (not (= 0 q)) (not (< 1.0 m)) (< p n)))
+             ((1 ((< 0 m) (< p n) (< p (* 2 iters m)))) (range-for (h m) ,(all-declared again (rounds x))))
+             ((1 ((< 0 m) (not (= 0 q)) (not (< 1.0 m)) (< p n) (< p (* 2 iters m q))))
               (range-for (h m) (do ((k 0 (+ k 1)) (e 1.0 (* 0.5 e))) ((or (= k q) (< e m))) ,(all-declared again (rounds x)))))
-             ((1 ((< p n)))                       (range-for (h m) (if (> h 1) ,(all-declared again (rounds x)) 0)))
-             ((1 ((< p n)))                       (range-for (h m) (let ((x (f h))) ,(x-alone '(vector-set! r 0 1.0) (rounds x)))))
+             ;; rounds that have an end at the latest, and some that nobody can count
+             ((1 ((< p n) (< p (* 2 m))))         ,(all-declared `(do ((k 0 (+ k 1)) (e 1.0 (* 0.5 e))) ((or (< e 0.1) (>= k m))) ,x)))
+             ((1 ((< p n)))                       ,(all-declared `(do ((e 1.0 (* 0.5 e))) ((< e 0.1)) ,x)))
+             ((1 ((< p n) (< p (* 2 iters))))     (range-for (h m) (if (> h 1) ,(all-declared again (rounds x)) 0)))
+             ((1 ((< p n) (< p (* 2 iters))))     (range-for (h m) (let ((x (f h))) ,(x-alone '(vector-set! r 0 1.0) (rounds x)))))
              ;; a single round asks for nothing twice
              ((0)                                 ,(all-declared x))
              ((0)                                 ,(all-declared x '(vector-set! w 0 (vector-ref r 0)) z)))])
@@ -457,7 +469,8 @@
 
 ;; What multiplies the rows of X in a sum of them is an operand of a contraction if
 ;; it is an array of the numbers of those rows; one number for all of them, or an
-;; element of a matrix that is read by one index, leaves the loop as it is.
+;; element of a matrix that is read by one index, leaves the loop as it is.  So is what
+;; else there is in the product, weights say, as one vector; not where the row is in a sum.
 (define sweeps
   '(range-for (t iters)
      (range-for (j p)
@@ -475,7 +488,10 @@
            (#t (array-inc! w (scale (+ s (vector-ref d k)) (row x k))))
            (#f (array-inc! w (scale 1.0 (row x k)))) (#f (array-inc! w (scale s (row x k)))) (#f (array-inc! w (scale (* 2.0 s) (row x k))))
            (#f (array-inc! w (scale (vector-ref g k) (row x k)))) (#f (array-inc! w (scale (vector-ref w k) (row x k))))
-           (#t (array-set! c k (array-sum (* y (row x k))))) (#f (array-set! c k (array-sum (* s (row x k))))))])
+           (#t (array-set! c k (array-sum (* y (row x k))))) (#f (array-set! c k (array-sum (* s (row x k)))))
+           (#t (array-set! c k (array-sum (* (* w (row x k)) y)))) (#t (array-set! c k (array-sum (* (row x k) (* w (row x 0))))))
+           (#t (array-set! c k (array-sum (/ (* (row x k) y) w)))) (#t (array-set! c k (array-sum (* w (row x k) (+ y 1.0)))))
+           (#f (array-set! c k (array-sum (* w (- (row x k) y))))) (#f (array-set! c k (array-sum (/ w (row x k))))))])
   (define s `(range-for (k p) ,(cadr c)))
   (unless (eq? (contracted? s) (car c))
     (printf "NG: ~s ~a a contraction\n" s (if (car c) "is not" "is")) (exit 1)))

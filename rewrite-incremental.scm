@@ -11,6 +11,9 @@
 ;;;;   pure       the block performs no writes;
 ;;;;   linear     the block has degree exactly one in v, so it commutes
 ;;;;              with an affine update: C[v - d*u] = C[v] - d*C[u];
+;;;;              under a fold a term without v may stand beside one with
+;;;;              it, sum_i x_i (z_i - v_i) say: C[u] is that of the
+;;;;              terms with v then;
 ;;;;   invariant  every other free variable is either untouched by the
 ;;;;              sweep, or is one coordinate -- which becomes the
 ;;;;              memo's index: the index of a loop, or a variable that
@@ -38,19 +41,29 @@
 ;;;; copied from the first. A number that is taken off every element, the
 ;;;; step of an intercept, is a multiple of a direction, too, the vector
 ;;;; of ones, as it may be one of any other vector that stays as it is; its
-;;;; kernel in the lasso is the sums of the columns. v is restored
+;;;; kernel in the lasso is the sums of the columns. And a direction need
+;;;; not be a row as the matrix has it: a residual that carries its weights
+;;;; moves along w x_j, and the kernel is the Gram matrix with these
+;;;; weights, as it is where they stand in the context. v is restored
 ;;;; once at the end from its total movement -- the update coefficients
 ;;;; summed per direction as the sweep goes (not the coefficients' change,
 ;;;; which equals it only when the update is by bnew - old exactly; the
 ;;;; SVM's is (anew - old) y_i) -- and under a scratch verdict from the
 ;;;; liveness pass the caller may drop that one loop.
+;;;;
+;;;; A sweep may multiply all of v by a number as well, weights that decay
+;;;; in every step say. All that is linear in v is multiplied with it then:
+;;;; the memos, but for what their terms without v come to, and the
+;;;; movements summed so far, beside a running factor for v itself.
 
 (require (only-in (file "sexp-walk.scm") walk-collect subst plus minus)
-         (only-in (file "out-of-sight.scm") written-vars binders has-value?))
-(provide incrementalize degree
+         (only-in (file "out-of-sight.scm") written-vars binders has-value?)
+         (only-in (file "array-terms.scm") change change-part change-how change-at change-in change->form
+                  factors quotient-of same-value? amount-and-direction multiples one-number? extent-of))
+(provide incrementalize degree linear-part rest-part
          ;; analysis helpers, shared with rewrite-precompute.scm
          coordinates free-symbols pure? pure-heads may-not-run? first-round bound-to unchanged parts-in tests-for-early axis-length
-         update-in update-j one-number?)
+         directions-in)
 
 ;; ---------------- facts about the sweep ----------------
 
@@ -201,8 +214,9 @@
     [(? list?) (map (lambda (x) (part x loops (or tested? (may-not-run? e)))) e)]
     [_ '()]))
 
-;; Degree of E in V: 0, 1, or 'nl. The terms of a sum must have one; a
-;; product may carry at most one degree-one factor; scale demands a scalar left.
+;; Degree of E in V: 0, 1, 'affine or 'nl. The terms of a sum must have one: w + v is a line, but not through 0,
+;; 'affine, and that will do under a fold only, where it is known what it moves by (linear-part). A
+;; product may carry at most one factor that has V; scale demands a scalar left.
 (define (degree e v)
   (cond
     [(eq? e v) 1]
@@ -210,31 +224,35 @@
     [(number? e) 0]
     [(pair? e)
      (match e
-       ;; w + v is a line, but not through 0: C[v - d*u] would take d*w off, too
        [`(,(or '+ '-) ,es ...)
         (match (remove-duplicates (for/list ([x es] #:unless (and (number? x) (zero? x))) (degree x v)))
           [(list d) d]
           ['() 0]
-          [_ 'nl])]
+          [ds (if (memq 'nl ds) 'nl 'affine)])]
        [`(* ,es ...)
-        (let ([ds (map (lambda (x) (degree x v)) es)])
-          (cond [(ormap (lambda (d) (eq? d 'nl)) ds) 'nl]
-                [(> (length (filter (lambda (d) (= d 1)) ds)) 1) 'nl]
-                [(ormap (lambda (d) (= d 1)) ds) 1]
-                [else 0]))]
+        (match (filter (lambda (d) (not (eqv? d 0))) (map (lambda (x) (degree x v)) es))
+          ['() 0]
+          [(list d) d]
+          [_ 'nl])]
+       ;; what is divided, before it is added up: the sum of a context that is divided is memoised as the sum, whose
+       ;; kernel may be symmetric
+       [`(/ ,a ,bs ...)
+        (cond [(not (andmap (lambda (b) (eqv? 0 (degree b v))) (if (null? bs) (list a) bs))) 'nl]
+              [(and (not (eqv? 0 (degree a v))) (pair? (walk-collect (lambda (x) (memq x '(array-sum array-dot array-reduce range-sum))) a))) 'nl]
+              [else (degree a v)])]
        ;; scale is a product: linear when at most one side carries the
        ;; degree, whichever side that is -- a v-dependent scalar times a
        ;; constant vector is as linear as the mirror case
        [`(scale ,c ,u)
         (degree `(* ,c ,u) v)]
-       [`(,(or 'array-sum 'range-sum) ,_ ... ,body) (degree body v)]
+       [`(,(or 'array-sum 'range-sum) ,_ ... ,body) (match (degree body v) ['affine 1] [d d])]
        ;; a reduction is linear in v only under the additive monoid;
        ;; a product or a max of v-dependent terms does not push through
        [`(array-reduce ,op ,id ,body)
-        (cond [(eq? op '+) (degree `(+ ,id ,body) v)]
+        (cond [(eq? op '+) (degree `(+ ,id (array-sum ,body)) v)]
               [(and (eqv? 0 (degree id v)) (eqv? 0 (degree body v))) 0]
               [else 'nl])]
-       [`(array-dot ,a ,b) (degree `(* ,a ,b) v)]
+       [`(array-dot ,a ,b) (degree `(array-sum (* ,a ,b)) v)]
        ;; tensor ACCESS is linear in the tensor: a row of v, or an
        ;; element of v, is a linear function of v -- it is composition
        ;; with a projection, and projections are linear. The indices
@@ -264,55 +282,154 @@
        [_ (if (set-member? (free-symbols e) v) 'nl 0)])]
     [else 0]))
 
+;; What E, which has the degree one in V, moves by with V: E without the terms that have no V in them, as (SIGN . TERM).
+;; The sign is -1 where V is taken off: the kernel of sum_i x_i (z_i - v_i) is that of sum_i x_i v_i.
+(define (linear-part e v)
+  (define (moves? x) (not (eqv? 0 (degree x v))))
+  (define (negative p) (cons (- (car p)) (cdr p)))
+  (define (part e)
+    (match e
+      [(? (lambda (e) (not (and (pair? e) (moves? e))))) (cons 1 e)]
+      [`(+ ,es ...) (added (map part (filter moves? es)))]
+      [`(- ,a) (negative (part a))]
+      [`(- ,a ,bs ...) (added (append (map part (filter moves? (list a))) (map (compose negative part) (filter moves? bs))))]
+      [_ (define parts (map part e)) (cons (apply * (map car parts)) (map cdr parts))]))
+  (define (added parts)
+    (define-values (plus minus) (partition (compose positive? car) parts))
+    (define (sum parts) (match (map cdr parts) [(list e) e] [es `(+ ,@es)]))
+    (cond [(null? minus) (cons 1 (sum plus))] [(null? plus) (cons -1 (sum minus))] [else (cons 1 `(- ,(sum plus) ,@(map cdr minus)))]))
+  (part e))
+
+;; What E, whose degree in V is one, or that has terms of degree one, is where V is 0: the terms that have no V in them; or
+;; #f, there are none.  There is a clause for every head that `degree' knows.
+(define (rest-part e v)
+  (define (moves? x) (not (eqv? 0 (degree x v))))
+  (define (sum es) (match es ['() #f] [(list e) e] [_ `(+ ,@es)]))
+  (let rest ([e e])
+    (match e
+      [(? (lambda (e) (not (moves? e)))) e]
+      [`(+ ,es ...) (sum (filter-map rest es))]
+      [`(- ,a) (let ([r (rest a)]) (and r `(* -1.0 ,r)))]
+      [`(- ,a ,bs ...)
+       (match* ((rest a) (filter-map rest bs)) [(r '()) r] [(#f rs) `(* -1.0 ,(sum rs))] [(r rs) `(- ,r ,@rs)])]
+      [`(,(and h (or '* '/ 'scale 'array-sum 'array-dot 'array-reduce 'range-sum)) ,es ...)
+       (let ([rs (map (lambda (e) (if (moves? e) (rest e) e)) es)]) (and (andmap values rs) (cons h rs)))]
+      [(or (== v) `(,_ ,(== v) . ,_)) #f] ; V itself, a row or an element of it
+      [`(,(and h (or 'slice 'vector-ref 'array-ref)) ,u ,is ...) (let ([r (rest u)]) (and r `(,h ,r ,@is)))])))
+
 ;; ---------------- updates ----------------
 
-;; What the sweep may do to the scratch V: take a multiple of a row of a
-;; matrix X off V, or off one row of V, or add it,
-;; (OP V AT .. (scale AMOUNT (VIEW X J))).  VIEW is row or col: which way the
-;; direction is cut from X (a design stored p rows of n updates by a row, one
-;; stored n rows of p by a column; the algebra is the same).  Or X is a vector, a
-;; direction of its own, and VIEW is whole, (OP V AT .. (scale AMOUNT X)); or there is no X, and all
-;; elements change by AMOUNT, (OP V AT .. AMOUNT).  There is no AT
-;; where V is a vector, one index where it is a matrix, the row or the column
-;; that changes, and more for a tensor updated one fiber at a time.
-(struct update (op at amount view x j))
-;; the scratch that E updates, and how, (V . UPDATE), or #f.  SHAPES are those that are declared.
-(define (update-in e shapes)
-  (match e
-    [`(,(and op (or 'array-dec! 'array-inc! 'row-dec! 'row-inc! 'col-dec! 'col-inc!)) ,(? symbol? v) ,(? symbol? at) ... ,change)
-     #:when (eq? (null? at) (and (memq op '(array-dec! array-inc!)) #t))
-     (match change
-       [`(scale ,d (,(and view (or 'row 'col)) ,(? symbol? x) ,(? (lambda (j) (or (symbol? j) (exact-nonnegative-integer? j))) j))) (cons v (update op at d view x j))]
-       [`(scale ,d ,(? symbol? x)) (cons v (update op at d 'whole x #f))]
-       [(? (lambda (c) (one-number? c shapes))) (cons v (update op at change 'whole #f #f))]
-       [_ #f])]
+;; What the sweep may do to the scratch V: take a multiple of a vector, AMOUNT times DIRECTION, off V, or off one
+;; row of V, or add it, FORM being that change (array-terms.scm), and the product may be written in any way.
+;; The direction is a row or a column of a matrix (a design stored p rows of n updates by a
+;; row, one stored n rows of p by a column; the algebra is the same), or a vector, or is made of them element by
+;; element, a row times the weights say; or all elements change by one number, and it is the vector of ones, %1.  The form is
+;; of the array where V is a vector, of a row or a column by its number where it is a matrix, and of a fiber by more
+;; numbers where V is a tensor.
+(struct update (form amount direction))
+(define update-part (compose change-part update-form))
+(define update-at (compose change-at update-form))
+(define (adds? u) (eq? (change-how (update-form u)) 'inc))
+;; the update of V that E is, or #f.  SHAPES are those that are declared.
+(define (update-of e v shapes)
+  (match (change-in e)
+    [(and c (change _ (or 'inc 'dec) (== v eq?) (list (? symbol?) ...) by))
+     (match-define (cons amount direction) (amount-and-direction by shapes))
+     (and (direction? direction v shapes) (update c amount direction))]
     [_ #f]))
-(define (update-of e v shapes) (match (update-in e shapes) [(cons (== v eq?) u) u] [_ #f]))
-;; Is the expression E, which the layer is given where an array may stand, one number?  A name is if no shape is declared for it.
-(define (one-number? e shapes)
-  (match e
-    [(? symbol?) (not (assq e shapes))]
-    [`(,(or '+ '- '* '/) ,es ...) (andmap (lambda (x) (one-number? x shapes)) es)]
-    [`(,(or 'row 'col 'slice 'sub 'box 'scale 'matmul 'contract 'transpose) . ,_) #f]
-    [_ #t]))
-(define (adds? op) (and (memq op '(array-inc! row-inc! col-inc!)) #t))
-;; array, row or col: what of V an update changes
-(define (part-of-v op) (string->symbol (car (string-split (symbol->string op) "-"))))
-;; What a sweep updates V along, each direction of the length LENGTH: the COUNT rows, or columns, of a matrix X; or a
-;; single one, COUNT is #f then: the vector X, or if that is #f, that of ones, which goes by the name %1.
-;; A sweep may have several, one block of coefficients for each.
-(struct design (view x count length) #:transparent)
-(define (direction d j)
-  (match d [(design 'whole x _ _) (or x '%1)] [(design view x _ _) `(,view ,x ,j)]))
+(define (direction? u v shapes)
+  (and (or (eq? u '%1) (extent-of u shapes)) (pure? u) (not (set-member? (free-symbols u) v))))
+;; ... or it may multiply V by one number, or divide it, or one row of it, where the updates are of a row, one column where
+;; they are of a column: PART says which.  The change that E is, or #f
+(define (scaling-of e v shapes part)
+  (match (change-in e)
+    [(and c (change (or 'array (== part)) (or 'mul 'div) (== v eq?) (list (? symbol?) ...) by)) (and (one-number? by shapes) c)]
+    [_ #f]))
+;; A statement may do both, or go along several directions, (array-set! V (- (scale S V) (scale D U))).  SWEEP with each of these
+;; written as one statement for each, which ask for their numbers before the first of them changes V.  A direction is as
+;; large as it can be, a sum of vectors, too: but of what changes in the sweep it may have one index in it, no more.
+(define (one-at-a-time sweep v shapes)
+  (define inside (set-union (written-vars sweep) (binders sweep)))
+  (define (one? u) (and (direction? u v shapes) (<= (set-count (set-intersect (free-symbols u) inside)) 1)))
+  (let walk ([e sweep])
+    (match e
+      [(app change-in (and c (change _ (or 'set 'inc 'dec) (== v eq?) (list (? symbol?) ...) _))) (or (in-steps c shapes one?) e)]
+      [`(quote ,_) e]
+      [(? list?) (map walk e)]
+      [_ e])))
+;; the change C of an array as steps, scaling it first and then along the vectors that are ONE?; #f: it cannot be done, or is one such step
+(define (in-steps c shapes one?)
+  (match-define (change part how v at by) c)
+  (define itself (if (eq? part 'array) v `(,part ,v ,@at)))
+  (define (own? t) (equal? (cddr t) itself))
+  (define terms (or (multiples by shapes (lambda (u) (or (equal? u itself) (one? u)))) '()))
+  (define-values (own others) (partition own? (if (eq? how 'dec) (map (lambda (t) (cons (- (car t)) (cdr t))) terms) terms)))
+  (define factor (signed-sum (append (if (eq? how 'set) '() '((1 . 1.0))) (map (lambda (t) (cons (car t) (cadr t))) own))))
+  (define steps
+    (append (if (eqv? factor 1.0) '() (list (list 'mul factor values)))
+            (for/list ([t others])
+              (match-define (list* sign amount u) t)
+              (list (if (positive? sign) 'inc 'dec) amount (if (eq? u '%1) values (lambda (d) `(scale ,d ,u)))))))
+  (define (step s d) (change->form (change part (car s) v at ((caddr s) d))))
+  (cond [(or (null? terms) (and (eq? how 'set) (null? own)) (and (pair? others) (null? (cdr terms)) (not (eq? how 'set)))) #f]
+        [(null? steps) 0]
+        [(null? (cdr steps)) (step (car steps) (cadar steps))]
+        [else
+         (define names (for/list ([s steps]) (match (cadr s) [(? (lambda (d) (or (symbol? d) (number? d))) d) d] [_ (gensym (if (eq? (car s) 'mul) 's 'd))])))
+         `(let ,(for/list ([s steps] [x names] #:unless (equal? x (cadr s))) (list x (cadr s))) ,@(map step steps names))]))
+;; the sum of the numbers in TERMS, ((SIGN . NUMBER) ..)
+(define (signed-sum terms)
+  (define-values (known open) (partition (compose number? cdr) terms))
+  (define start (for/sum ([t known]) (* (car t) (cdr t))))
+  (define-values (plus minus) (partition (compose positive? car) open))
+  (define (by op e ts) (for/fold ([e e]) ([t ts]) (if e `(,op ,e ,(cdr t)) (cdr t))))
+  (by '- (or (by '+ (if (and (zero? start) (pair? plus)) #f start) plus) 0.0) minus))
+;; The arrays that the statement E changes along directions, and these, (V DIRECTION ..), or #f.  Nothing is known of what changes.
+(define (directions-in e shapes)
+  (match (change-in e)
+    [(change part (and how (or 'set 'inc 'dec)) v (list (? symbol? at) ...) by)
+     #:when (or (not (eq? how 'set)) (memq v (flatten by)))
+     (define itself (if (eq? part 'array) v `(,part ,v ,@at)))
+     (define (found whole?)
+       (define us (remove* (list itself) (map cddr (or (multiples by shapes whole?) '()))))
+       (and (pair? us) (andmap (lambda (u) (direction? u v shapes)) us) (cons v us)))
+     (or (found (lambda (u) #t)) (found (lambda (u) (not (match u [`(,(or '+ '-) . ,_) #t] [_ #f])))))]
+    [_ #f]))
+
+;; What a sweep updates V along: DIRECTION, a vector of LENGTH elements, for each of the COUNT values of the index %J
+;; in it, the rows of a matrix say; or a single one, without %J, and COUNT is #f.  A sweep may have several, one
+;; block of coefficients for each.
+(struct design (direction count length) #:transparent)
+(define (direction d j) (subst '%J j (design-direction d)))
 ;; the axis that the directions are counted on, if there is one, and the index J on it
 (define (directions d) (if (design-count d) (list (design-count d)) '()))
 (define (at-direction d j) (if (design-count d) (list j) '()))
+;; Which of DESIGNS has the direction U, and the index of it there, (DESIGN J ..), or #f
+(define (place u designs)
+  (define indices (remove-duplicates (walk-collect (lambda (x) (or (symbol? x) (exact-nonnegative-integer? x))) u)))
+  (for*/or ([d designs] [js (if (design-count d) (map list indices) '(()))])
+    (and (same-value? (foldl (lambda (j u) (subst j '%J u)) u js) (design-direction d)) (cons d js))))
+;; The designs that have the directions US, those of several directions first, or #f.  Of what changes in the sweep, CHANGING, a
+;; direction may have one index in it: one along declared axes, or that of a loop, COORDS.  ALONG is how long V is, or its rows, #f: not known.
+(define (designs-of us along shapes changing coords)
+  (define all
+    (for/list ([u us])
+      (define n (if (eq? u '%1) along (extent-of u shapes)))
+      (match (set->list (set-intersect (free-symbols u) changing))
+        ['() (and n (design u #f n))]
+        [(list j) (let ([count (or (axis-length j u shapes) (hash-ref coords j #f))]) (and n count (design (subst j '%J u) count n)))]
+        [_ #f])))
+  (and (andmap values all)
+       (let-values ([(several single) (partition design-count all)])
+         (for/fold ([made '()] #:result (reverse made)) ([d (append several single)])
+           (if (place (design-direction d) made) made (cons d made))))))
 ;; E, in which the vector of ones, which has N elements, is no factor of an array any more, and their sum is their number
 (define (without-ones e n shapes)
   (define (array? x) (or (memq x '(%1 %V)) (not (one-number? x shapes))))
   (let walk ([e e])
     (match (if (list? e) (map walk e) e)
       [(or `(* ,x %1) `(* %1 ,x)) #:when (array? x) x]
+      [`(/ %1 ,x) #:when (array? x) `(/ 1.0 ,x)]
       [`(array-sum %1) `(* 1.0 ,n)]
       [new new])))
 
@@ -339,14 +456,14 @@
 ;; What contexts that differ in their coordinate alone are values of: TERM has %V for the reading of V and
 ;; %K for the coordinate, which goes from 0 to EXTENT - 1 (#f: there is none).
 (struct family (term extent) #:transparent)
-(define (value-of f k r) (subst '%V r (subst '%K k (family-term f)))) ; in this order: R may have %K in it
+(define (value-of term k r) (subst '%V r (subst '%K k term))) ; in this order: R may have %K in it
 ;; A context: the block E of the sweep, its family, and the index of its value
 ;; in the family's memo: what the reading is indexed by, and the coordinate.
 (struct context (e family index))
 
-;; The maximal contexts in the sweep, in the order they stand in: those of no
-;; block around them; and the tests under which their memos may be made.  A
-;; block is one when it is
+;; What the sweep asks of V: its maximal contexts, in the order they stand in, those of no
+;; block around them; its squares; and the tests under which the memos of them and the kernels may be made, #f if they may not.  A
+;; block is a context when it is
 ;;   pure,
 ;;   linear in V, which it reads in one way (READING?),
 ;;   and made of nothing else that changes, but for one coordinate: a
@@ -356,37 +473,56 @@
 ;; set say, if it is only used along axes that are declared, all of one length: who asks
 ;; for the element has read it there, so it is an index of the memo, too.  The same
 ;; goes for the indices of the reading of V, along the axes FIXED.
-(define (maximal-contexts sweep v reading? fixed shapes changing firsts)
-  (define tests '())
+(define (asked-of-v sweep v reading? fixed designs shapes changing firsts)
   (define coords (coordinates sweep))
   (define bound (binders sweep))
   (define written (written-vars sweep))
+  ;; what E has in it that changes, apart from the reading R of V
+  (define (moving e r) (set->list (set-intersect (free-symbols (subst r '%V e)) (set-union written bound))))
   (define (context-of e)
-    (and (pair? e) (pure? e) (eqv? 1 (degree e v))
-         (let ([r (reading e v reading?)])
-           (and r
-                (let* ([at (if (pair? r) (cddr r) '())]
-                       [e* (subst r '%V e)]
-                       [others (free-symbols e*)])
-                  (and (set-empty? (set-intersect others written))
-                       (match (set->list (set-intersect others bound))
-                         ['() (context e (family e* #f) at)]
-                         [(list k)
-                          (define n (or (axis-length k e* shapes) (hash-ref coords k #f)))
-                          (and n (still? n (set-union written bound))
-                               (context e (family (subst k '%K e*) n) (append at (list k))))]
-                         [_ #f])))))))
-  (define found
-    (let go ([e sweep] [loops '()] [tested? #f] [firsts firsts])
-      (define c (context-of e))
-      (define early
-        (and c (tests-for-early e loops tested? (context-index c)
-                                (for/fold ([h coords]) ([i (context-index c)] [n (append fixed (axes (context-family c)))]) (hash-set h i n))
-                                shapes changing)))
-      (cond [early (set! tests (append tests early)) (list c)]
-            [(update-of e v shapes) => (lambda (u) (go (update-amount u) loops tested? firsts))]
-            [else (append-map (lambda (p) (apply go p)) (parts-in e loops tested? firsts))])))
-  (values found (remove-duplicates tests)))
+    (define r (and (pair? e) (pure? e) (eqv? 1 (degree e v)) (reading e v reading?)))
+    (define at (if (pair? r) (cddr r) '()))
+    (define term (and r (subst r '%V e)))
+    (match (if r (moving e r) 'none)
+      ['() (context e (family term #f) at)]
+      [(list k)
+       (define n (and (not (set-member? written k)) (or (axis-length k term shapes) (hash-ref coords k #f))))
+       (and n (still? n (set-union written bound)) (context e (family (subst k '%K term) n) (append at (list k))))]
+      [_ #f]))
+  (define (square-in e)
+    (define s (and (null? fixed) (force squares-hold?) (pair? e) (pure? e) (square-of e v)))
+    (and s (null? (moving e v)) s))
+  (define tests '())
+  ;; may E be evaluated before the sweep, for all values of the INDICES, which go over the axes NS?  The loops over those
+  ;; need no round, nor do the loops over ROWS: where they have none the table is empty
+  (define (early? e indices ns loops tested? [rows '()])
+    (define ts (tests-for-early e loops tested? (append rows indices) (for/fold ([h coords]) ([i indices] [n ns]) (hash-set h i n)) shapes changing))
+    (when (and ts tests) (set! tests (append tests ts)))
+    (and ts #t))
+  ;; The memo of a context has all the rows of V in it, and is made of each: (row V T).  The number K of the one that the
+  ;; sweep reads may be that of a row of weights as well, and there it is K for all of them.
+  (define (memo-early? c loops tested?)
+    (match-define (context e f index) c)
+    (define-values (at k) (split-at index (length fixed)))
+    (define ts (map (lambda (_) (gensym 't)) at))
+    (define r (reading e v reading?))
+    (early? (value-of (family-term f) (if (null? k) '%K (car k)) (if (null? at) r `(,(car r) ,v ,@ts)))
+            (append ts k) (append fixed (axes f)) loops tested? at))
+  (define-values (contexts squares)
+    (partition context?
+      (let go ([e sweep] [loops '()] [tested? #f] [firsts firsts])
+        (define c (context-of e))
+        (define s (and (not c) (square-in e)))
+        (cond [(and c (memo-early? c loops tested?)) (list c)]
+              [(and s (early? e '() '() loops tested?)) (list s)]
+              [(update-of e v shapes)
+               => (lambda (u)
+                    (match-define (cons d js) (place (update-direction u) designs))
+                    (define j (match js [(list (? symbol? j)) j] [_ '%J]))
+                    (unless (early? (direction d j) (at-direction d j) (directions d) loops tested?) (set! tests #f))
+                    (go (update-amount u) loops tested? firsts))]
+              [else (append-map (lambda (p) (apply go p)) (parts-in e loops tested? firsts))]))))
+  (values contexts squares (and tests (remove-duplicates tests))))
 (define (axes f) (if (family-extent f) (list (family-extent f)) '()))
 ;; The length of the axes that E uses K as an index of, if it does nothing else with it, or #f
 (define (axis-length k e shapes)
@@ -416,38 +552,40 @@
 ;; One entry so far: the squared norm. ||v - d u||^2 expands to
 ;; ||v||^2 - 2 d (u.v) + d^2 (u.u), so a memoised ||v||^2 is maintained
 ;; from the dot memo the linear machinery already keeps and the Gram
-;; diagonal already hoisted -- the quadratic rides on the linear.
+;; diagonal already hoisted -- the quadratic rides on the linear.  So it is with
+;; weights, sum_i w_i v_i^2, and with a vector that moves as v does, z - v.
 
 (define (sq-norm-identity-holds?)
-  (let* ([v (vector 3.0 1.0 2.0 0.0)] [u (vector 1.0 -1.0 1.0 -1.0)]
+  (let* ([v (vector 3.0 1.0 2.0 0.0)] [u (vector 1.0 -1.0 1.0 -1.0)] [w (vector 1.0 0.5 2.0 4.0)]
          [d 0.25]
-         [dot (lambda (a b) (for/sum ([x a] [y b]) (* x y)))]
+         [dot (lambda (a b) (for/sum ([x a] [y b] [w w]) (* w x y)))]
          [v2 (for/vector ([x v] [y u]) (- x (* d y)))]
          [lhs (dot v2 v2)]
          [rhs (+ (dot v v) (* -2.0 d (dot u v)) (* d d (dot u u)))])
     (< (abs (- lhs rhs)) 1e-12)))
 
-(define sq-norm-usable? (delay (sq-norm-identity-holds?)))
+(define squares-hold? (delay (sq-norm-identity-holds?)))
+;; E of the sweep is the sum of the squares of R, the vector V or one that moves by it, or against it where SIGN is -1, times the weights W, #f
+;; if there are none
+(struct square (e r sign w))
+(define (square-of e v)
+  (define (moves? x) (not (eqv? 0 (degree x v))))
+  (match-define (cons over under) (factors (match e [`(array-sum ,p) p] [`(array-dot ,a ,b) `(* ,a ,b)] [_ 1.0])))
+  (define-values (rs ws) (partition moves? over))
+  (match rs
+    [(list r again) #:when (and (same-value? r again) (not (ormap moves? under)))
+     (match (linear-part r v)
+       [(cons sign (== v)) (square e r sign (and (pair? (append ws under)) (quotient-of ws under)))]
+       [_ #f])]
+    [_ #f]))
 
 ;; ---------------- the derivation ----------------
-
-;; Equality modulo commutativity of + and *: what makes the Gram
-;; kernel's symmetry provable from its defining expression alone.
-(define (comm-equal? a b)
-  (or (equal? a b)
-      (and (pair? a) (pair? b)
-           (or (and (memq (car a) '(+ *)) (eq? (car a) (car b))
-                    (= 3 (length a)) (= 3 (length b))
-                    (comm-equal? (cadr a) (caddr b))
-                    (comm-equal? (caddr a) (cadr b)))
-               (and (comm-equal? (car a) (car b))
-                    (comm-equal? (cdr a) (cdr b)))))))
 
 (define (range-fors is ns body)
   (foldr (lambda (i n b) `(range-for (,i ,n) ,b)) body is ns))
 
 ;; The sweep with its scratch V differenced away, or #f: every mention of V in
-;; it has to be an update, a context, or the squared norm of the catalog.  SHAPES
+;; it has to be an update, a context, or a square of the catalog.  SHAPES
 ;; are those that are declared, (NAME (EXTENT ..)), of vectors, too.  X's says how many
 ;; directions there are, and V's how many rows a matrix scratch has: the
 ;; memos and the kernels are made in these sizes, so an index that is in X, or
@@ -455,37 +593,59 @@
 ;; given the tests that the result needs (tests-for-early; FIRSTS are what variables are where the sweep stands), and PAYS-IF those under
 ;; which it is likely to be faster: a memo has one element for each direction where V
 ;; has one for each of its own.
-(define (incrementalize sweep v shapes #:restore? [restore? #t] #:changing [changing (seteq)] #:firsts [firsts '()] #:only-if [only-if void] #:pays-if [pays-if void])
+(define (incrementalize sweep0 v shapes #:restore? [restore? #t] #:changing [changing (seteq)] #:firsts [firsts '()] #:only-if [only-if void] #:pays-if [pays-if void])
+  (define sweep (if (assq v shapes) (one-at-a-time sweep0 v shapes) sweep0))
+  (match (one-fiber sweep v shapes)
+    [(list row by-name as-row)
+     (define new (incrementalize (by-name sweep) (car row) (cons row shapes) #:restore? restore? #:changing changing #:firsts firsts
+                                 #:only-if (compose only-if as-row) #:pays-if (compose pays-if as-row)))
+     (and new (as-row new))]
+    [_ (incrementalize-whole sweep v shapes restore? changing firsts only-if pays-if)]))
+;; A sweep that has to do with one row (column, fiber) of V alone, (row V K) with a K that stays the same, is the
+;; sweep of a vector, and its tables are those of one: the shape of that vector, (NAME (N)), and what gives an
+;; expression that name for the row, and the row for the name.  Or #f.
+(define (one-fiber sweep v shapes)
+  (define updates (map car (updates-in sweep v shapes)))
+  (define inside (set-union (written-vars sweep) (binders sweep)))
+  (match* ((remove-duplicates (for/list ([u updates]) (cons (update-part u) (update-at u)))) (assq v shapes))
+    [((list (cons part at)) (list _ ns))
+     #:when (and (pair? at) (= (length ns) (+ 1 (length at))) (not (ormap (lambda (i) (set-member? inside i)) at)))
+     (define name (gensym v))
+     (define (by-name e)
+       (match e
+         [`(,(== part) ,(== v) ,is ...) #:when (equal? is at) name]
+         [(app change-in (change (== part) how (== v) (== at) x)) (change->form (change 'array how name '() (by-name x)))]
+         [(? list?) (map by-name e)]
+         [_ e]))
+     (define (as-row e)
+       (match e
+         [(== name) `(,part ,v ,@at)]
+         [(app change-in (change 'array how (== name) '() x)) (change->form (change part how v at (as-row x)))]
+         [(? list?) (map as-row e)]
+         [_ e]))
+     (and (null? (walk-collect (lambda (x) (eq? x v)) (by-name sweep)))
+          (list (list name (list (if (eq? part 'row) (last ns) (car ns)))) by-name as-row))]
+    [(_ _) #f]))
+(define (incrementalize-whole sweep v shapes restore? changing firsts only-if pays-if)
   (define updates (updates-in sweep v shapes))
   ;; the extents of V that an update leaves alone, and the one that it goes along
   (define-values (fixed along)
-    (match* ((remove-duplicates (map (lambda (u) (part-of-v (update-op (car u)))) updates)) (assq v shapes))
+    (match* ((remove-duplicates (map (compose update-part car) updates)) (assq v shapes))
       [('(array) #f) (values '() #f)]
       [('(array) (list _ (list n))) (values '() n)]
       [('(row) (list _ ns)) (values (drop-right ns 1) (last ns))]
       [('(col) (list _ ns)) (values (cdr ns) (car ns))]
       [(_ _) (values #f #f)]))
-  ;; those with a number of directions before the single ones
-  (define-values (several single)
-    (partition (lambda (d) (and d (design-count d)))
-               (for/list ([vx (remove-duplicates (map (lambda (u) (list (update-view u) (update-x u))) (map car updates)))])
-                 (match (cons vx (assq (cadr vx) shapes))
-                   [(cons `(row ,_) `(,x (,d0 ,d1))) (design 'row x d0 d1)]
-                   [(cons `(col ,_) `(,x (,d0 ,d1))) (design 'col x d1 d0)]
-                   [(cons `(whole ,_) `(,x (,n))) (design 'whole x #f n)]
-                   [(cons `(whole #f) _) (and along (design 'whole #f #f along))]
-                   [_ #f]))))
-  (define designs (append several single))
-  (define written (written-vars sweep))
-  (and (pair? updates) fixed (andmap values designs)
+  (define inside (set-union (written-vars sweep) (binders sweep)))
+  (define designs (and fixed (designs-of (map (compose update-direction car) updates) along shapes inside (coordinates sweep))))
+  (and designs (pair? designs)
        (null? (cdr (remove-duplicates (append (if along (list along) '()) (map design-length designs)))))
-       (not (ormap (lambda (d) (set-member? written (design-x d))) designs))
-       (still? (append fixed (append-map directions designs)) (set-union written (binders sweep)))
+       (still? (append fixed (append-map directions designs)) inside)
        (andmap (lambda (u) (= (length (update-at (car u))) (length fixed))) updates)
        ;; a kernel has all the directions in it, so a round has to go along them all, or nearly so; and along a single one again and again
        (for/and ([d designs])
          (for/or ([u updates])
-           (and (eq? (update-x (car u)) (design-x d))
+           (and (equal? (car (place (update-direction (car u)) designs)) d)
                 (if (design-count d) (ormap (lambda (m) (nearly? m (design-count d))) (cdr u)) (pair? (cdr u))))))
        (difference sweep v (map car updates) designs fixed restore? shapes changing firsts only-if pays-if)))
 ;; the updates of V in E, each with the numbers of rounds of the loops around it, #f where that is not known
@@ -506,26 +666,29 @@
 ;; ... the updates being along DESIGNS, all by the row, the column or the whole
 ;; of V, whose other axes have the extents FIXED
 (define (difference sweep v updates designs fixed restore? shapes changing firsts only-if pays-if)
-  (define part (part-of-v (update-op (car updates))))
+  (define part (update-part (car updates)))
+  (define scalings (filter-map (lambda (e) (scaling-of e v shapes part)) (walk-collect pair? sweep)))
   (define matrix? (pair? fixed))
   (define (reading? e)
     (if matrix?
         (match e [`(,(== part) ,(== v) ,(? symbol? is) ...) (= (length is) (length fixed))] [_ #f])
         (eq? e v)))
-  (define-values (ctxs tests) (maximal-contexts sweep v reading? fixed shapes changing firsts))
-  ;; the squared norm of V, licensed by the identity's own self-test, for the
-  ;; vector shape only.  It rides on the dot products with the directions.
-  (define norm `(array-sum (* ,v ,v)))
-  (define norms (if (and (not matrix?) (force sq-norm-usable?)) (walk-collect (lambda (e) (equal? e norm)) sweep) '()))
+  (define-values (ctxs squares tests) (asked-of-v sweep v reading? fixed designs shapes changing firsts))
   (define (without e) (without-ones e (design-length (car designs)) shapes))
-  (define (dots d) (family (without `(array-sum (* ,(direction d '%K) %V))) (design-count d)))
-  (define (same? f g) (and (equal? (family-extent f) (family-extent g)) (comm-equal? (family-term f) (family-term g))))
-  (define families (remove-duplicates (append (map context-family ctxs) (if (null? norms) '() (map dots designs))) same?))
+  ;; what the square S moves by with a step along a direction of D: the products of these with its vector
+  (define (dots s d)
+    (define u (direction d '%K))
+    (family (without `(array-sum (* ,(if (square-w s) `(* ,u ,(square-w s)) u) ,(subst v '%V (square-r s))))) (design-count d)))
+  (define (same-square? s t) (same-value? (square-e s) (square-e t)))
+  (define (same? f g) (and (equal? (family-extent f) (family-extent g)) (same-value? (family-term f) (family-term g))))
+  (define families (remove-duplicates (append (map context-family ctxs) (for*/list ([s squares] [d designs]) (dots s d))) same?))
   (define (mentions-v e) (length (walk-collect (lambda (y) (eq? y v)) e)))
   (cond
-    [(and (pair? ctxs)
+    [(and (pair? ctxs) tests
           (= (mentions-v sweep)
-             (+ (for/sum ([c ctxs]) (mentions-v (context-e c))) (* 2 (length norms)) (length updates))))
+             (+ (for/sum ([e (append (map context-e ctxs) (map square-e squares))]) (mentions-v e)) (length updates) (length scalings)))
+          ;; || z - s v ||^2 takes more than || z - v ||^2 to tell
+          (or (null? scalings) (for/and ([s squares]) (eqv? 1 (degree (square-r s) v)))))
      (only-if tests)
      (pays-if (for/list ([ds (group-by design-length designs)])
                 (define (how-many d) (or (design-count d) 1))
@@ -538,23 +701,32 @@
      (define (cells ns) (if (null? ns) '(1) ns))
      (define (memo-shape f) (cells (append fixed (axes f))))
      (define (kernel-shape d f) (append (directions d) (axes f)))
-     ;; the element of the kernel for the direction J of D, and the coordinate K
-     (define (entry d f j k) (without (value-of f k (direction d j))))
-     ;; what the intercept moves by a step along a row is what the product with that row moves by one of the intercept: one kernel
+     ;; the element of the kernel for the direction J of D, and the coordinate K; the memo moves by it, or against it
+     (define (moves f) (linear-part (family-term f) '%V))
+     (define (entry d f j k) (without (value-of (cdr (moves f)) k (direction d j))))
+     ;; what the intercept moves by a step along a row is what the product with that row moves by one of the intercept: one
+     ;; kernel, as it is for two families that differ in what does not move
      (define kernels
        (for*/fold ([made '()] #:result (reverse made)) ([d designs] [f families])
          (define shape (kernel-shape d f))
          (define (same-kernel? k)
            (match-define (list d2 f2 _) k)
-           (and (<= (length shape) 1) (equal? shape (kernel-shape d2 f2)) (comm-equal? (entry d f '%J '%J) (entry d2 f2 '%J '%J))))
+           (and (equal? shape (kernel-shape d2 f2))
+                (or (same-value? (entry d f '%J '%K) (entry d2 f2 '%J '%K))
+                    (and (<= (length shape) 1) (same-value? (entry d f '%J '%J) (entry d2 f2 '%J '%J))))))
          (cons (list d f (match (findf same-kernel? made) [(list _ _ g) g] [_ (gensym 'g)])) made)))
      (define (kernel d f) (for/first ([k kernels] #:when (and (equal? (car k) d) (same? (cadr k) f))) (caddr k)))
      ;; B0 accumulates the update coefficients per direction -- the scratch's
      ;; total movement -- and the restore replays that sum once.  A matrix
      ;; scratch needs it COUNT by FIXED.
      (define moved (if restore? (for/list ([d designs]) (cons d (gensym 'b0))) '()))
-     (define (restoring d) (for/first ([u updates] #:when (and (eq? (update-x u) (design-x d)) (eq? (update-view u) (design-view d)))) (update-op u)))
-     (define sq (and (pair? norms) (gensym 'sq)))
+     (define (restoring d) (for/first ([u updates] #:when (equal? (car (place (update-direction u) designs)) d)) u))
+     (define sqs (for/list ([s (remove-duplicates squares same-square?)]) (cons s (gensym 'sq))))
+     ;; where V is scaled: what all the factors come to, for each row of V; and what a memo is where V is 0, which a factor leaves as it is
+     (define grown (and restore? (pair? scalings) (gensym 's0)))
+     (define rests
+       (for*/list ([f (if (null? scalings) '() families)] [r (in-value (rest-part (family-term f) '%V))] #:when r)
+         (list f (lambda (k) (subst '%K k r)) (gensym 'z))))
      (define jj (gensym 'j))
      (define k1 (gensym 'k))
      (define k2 (gensym 'k))
@@ -563,36 +735,61 @@
      (define (rewritten e)
        (cond [(findf (lambda (c) (equal? (context-e c) e)) ctxs)
               => (lambda (c) `(array-ref ,(memo (context-family c)) ,@(cell (context-index c))))]
-             [(and sq (equal? e norm)) `(vector-ref ,sq 0)]
+             [(findf (lambda (s) (equal? (square-e s) e)) squares) => (lambda (s) `(vector-ref ,(cdr (assoc s sqs same-square?)) 0))]
              [(update-of e v shapes) => maintained]
+             [(scaling-of e v shapes part) => scaled]
              [(and (list? e) (not (and (pair? e) (eq? (car e) 'quote)))) (map rewritten e)]
              [else e]))
+     ;; a factor of V, or of the rows AT of it, is one of everything that is linear in V
+     (define (scaled c)
+       (match-define (change _ how _ at by0) c)
+       (define by (rewritten by0))
+       (define s (if (or (symbol? by) (number? by)) by (gensym 's)))
+       (define (times e) `(,(if (eq? how 'mul) '* '/) ,e ,s))
+       ;; PLACE, in LOOPS, ((INDEX . EXTENT) ..), is given what NEW makes of it
+       (define (each loops place new)
+         (define assign (match place [`(array-ref . ,at-i) `(array-set! ,@at-i ,(new place))] [`(vector-ref . ,at-i) `(vector-set! ,@at-i ,(new place))]))
+         (range-fors (map car loops) (map cdr loops) assign))
+       (define-values (rows over-rows) (if (null? at) (values ts (map cons ts fixed)) (values at '())))
+       (define (along ns) (map (lambda (n) (cons k2 n)) ns))
+       (define steps
+         `(,@(if grown (list (each over-rows `(array-ref ,grown ,@(cell rows)) times)) '())
+           ,@(for/list ([m moved])
+               (define loops (along (directions (car m))))
+               (each (append loops over-rows) (if matrix? `(array-ref ,(cdr m) ,@(map car loops) ,@rows) `(vector-ref ,(cdr m) ,@(cell (map car loops)))) times))
+           ,@(for/list ([q sqs]) (each '() `(vector-ref ,(cdr q) 0) (compose times times))) ; (not S*S: S may be an integer, and that too large for one)
+           ,@(for/list ([f families])
+               (define loops (along (axes f)))
+               (define stays (match (assoc f rests same?) [(list _ _ z) `(array-ref ,z ,@(cell (map car loops)))] [_ #f]))
+               (each (append over-rows loops) `(array-ref ,(memo f) ,@(cell (append rows (map car loops))))
+                     (if stays (lambda (e) `(+ ,stays ,(times `(- ,e ,stays)))) times)))))
+       (if (eq? s by) `(begin ,@steps) `(let ((,s ,by)) ,@steps)))
      (define (maintained u)
-       (match-define (update op at amount0 view x j) u)
+       (match-define (update (change _ _ _ at _) amount0 along) u)
+       (match-define (cons D js) (place along designs))
        (define amount (rewritten amount0))
-       (define D (findf (lambda (d) (and (eq? (design-x d) x) (eq? (design-view d) view))) designs))
-       (define js (at-direction D j))
        (define d (if (and (cheap? amount) (equal? amount amount0)) amount (gensym 'd)))
-       (define sign (if (adds? op) 'array-inc! 'array-dec!))
+       (define (with-v? sign) (eq? (adds? u) (positive? sign))) ; does what moves by V, or against it, get more?
        (define steps
          `(;; the total movement along this direction, for the restore: the sum of
            ;; the update's own coefficients, whatever they are made of
-           ,@(for/list ([m moved] #:when (eq? (car m) D))
-               (define with (if (eq? (adds? op) (adds? (restoring D))) '+ '-))
+           ,@(for/list ([m moved] #:when (equal? (car m) D))
+               (define with (if (eq? (adds? u) (adds? (restoring D))) '+ '-))
                (if matrix?
                    `(array-set! ,(cdr m) ,@js ,@at (,with (array-ref ,(cdr m) ,@js ,@at) ,d))
                    `(vector-set! ,(cdr m) ,@(cell js) (,with (vector-ref ,(cdr m) ,@(cell js)) ,d))))
-           ;; the quadratic memo first: it reads the dot memo BEFORE its own update
-           ,@(if sq
-                 (list `(vector-set! ,sq 0
-                          (+ (vector-ref ,sq 0)
-                             (+ (* (* ,(if (adds? op) 2.0 -2.0) ,d) (array-ref ,(memo (dots D)) ,@(cell js)))
-                                (* (* ,d ,d) (array-ref ,(kernel D (dots D)) ,@(cell (append js js))))))))
-                 '())
+           ;; the quadratic memos first: each reads its dot memo BEFORE that one's own update
+           ,@(for/list ([s sqs])
+               (define f (dots (car s) D))
+               `(vector-set! ,(cdr s) 0
+                  (+ (vector-ref ,(cdr s) 0)
+                     (+ (* (* ,(if (with-v? (square-sign (car s))) 2.0 -2.0) ,d) (array-ref ,(memo f) ,@(cell js)))
+                        (* (* ,d ,d) (array-ref ,(kernel D f) ,@(cell (append js js))))))))
            ;; an update of one row changes that row of the memo, for every coordinate
            ,@(for/list ([f families])
                (define ks (map (lambda (_) k2) (axes f)))
-               (range-fors ks (axes f) `(,sign ,(memo f) ,@(cell (append at ks)) (* (array-ref ,(kernel D f) ,@(cell (append js ks))) ,d))))))
+               (range-fors ks (axes f) `(,(if (with-v? (car (moves f))) 'array-inc! 'array-dec!) ,(memo f) ,@(cell (append at ks))
+                                         (* (array-ref ,(kernel D f) ,@(cell (append js ks))) ,d))))))
        (if (eq? d amount) `(begin ,@steps) `(let ((,d ,amount)) ,@steps)))
      (define maintained-sweep (rewritten sweep))
      ;; The kernel G[j, k] is the value at k of the family for the direction j: it has no V in it, and hoists
@@ -602,7 +799,7 @@
        (define (transposed? other)
          (match-define (list d2 f2 _) other)
          (and (= 2 (length at)) (equal? (axes f) (directions d2)) (equal? (axes f2) (directions d))
-              (comm-equal? (entry d f '%J '%K) (entry d2 f2 '%K '%J))))
+              (same-value? (entry d f '%J '%K) (entry d2 f2 '%K '%J))))
        (range-fors at (kernel-shape d f)
                    `(array-set! ,g ,@(cell at)
                                 ,(cond [(transposed? (list d f g)) (entry d f k2 k1)]
@@ -610,11 +807,15 @@
                                        [else (entry d f k1 k2)]))))
      ;; restoration: emitted only when someone can see V afterwards
      (define restoration
-       (for/list ([m moved])
-         (define d (car m))
-         (define js (at-direction d jj))
-         (define total (if matrix? `(array-ref ,(cdr m) ,@js ,@ts) `(vector-ref ,(cdr m) ,@(cell js))))
-         (range-fors (append js ts) (append (directions d) fixed) `(,(restoring d) ,v ,@ts ,(if (design-x d) `(scale ,total ,(direction d jj)) total)))))
+       (append
+        (if grown (list (range-fors ts fixed `(let ((,jj (array-ref ,grown ,@(cell ts)))) ,(change->form (change part 'mul v ts jj))))) '())
+        (for/list ([m moved])
+          (define d (car m))
+          (define js (at-direction d jj))
+          (define total (if matrix? `(array-ref ,(cdr m) ,@js ,@ts) `(vector-ref ,(cdr m) ,@(cell js))))
+          (define u (direction d jj))
+          (range-fors (append js ts) (append (directions d) fixed)
+                      (change->form (change part (if (adds? (restoring d)) 'inc 'dec) v ts (if (eq? u '%1) total `(scale ,total ,u))))))))
      ;; the value of the sweep is that of the block
      (define value (gensym 'value))
      (define own (remove-duplicates kernels #:key caddr))
@@ -622,11 +823,15 @@
      ;; the ones, where a kernel is made of them after all
      (define ones (if (null? (walk-collect (lambda (x) (eq? x '%1)) fills)) '() (list (gensym 'ones))))
      `(let (,@(for/list ([x ones]) `(,x (make-vector ,(design-length (car designs)) 1.0)))
-            ,@(if sq `((,sq (make-vector 1 0.0))) '())
+            ,@(for/list ([s sqs]) `(,(cdr s) (make-vector 1 0.0)))
+            ,@(if grown `((,grown (make-vector (* ,@(cells fixed)) 1.0))) '())
+            ,@(for/list ([r rests]) `(,(caddr r) (make-vector (* ,@(cells (axes (car r)))) 0.0)))
             ,@(for/list ([m moved]) `(,(cdr m) (make-vector (* ,@(cells (append (directions (car m)) fixed))) 0.0)))
             ,@(for/list ([k own]) `(,(caddr k) (make-vector (* ,@(cells (kernel-shape (car k) (cadr k)))) 0.0)))
             ,@(for/list ([m memos]) `(,(cdr m) (make-vector (* ,@(memo-shape (car m))) 0.0))))
         (with-arrays (,@(for/list ([x ones]) `(,x (,(design-length (car designs)))))
+                      ,@(if grown `((,grown ,(cells fixed))) '())
+                      ,@(for/list ([r rests]) `(,(caddr r) ,(cells (axes (car r)))))
                       ,@(for/list ([k own]) `(,(caddr k) ,(cells (kernel-shape (car k) (cadr k)))))
                       ,@(for/list ([m memos]) `(,(cdr m) ,(memo-shape (car m))))
                       ,@(if matrix? (for/list ([m moved]) `(,(cdr m) (,@(directions (car m)) ,@fixed))) '()))
@@ -636,8 +841,12 @@
               (define f (car m))
               (define ks (map (lambda (_) k1) (axes f)))
               (range-fors (append ts ks) (append fixed (axes f))
-                          `(array-set! ,(cdr m) ,@(cell (append ts ks)) ,(value-of f k1 (if matrix? `(,part ,v ,@ts) v)))))
-          ,@(if sq (list `(vector-set! ,sq 0 ,norm)) '())
+                          `(array-set! ,(cdr m) ,@(cell (append ts ks)) ,(value-of (family-term f) k1 (if matrix? `(,part ,v ,@ts) v)))))
+          ,@(for/list ([r rests])
+              (match-define (list f at-k z) r)
+              (define ks (map (lambda (_) k1) (axes f)))
+              (range-fors ks (axes f) `(array-set! ,z ,@(cell ks) ,(at-k k1))))
+          ,@(for/list ([s sqs]) `(vector-set! ,(cdr s) 0 ,(square-e (car s))))
           ,@(cond [(not (has-value? sweep)) `(,maintained-sweep ,@restoration 0)]
                   [(null? restoration) (list maintained-sweep)]
                   [else `((let ((,value ,maintained-sweep)) ,@restoration ,value))])))]

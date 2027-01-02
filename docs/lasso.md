@@ -258,10 +258,12 @@ the tree keeps that file beside the kernel, to read against the
 hand-written `lasso-cov.scm`.
 The derived form is not taken unconditionally.  It trades the
 residual, n cells (a row of X long), for the memo `c = X'r`, p cells,
-plus a p x p Gram built in O(np^2), and that pays only when p < n.
-The shapes come from the declaration: X is `(p n)`, so the derivation
-puts the derived body under `(if (< p n) ..)` and keeps the sweep as
-written in the else branch (`guard` in the log).  This is the rule of
+plus a p x p Gram built in O(np^2), and that pays only when p < n, and
+when there are rounds enough: the Gram is the work of p/2 of them.
+The shapes come from the declaration, X is `(p n)`, and the number of
+rounds from the loops, so the derivation puts the derived body under
+`(if (and (< p n) (< p (* 2 iters nlam))) ..)` and keeps the sweep as
+written in the else branch (`guard` in the log).  Its first half is the rule of
 scikit-learn's `precompute='auto'` (Gram when `n_samples >
 n_features`), derived from the plain coordinate descent rather than
 written by hand; `probe/derive-lasso-wide.scm` (p > n) checks the

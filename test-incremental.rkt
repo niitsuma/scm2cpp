@@ -71,9 +71,46 @@
                (cons '(array-reduce + 0.0 (sub V 0 2 0 2))        1)
                (cons '(array-reduce + 0.0 (slice V 0 2))          1)
                (cons '(array-reduce * 1.0 (slice V 0 2))          'nl)
-               (cons '(array-reduce max 0.0 w)                    0))])
+               (cons '(array-reduce max 0.0 w)                    0)
+               ;; what has V in some of its terms only, a line but not through 0, counts under a sum; what is
+               ;; divided counts before it is added up
+               (cons '(- w V)                                     'affine)
+               (cons '(* 2.0 (- w V))                             'affine)
+               (cons '(* (- w V) V)                               'nl)
+               (cons '(array-sum (* (row x j) (- w V)))           1)
+               (cons '(array-sum (/ (* (row x j) V) w))           1)
+               (cons '(array-sum (/ (- w V) w))                   1)
+               (cons '(array-sum (/ w V))                         'nl)
+               (cons '(/ (array-sum V) 2.0)                       'nl))])
   (unless (equal? (degree (car c) 'V) (cdr c))
     (printf "NG: degree misjudged ~s\n" (car c)) (exit 1)))
+
+;; what a context moves by, and whether it moves with V or against it
+(for ([c '(((array-sum (* (row x j) V))             (1 . (array-sum (* (row x j) V))))
+           ((array-sum (* (row x j) (- w V)))       (-1 . (array-sum (* (row x j) V))))
+           ((array-sum (* (+ V 1.0) (row x j)))     (1 . (array-sum (* V (row x j)))))
+           ((array-sum (* w (- (- w V))))           (1 . (array-sum (* w V))))
+           ((array-sum (- w (/ V w) V))             (-1 . (array-sum (+ (/ V w) V))))
+           ((array-sum (- (* w V) (+ 1.0 V)))       (1 . (array-sum (- (* w V) V)))))])
+  (unless (equal? (linear-part (car c) 'V) (cadr c))
+    (printf "NG: the linear part of ~s: ~s\n" (car c) (linear-part (car c) 'V)) (exit 1)))
+
+;; .. and what it is where V is 0, which stays when V is scaled
+(for ([c '(((array-sum (* (row x j) V))             #f)
+           ((array-sum (* (row x j) (- w V)))       (array-sum (* (row x j) w)))
+           ((array-sum (* (row x j) (- V w)))       (array-sum (* (row x j) (* -1.0 w))))
+           ((array-sum (* (+ V 1.0) (row x j)))     (array-sum (* 1.0 (row x j))))
+           ((array-sum (- w (/ V w) V u))           (array-sum (- w u)))
+           ((array-sum (- V u w))                   (array-sum (* -1.0 (+ u w))))
+           ((array-sum (scale 2.0 (- (- w V))))     (array-sum (scale 2.0 (* -1.0 w))))
+           ((array-dot (slice (+ V w) 0 k) u)       (array-dot (slice w 0 k) u))
+           ((array-sum (* u (slice V 0 k)))         #f)
+           ((range-sum (i n) (* (vector-ref u i) (- (vector-ref V i) (vector-ref w i)))) (range-sum (i n) (* (vector-ref u i) (* -1.0 (vector-ref w i)))))
+           ((array-reduce + 0.0 (- w V))            (array-reduce + 0.0 w))
+           ((array-sum (* (row V t) u))             #f))])
+  (unless (memv (degree (car c) 'V) '(1 affine)) (printf "NG: ~s has no terms of degree one\n" (car c)) (exit 1))
+  (unless (equal? (rest-part (car c) 'V) (cadr c))
+    (printf "NG: the part of ~s without V: ~s\n" (car c) (rest-part (car c) 'V)) (exit 1)))
 
 ;; the coordinates: what a range-for binds, over one extent that stays as it
 ;; is, and that means nothing else anywhere in the block
@@ -101,8 +138,10 @@
            ,@more
            (vector-set! beta j bnew)
            ,update)))))
-(define shapes '((x (p n)) (a (p n)) (g (p p)) (resid (n)) (beta (p)) (w (n))))
-(define (derives? . how) (and (incrementalize (keyword-apply sweep-with (map car how) (map cadr how) '()) 'resid shapes) #t))
+(define shapes '((x (p n)) (a (p n)) (g (p p)) (resid (n)) (beta (p)) (mean (p)) (w (n))))
+(define (derives? [how '()])            ; the keywords, by the alphabet, each with what it gives
+  (define given (for/list ([g (in-slice 2 how)]) g))
+  (and (incrementalize (keyword-apply sweep-with (map car given) (map cadr given) '()) 'resid shapes) #t))
 (unless (derives?) (printf "NG: the plain sweep is refused\n") (exit 1))
 (for ([how '((#:more ((vector-set! resid 0 1.0)))                       ; resid is changed in another way
              (#:more ((array-dec! resid (scale 0.5 (row g j)))))         ; .. along directions of another length
@@ -110,14 +149,24 @@
              (#:more ((set! p (- p 1))))                                 ; the number of directions does
              (#:over q)                                                  ; the sweep has another one than x
              (#:over (- q 1))
-             (#:more ((array-dec! resid (scale 0.5 resid))))             ; along itself
+             (#:more ((array-mul! resid w)))                             ; by more than one number
+             (#:more ((array-mul! resid (vector-ref resid 0))))          ; by an element: the memo would be resid
+             (#:more ((array-set! resid w)))                             ; all of it
+             ;; || w - resid ||^2 asks for more than itself once resid is multiplied
+             (#:context (* (array-sum (* (row x j) resid)) (array-sum (* (- w resid) (- w resid)))) #:more ((array-mul! resid 0.5)))
+             (#:more ((array-set! resid (+ resid (* resid w)))))         ; each element by another number
              (#:more ((array-dec! resid (scale 0.5 w)) (vector-set! w 0 1.0))) ; .. a vector that changes
              (#:more ((array-dec! resid (scale 0.5 u))))                 ; .. one of no known shape
              (#:more ((array-dec! resid (vector-ref resid 0))))          ; by an element: the memo would be resid
              (#:update (array-dec! resid (scale (- bnew old) (row unknown j)))) ; a matrix of no known shape
              (#:context (vector-ref resid j))                            ; one element: the memo would be resid
              (#:context (+ (vector-ref beta j) (array-sum (* (row x j) resid)) (vector-ref resid 0)))
-             (#:context (array-sum (* (row x j) (* resid resid)))))])    ; not linear
+             (#:context (array-sum (* (row x j) (* resid resid))))       ; not linear
+             (#:context (array-sum (* (row x j) (* w resid))) #:more ((vector-set! w 0 1.0)))    ; weights that change
+             (#:context (array-sum (* (- (row x j) (vector-ref beta j)) resid)))                 ; means that do
+             (#:context (array-sum (/ (row x j) (+ resid 2.0))))
+             (#:update (array-dec! resid (scale (- bnew old) (* (row x j) resid))))
+             (#:update (array-dec! resid (scale (- bnew old) (* (row x j) (row g j))))))]) ; of another length
   (when (derives? how)
     (printf "NG: a sweep with ~s is derived\n" how) (exit 1)))
 ;; ... while these go through: the context is what is linear, however it is used
@@ -133,6 +182,25 @@
              (#:more ((array-dec! resid (scale 0.5 w))))                 ; along a vector that stays as it is
              (#:more ((array-dec! resid (* 0.125 (array-sum resid)))))   ; the same for all elements: an intercept
              (#:more ((array-inc! resid old)))
+             ;; all of it times one number, which may be asked from it; the same with a step, or several, in one
+             (#:more ((array-mul! resid 0.5)))
+             (#:more ((array-div! resid (+ 1.0 (array-sum (* resid resid))))))
+             (#:context (array-sum (* (row x j) (- w resid))) #:more ((array-mul! resid (array-sum (* (row x j) resid)))))
+             (#:context (* (array-sum (* (row x j) resid)) (array-sum (* (- w resid) (- w resid)))))
+             (#:more ((array-dec! resid (scale 0.5 resid))))
+             (#:more ((array-set! resid (- w resid))))
+             (#:more ((array-set! resid (- (scale 0.5 resid) (scale old (row a j)) (* 0.25 old)))))
+             (#:more ((array-dec! resid (scale 0.5 (- (scale lam resid) (+ (row x j) (row a 0)))))))
+             ;; with weights, in the product, in the update, in both; divided; what is not in them; with means
+             (#:context (array-sum (* (* w (row x j)) resid)))
+             (#:context (array-sum (/ (* (row x j) resid) w)))
+             (#:context (array-sum (* (row x j) (* w (- w resid)))))
+             (#:context (array-sum (* (- (row x j) (vector-ref mean j)) resid)) #:more ((array-set! a j 0 old)))
+             (#:context (* (array-sum (* (row x j) resid)) (array-sum (* w (* resid resid)))))
+             (#:update (array-dec! resid (scale (- bnew old) (* w (row x j)))))
+             (#:update (array-dec! resid (* (row x j) (/ (- bnew old) w))))
+             (#:update (array-dec! resid (* (- (row x j) (vector-ref mean j)) (- bnew old))))
+             (#:context (array-sum (* (* w (row x j)) resid)) #:update (array-inc! resid (* (- old bnew) (* (row x j) w))))
              (#:more ((array-dec! resid (scale (array-sum (* (row x j) resid)) (row x j))))) ; by what it is itself
              (#:more ((let ((k (vector-ref w j))) (display (array-sum (* (row x k) resid)))))))]) ; an index from a table
   (unless (derives? how) (printf "NG: a sweep with ~s is refused\n" how) (exit 1)))
@@ -215,6 +283,32 @@
                            [_ #f]))
                        d)))
     (printf "NG: matrix shape does not restore the residual rows\n") (exit 1)))
+;; A row of it may be multiplied by a number, or all of it; not a column, nor a row by another number for each element
+(for ([c '((#t (row-mul! resid t 0.5)) (#t (row-div! resid t 2.0)) (#t (array-mul! resid lam)) (#t (row-set! resid t (- (scale 0.5 (row resid t)) (scale old (row x j)))))
+           (#f (col-mul! resid j 0.5)) (#f (col-mul! resid t 0.5)) (#f (row-mul! resid t (row x j))) (#f (array-mul! resid resid)) (#f (row-set! resid t (row x j))))])
+  (define sweep (let add ([e msweep]) (match e [`(row-dec! . ,_) `(begin ,(cadr c) ,e)] [(? list?) (map add e)] [_ e])))
+  (unless (eq? (car c) (and (incrementalize sweep 'resid mdims) #t))
+    (printf "NG: the sweep of a matrix with ~s is ~a\n" (cadr c) (if (car c) "refused" "derived")) (exit 1)))
+;; One task alone, number T: its row is a vector, and so is all that is made for it, not a table with a row for each of
+;; the tasks.  The weights of that row are read before the loops only if they have a round: else there may be no such row.
+(let ()
+  (define (sweep-of context more)
+    `(range-for (sweep iters)
+       (range-for (j p)
+         (let ((old (vector-ref beta j)) (rho ,context))
+           (let ((bnew (+ old (* 0.25 rho))))
+             (vector-set! beta j bnew)
+             ,@more
+             (row-dec! resid t (scale (- bnew old) (row x j))))))))
+  (for ([c `(((array-sum (* (row x j) (row resid t))) () () #t)
+             ((array-sum (* (* (row w t) (row x j)) (row resid t))) () ((< 0 iters)) #t)
+             ((array-sum (* (* (row w t) (row x j)) (row resid t))) ((row-dec! resid s (scale 0.5 (row x j)))) ((< 0 iters)) #f))])
+    (match-define (list context more wanted one?) c)
+    (define tests '())
+    (define new (incrementalize (sweep-of context more) 'resid (append '((w (T n)) (beta (p))) mdims) #:only-if (lambda (ts) (set! tests ts))))
+    (define rows (length (walk-collect (lambda (x) (eq? x 'T)) new)))
+    (unless (and new (equal? tests wanted) (eq? one? (zero? rows)))
+      (printf "NG: one row of a matrix, ~s: tests ~s, ~a tables with all the rows\n" context tests rows) (exit 1))))
 
 (define (mprogram body)
   `((define (soft-threshold z g)
@@ -282,13 +376,27 @@
                              (incrementalize '(range-for (t iters) (array-dec! resid (* 0.5 (array-sum (slice resid 0 2))))) 'resid '((resid (n))))))
   (printf "NG: a part of the ones\n") (exit 1))
 
+;; weights of the elements: in the product, divided, in the update, in the sum of squares, and the sum of what is missing
+(define sweep-weighted
+  '(range-for (sweep iters)
+     (range-for (j p)
+       (let ((old (vector-ref beta j))
+             (rho (array-sum (/ (* (row x j) resid) w)))
+             (missing (array-sum (* (row x j) (- w resid))))
+             (rss (array-sum (* w (* resid resid)))))
+         (let ((bnew (+ old (* 0.03125 (- rho missing)) (* 0.0078125 rss))))
+           (vector-set! beta j bnew)
+           (array-dec! resid (scale (- bnew old) (* w (row x j)))))))))
+(define derived-weighted (incrementalize sweep-weighted 'resid (append '((resid (n)) (w (n))) dims)))
+(unless derived-weighted (printf "NG: a sweep with weights refused\n") (exit 1))
+
 (define (program body)
   `((define (soft-threshold z g)
       (cond ((> z g) (- z g))
             ((< z (- 0.0 g)) (+ z g))
             (else 0.0)))
-    (define (lasso x beta resid xnorm lam iters n p)
-      (with-arrays ((x (p n)) (resid (n)))
+    (define (lasso x beta resid xnorm lam iters n p w)
+      (with-arrays ((x (p n)) (resid (n)) (w (n)))
         ,@body
         0))
     (define (main)
@@ -299,8 +407,9 @@
             (beta (vector 0.0 0.0 0.0))
             (resid (vector 3.0 1.0 2.0 0.0))
             (xnorm (vector 4.0 4.0 4.0))
+            (w (vector 1.0 0.25 2.0 0.5))
             (lam 0.25))
-        (lasso x beta resid xnorm lam iters n p)
+        (lasso x beta resid xnorm lam iters n p w)
         (do ((j 0 (+ j 1))) ((= j p))
           (display (vector-ref beta j)) (display " "))
         (do ((i 0 (+ i 1))) ((= i n))
@@ -314,6 +423,8 @@
 (define rss-derived (program (list derived-rss)))
 (define icpt-naive (program (list sweep-icpt)))
 (define icpt-derived (program (list derived-icpt)))
+(define weighted-naive (program (list sweep-weighted)))
+(define weighted-derived (program (list derived-weighted)))
 
 ;; the kernel is read by row: its first index is the direction of the update, and the
 ;; second the coordinate of the context, which is where a context along another matrix has its own
@@ -362,6 +473,8 @@
 (define b4 (run-oracle rss-derived))
 (define a5 (run-oracle icpt-naive))
 (define b5 (run-oracle icpt-derived))
+(define a6 (run-oracle weighted-naive))
+(define b6 (run-oracle weighted-derived))
 ;; (squares of squares: more digits than a number has)
 (define (as-near? a b)
   (define-values (xs ys) (values (map string->number (string-split a)) (map string->number (string-split b))))
@@ -393,6 +506,9 @@
   [(not (as-near? a5 b5))
    (printf "NG: the outputs with an intercept differ\n  naive:   ~a  derived: ~a"
            a5 b5) (exit 1)]
+  [(not (as-near? a6 b6))
+   (printf "NG: the outputs with weights differ\n  naive:   ~a  derived: ~a"
+           a6 b6) (exit 1)]
   [(not gram-hoisted?)
    (printf "NG: no hoisted Gram kernel in the derived program\n") (exit 1)]
   [(not sweep-free-of-resid?)

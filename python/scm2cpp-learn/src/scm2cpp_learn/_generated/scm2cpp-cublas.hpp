@@ -178,6 +178,35 @@ inline void blas_syrk(Y& y, const device_matrix& a, double alpha, double beta,
       y[i * M + j] = y[j * M + i];
 }
 
+// y (m x n host) = alpha op(a) diag(w) op(b) + beta y, w (host) having one weight
+// for each of the k terms: dgemm with a copy of a that has them (ddgmm), or, where
+// b is a itself, dsyrkx, which is for the product of a matrix and a scaled copy of
+// it: one triangle, half the work
+template <class Y, class W>
+inline void blas_gemm_weighted(Y& y, const device_matrix& a, const W& w, const device_matrix& b,
+                               double alpha, double beta, int ta, int tb, int m, int n, int k) {
+  if (cublas_no_terms(y, beta, (size_t)m * n, k)) return;
+  const device_buffer dw = to_device(w, k);
+  device_buffer wa((size_t)m * k);
+  cublas_check(ta ? cublasDdgmm(cublas_handle(), CUBLAS_SIDE_RIGHT, m, k, a.get(), m, dw.get(), 1, wa.get(), m)
+                  : cublasDdgmm(cublas_handle(), CUBLAS_SIDE_LEFT, k, m, a.get(), k, dw.get(), 1, wa.get(), k),
+               "cublasDdgmm");
+  const bool gram = a.get() == b.get() && m == n && !ta == !!tb && (beta == 0.0 || cublas_symmetric(y, m));
+  if (!gram) {
+    blas_gemm(y, device_matrix(wa, m, k), b, alpha, beta, ta, tb, m, n, k);
+    return;
+  }
+  const size_t M = m;
+  device_buffer dy = beta != 0.0 ? to_device(y, M * M) : device_buffer(M * M);
+  cublas_check(cublasDsyrkx(cublas_handle(), CUBLAS_FILL_MODE_UPPER, ta ? CUBLAS_OP_N : CUBLAS_OP_T, m, k,
+                            &alpha, wa.get(), ta ? m : k, a.get(), ta ? m : k, &beta, dy.get(), m),
+               "cublasDsyrkx");
+  dy.download(y);
+  for (size_t i = 0; i < M; ++i)
+    for (size_t j = i + 1; j < M; ++j)
+      y[i * M + j] = y[j * M + i];
+}
+
 }  // namespace scm2cpp
 
 #endif
