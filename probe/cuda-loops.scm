@@ -124,6 +124,24 @@
     (vector-set! y i (+ (* 100.0 (max 1.0 (vector-ref x i))) (* 10.0 (min (vector-ref x i) 2.0)) (max (vector-ref x i) (vector-ref y i))))))
 (define (largest x n)
   (let ((m 0.5)) (do ((i 0 (+ i 1))) ((= i n) m) (set! m (max m (vector-ref x i))))))
+;; in a kernel, the numbers that no digits are written for
+(define (unwritten! w v n)
+  (do ((i 0 (+ i 1))) ((= i n))
+    (vector-set! w i (if (< (vector-ref v i) 1.0) +inf.0 (if (< (vector-ref v i) 2.0) -inf.0 +nan.0)))))
+(define (kinds! k w n)
+  (do ((i 0 (+ i 1))) ((= i n))
+    (vector-set! k i (cond ((eqv? (vector-ref w i) +nan.0) 3) ((= (vector-ref w i) +inf.0) 1) ((> (vector-ref w i) -inf.0) 0) (else 2)))))
+(define (least v n)
+  (let ((m +inf.0)) (do ((i 0 (+ i 1))) ((= i n) m) (if (< (vector-ref v i) m) (set! m (vector-ref v i))))))
+;; a function within one of the same name, in a block with a second y: nvcc wrote the first y as ::g_fn::y
+(define (within x0 w)
+  (let ((y (* 2.0 x0)))
+    (define (g x)
+      (let ((q (* x y)))
+        (define (g z) (+ z x (vector-ref w 0)))
+        (let ((r (+ q (g 0.5))))
+          (let ((y (* 0.5 r))) (+ r y)))))
+    (+ (g x0) (g 1.0))))
 ;; modulo by a constant on the device; a let inside a kernel's
 ;; expression; an array of 64-bit elements
 (define (wrap! k n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! k i (modulo (- 0 i) 7))))
@@ -154,6 +172,9 @@
     (clipped! w v n)
     (do ((i 30 (+ i 1))) ((= i 46)) (display (vector-ref w i)) (display " "))
     (vector-set! v 40 9.75) (display (largest v n)) (newline)
+    (unwritten! w v n) (kinds! k w n)
+    (do ((i 36 (+ i 1))) ((= i 52)) (display (vector-ref k i)) (display " "))
+    (display (least v n)) (display " ") (display (within 1.5 (vector 0.25 1.0))) (newline)
     0))
 
 (define (main)

@@ -187,8 +187,10 @@ files_doc() {
 # The examples that were comments in scm2cpp-match.scm are its test
 # submodule now (sexp-free-var, the Newton sqrt program, an annotated
 # one-liner); a translation never instantiates it.
+# It makes some 300 translations in one process, which may have 256 files
+# open: one that leaves its files open is noticed on every machine.
 match_unit() {
-    if raco test scm2cpp-match.scm >"$work/match.log" 2>&1; then
+    if (ulimit -Sn 256; raco test scm2cpp-match.scm) >"$work/match.log" 2>&1; then
         passed "match-unit"
     else
         failed match-unit "$(grep -m1 -A3 '^FAILURE' "$work/match.log" | tail -1)"
@@ -787,7 +789,7 @@ kernel sparse "plain omp"             # A'A from CSR and CSC in blocks of rows, 
 kernel dtw plain                      # dynamic time warping: the cost matrix whole and packed over a window, the
                                       # warp path, the window of the multi-grid solver; each line is what the
                                       # dtw of the darts library gives
-kernel moving-averages "plain omp"    # what scm2cpp-tfs does with a series: Gram matrix, products with the target
+kernel moving-averages "plain omp cuda"   # what scm2cpp-tfs does with a series: Gram matrix, products with the target
                                       # and fitted values of a design of moving averages, rolling sum, deviation,
                                       # minimum and maximum, each against its definition, for prices, for values
                                       # of 2^40 in front of the windows or among them, and for a NaN

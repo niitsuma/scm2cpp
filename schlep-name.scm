@@ -312,7 +312,8 @@
 (define c-library-names
   '("rand" "srand" "time" "clock" "malloc" "calloc" "realloc" "free"
     "printf" "puts" "putchar" "getchar"
-    "assert" "errno" "offsetof" "EOF" "NULL" "NAN" "INFINITY" "BUFSIZ" "RAND_MAX" "EDOM" "ERANGE" "M_PI" "M_E"
+    "assert" "errno" "offsetof" "EOF" "NULL" "NAN" "INFINITY" "HUGE_VAL" "BUFSIZ" "RAND_MAX" "EDOM" "ERANGE" "EXIT_SUCCESS" "EXIT_FAILURE"
+    "M_PI" "M_PI_2" "M_PI_4" "M_1_PI" "M_2_PI" "M_2_SQRTPI" "M_SQRT2" "M_SQRT1_2" "M_E" "M_LN2" "M_LN10" "M_LOG2E" "M_LOG10E"
     "CHAR_BIT" "INT_MAX" "INT_MIN" "LONG_MAX" "LONG_MIN" "FLT_MAX" "FLT_MIN" "FLT_EPSILON" "DBL_MAX" "DBL_MIN" "DBL_EPSILON"))
 
 ;; What the headers of the generated code have at global scope: the functions of

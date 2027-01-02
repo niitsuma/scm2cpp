@@ -47,8 +47,9 @@
 ;; ... of vectors of two element types: a template
 (define (fill v w k) (vector-set! v k (vector-ref w 0)) (+ (end v) (vector-ref v 1)))
 ;; ... and of C, functions and variables of the top level, one the value of a
-;; loop: close was the one that takes a file, assert and NAN are macros
+;; loop: close was the one that takes a file, assert, NAN and M_PI_2 are macros
 (define gamma 0.5)
+(define M_PI_2 1.5)
 (define index (vector 3 1 2))
 (define remainder-of (let y1 ((i 0)) (if (< (* i i) 10) (y1 (+ i 1)) i)))
 (define (random k) (vector-ref index k))
@@ -69,7 +70,7 @@
     (display (swap a b)) (display " ") (display (vector-ref a 0)) (display " ") (display (fill a b 1)) (display " ") (display (fill i j 1)) (newline)
     (vector-set! index 0 5) (set! gamma (* gamma 2.5)) (display gamma) (display " ") (display (random 0)) (display " ") (display remainder-of) (display " ")
     (display (close 3)) (display " ") (display (by-twos close 3)) (display " ") (display (assert (> gamma 1.0) (close 5))) (display " ")
-    (display (let ((NAN 2) (std (std (vector 1.0 4.0 7.0)))) (* NAN std std))) (display " ") (display (angle 0.0 1.5)) (display " ") (display found-at) (display " ") (display sum-of) (newline)))
+    (display (let ((NAN 2) (std (std (vector 1.0 4.0 7.0)))) (* NAN std std))) (display " ") (display (angle 0.0 1.5)) (display " ") (display found-at) (display " ") (display sum-of) (display " ") (display (* 4 M_PI_2)) (newline)))
 (define (main)
   (display (map (lambda (x) (* x x)) 3)) (display " ") (display (error 21)) (newline)
   (display (total (vector 1.0 2.0 3.5) 3)) (display " ") (display calls) (newline)
