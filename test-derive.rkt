@@ -33,6 +33,18 @@
   (unless (equal? log '(precompute (< 0 iters)))
     (printf "NG: a row that nobody declared is read before the sweeps: ~s\n" log) (exit 1)))
 
+;; a sweep that makes its tables anew once in a while has steps of the scratch in it, and products with it: it is not
+;; differenced again
+(let-values ([(out log) (derive-fixpoint/log '((range-for (sweep iters)
+                                                 (range-for (j p)
+                                                   (let ((d (* 0.1 (array-sum (* (row x j) resid)))))
+                                                     (vector-set! beta j (+ (vector-ref beta j) d))
+                                                     (array-dec! resid (scale d (row x j)))))
+                                                 (array-div! resid (sqrt (array-sum (* resid resid))))))
+                                             'resid 'beta #:dims dims #:extents exts)])
+  (unless (and (equal? log '(differencing (pays (< p nobs)))) (= 1 (length (walk-collect (lambda (e) (and (pair? e) (eq? (car e) '%anew))) out))))
+    (printf "NG: a sweep that makes its tables anew: ~s\n" log) (exit 1)))
+
 (define stmts
   '((range-for (w p)
       (range-for (i nobs)

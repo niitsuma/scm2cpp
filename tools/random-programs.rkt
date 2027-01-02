@@ -1227,7 +1227,7 @@
 ;; hold reals.
 (define (with-whole-numbers p)
   (cond [(pair? p) (cons (with-whole-numbers (car p)) (with-whole-numbers (cdr p)))]
-        [(and (flonum? p) (= p (floor p)) (chance 0.5)) (inexact->exact p)]
+        [(and (flonum? p) (< (abs p) 1e15) (= p (floor p)) (chance 0.5)) (inexact->exact p)]
         [else p]))
 
 ;;;; ---- one program from the kind and the seed ----

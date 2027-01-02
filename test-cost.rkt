@@ -54,6 +54,11 @@
                (outgrows? (cost gram #t) (cost pass #t)) (not (outgrows? (cost gram #t) (cost until #t))))
     (printf "NG: the rounds of a loop until something holds\n") (exit 1)))
 
+;; tables that are made anew once in a while are not the work of a round (rewrite-incremental.scm)
+(let ([cost (lambda (s) (program-cost `((range-for (t m) (if (> e 1.0) ,s 0))) '((x (p n))) '((r . n))))])
+  (unless (equal? (cost '(%anew r (range-for (j p) (array-dec! r (scale 2.0 (row x j)))))) (cost 0))
+    (printf "NG: the cost of tables made anew\n") (exit 1)))
+
 ;; counting: a fold inside a loop costs extent times length, and an
 ;; allocation costs its size
 (define prog

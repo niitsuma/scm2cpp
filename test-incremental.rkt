@@ -204,6 +204,27 @@
              (#:more ((array-dec! resid (scale (array-sum (* (row x j) resid)) (row x j))))) ; by what it is itself
              (#:more ((let ((k (vector-ref w j))) (display (array-sum (* (row x k) resid)))))))]) ; an index from a table
   (unless (derives? how) (printf "NG: a sweep with ~s is refused\n" how) (exit 1)))
+;; An error that rounding has made in a table may come to more beside what is right, by a factor that may be more than 1, and in
+;; a sum of squares that gets small.  There, and nowhere else, the tables are made anew once in a while: in how many places?
+(define (made-anew how)
+  (define given (for/list ([g (in-slice 2 how)]) g))
+  (length (walk-collect (lambda (e) (match e [`(%anew resid . ,_) #t] [_ #f]))
+                        (incrementalize (keyword-apply sweep-with (map car given) (map cadr given) '()) 'resid shapes))))
+(for ([c '((()                                                          0)
+           ((#:more ((array-mul! resid 0.5)))                           0)
+           ((#:more ((array-mul! resid -1.0)))                          0)
+           ((#:more ((array-div! resid 2)))                             0)
+           ((#:more ((array-mul! resid 1.5)))                           1)
+           ((#:more ((array-div! resid 0.5)))                           1)
+           ((#:more ((array-mul! resid 0.5) (array-mul! resid old)))    1)
+           ;; at each step; a factor makes the most that the sum has been larger, too
+           ((#:context (* (array-sum (* (row x j) resid)) (array-dot resid resid))) 1)
+           ((#:context (* (array-sum (* (row x j) resid)) (array-dot resid resid)) #:more ((array-mul! resid old))) 1)
+           ((#:context (* (array-sum (* (row x j) resid)) (array-dot resid resid)) #:more ((array-dec! resid (scale 0.5 w)))) 2)
+           ;; weights may be 0: the sum does not say how large resid is
+           ((#:context (* (array-sum (* (row x j) resid)) (array-sum (* w resid resid))) #:more ((array-mul! resid old))) 2))])
+  (unless (= (made-anew (car c)) (cadr c))
+    (printf "NG: with ~s the tables are made anew in ~s places\n" (car c) (made-anew (car c))) (exit 1)))
 ;; Under a test nothing says that the elements of the context are there for
 ;; every direction, unless the shapes do; elsewhere they are if a first round
 ;; of the sweeps reads them.

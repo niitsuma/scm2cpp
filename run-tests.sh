@@ -278,6 +278,7 @@ probe/array-fold.scm
 probe/matmul.scm
 probe/range-fold.scm
 probe/range-fold-spellings.scm
+probe/range-fold-digits.scm
 probe/let-widen.scm
 probe/row-binding.scm
 probe/row-index.scm
@@ -527,6 +528,12 @@ if [ "$PART" != 2 ]; then
     # two axes, and TRIANGLE, an inner range that depends on the outer
     # counter, stay loops.  Both outputs must be the oracle's.
     programs "-plain" "--plain" "" probe/range-fold-spellings.scm
+    # probe/range-fold-digits.scm: windows, boxes and cubes of numbers of
+    # which one or two are a NaN, an infinity, 1e18 or 1e308.  Behind such
+    # a one the table has no digits for the sum of the others, and the
+    # loops must add it up.
+    programs "-plain" "--plain" "" probe/range-fold-digits.scm
+    late range-fold-digits range_folds range-fold-digits range-fold-digits 4
     # The same two under -P omp (compiled without -fopenmp, so the
     # directives are inert): the tables' nested fills must take the table's
     # element type there too -- a double table's rows came out as
@@ -546,7 +553,7 @@ if [ "$PART" != 2 ]; then
     else
         job device-modes-thrust skipped "device-modes-thrust (the compiler has no such back end)"
     fi
-    programs "-omp" "-P omp" "" probe/range-fold-spellings.scm
+    programs "-omp" "-P omp" "" probe/range-fold-spellings.scm probe/range-fold-digits.scm
     late range-fold-spellings range_folds range-fold-spellings range-fold-spellings 8
     job expansion-error expansion_error
 fi
@@ -612,6 +619,10 @@ kernel_round() {   # one round of kernel_rounds, whose variables it reads; $why 
     else
         g++ $CXXFLAGS $ccflags -o "$f.exe" "$f.cpp" $libs
     fi >"$f.cc.log" 2>&1 || { why=$(grep -m1 error "$f.cc.log"); return 1; }
+    # nvcc only warns of this, and the kernel leaves out what it was to do.  (The members of a struct that C++ makes
+    # itself, and a function that is marked for both sides and called on one, may do that.)
+    need "a kernel calls what the host alone has" \
+         none -E 'calling a .*__host__ function.* from a .*(__global__ function|function\("scm2cpp::[a-z0-9_]*(<[^:]*>)? *"\))' "$f.cc.log" || return
     SCM2CPP_CUDA_MIN=1 OMP_NUM_THREADS=4 $device timeout 120 "$f.exe" >"$f.out" 2>&1 \
         || { why="the program failed: $(tail -1 "$f.out")"; return 1; }
     if [ $probe = lars ]; then
@@ -648,14 +659,17 @@ kernel_shows() {   # what the translator's log and the C++ must show
         derive-spellings)
             [ $round = plain ] || need "a spelling is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = 12 ] || return;;
         matmul|derive-products)
-            case $probe-$round in matmul-derive) n=26;; *-derive) n=19;; *-omp) n=20;; *) n=0;; esac
+            case $probe-$round in matmul-derive) n=26;; *-derive) n=21;; *-omp) n=22;; *) n=0;; esac
             need "other products are calls of scm2cpp-loops.hpp" [ "$(grep -o 'scm2cpp::loops::' "$f.hpp" | wc -l)" = $n ] || return;;
         derive-sweeps)
             [ $round = plain ] || need "a sweep is not derived" [ "$(grep '^derive: ' "$f.log" | grep -o differencing | wc -l)" = 9 ] || return
             [ $round = plain ] || need "a table is made again" [ "$(grep -c '^derive: \(path\|halved\): .* precompute merge ' "$f.log")" = 2 ] || return;;
-        derive-steps|derive-weights|derive-scaled)
-            case $probe in derive-steps) n=8;; derive-weights) n=9;; *) n=7;; esac
-            [ $round = plain ] || need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = $n ] || return;;
+        derive-steps|derive-weights|derive-scaled|derive-digits|derive-operands)
+            case $probe in derive-steps|derive-operands) n=8;; derive-weights) n=9;; *) n=7;; esac
+            [ $round = plain ] && return
+            need "a descent is not derived" [ "$(grep -c '^derive: .* differencing ' "$f.log")" = $n ] || return
+            [ $probe != derive-operands ] || need "a product is not one call" \
+                [ "$(grep -oE 'scm2cpp::(loops::|blas_)(gemm|gemv|syrk)\(' "$f.hpp" | wc -l)" = 25 ] || return;;
         changepoint)
             n=5; [ $round = tables ] || n=0
             need "the sums are not table reads under -I alone" [ "$(grep -c '^range-fold: ' "$f.log")" = $n ] || return;;
@@ -808,6 +822,13 @@ kernel derive-weights "plain derive blas cublas" 'in-product: raise differencing
 # All of the scratch times a number, by itself or in one statement with a step: weights that decay, a step back
 # into a ball, a gradient that has the vector itself in it.
 kernel derive-scaled "plain derive blas cublas" 'by-margins: raise differencing matmul guard$'
+# Many rounds in which a vector is given back the length that the steps take from it, or the residual goes to 0: what
+# rounding leaves in a table would be all of it in the end, were the tables not made anew in between.
+kernel derive-digits "plain derive blas cublas" 'of-length-1: raise differencing matmul guard$'
+# Along rows that are made of others: without their means and over their deviations, squared, the difference of
+# two; for several targets, or with means that are others in every outer round.  Each is written down in a table,
+# and no product stays a nest of loops: 25 calls in eight functions.
+kernel derive-operands "plain derive omp blas cublas" 'standardised: raise differencing precompute merge operand matmul guard$'
 
 # ---- the -M wrappers, from Python ----
 # The Python path runs where numpy is: the moving-average covariance

@@ -24,10 +24,10 @@
 ;;;; order, (+ x acc) and a program's own macros over these forms are the
 ;;;; same fold.  When the array is not written in a loop around the fold, the
 ;;;; fold is a read of one table: T, the folds from the origin, formed once
-;;;; before the loop, and the box's fold by inclusion-exclusion over its
-;;;; 2^k corners, k the rank -- for k = 2,
+;;;; before the loop, and the box's fold a difference along one axis after
+;;;; the other, of its 2^k corners, k the rank -- for k = 2,
 ;;;;
-;;;;   (SUB (ADD T[R1][C1] T[R0][C0]) (ADD T[R0][C1] T[R1][C0]))
+;;;;   (SUB (SUB T[R1][C1] T[R1][C0]) (SUB T[R0][C1] T[R0][C0]))
 ;;;;
 ;;;; which needs the subtraction: the fold must be a group's, not merely a
 ;;;; monoid's.  Which adds are: + (with 0 or 0.0), and a function of the
@@ -73,7 +73,9 @@
 ;;;; The read is guarded: a box outside the table (or a range with lo >
 ;;;; hi, which the loops fold to Z) takes the loops as written, so the
 ;;;; table's extents -- the shortest row at each depth -- never change
-;;;; what a ragged array folds to.  What the table changes is the order
+;;;; what a ragged array folds to.  So does a box of which the table has
+;;;; not digits enough, behind a NaN or a number beside which the others are
+;;;; nothing (see "digits" below).  What the table changes is the order
 ;;;; of the additions: exact for integers, rounding-level for doubles.
 
 (require racket/match
@@ -296,39 +298,31 @@
 
 ;; ---- groups ----
 
-;; The subtraction of ADD with zero Z, as (values SUB new-defs), or (values
-;; #f '()).  DEFS: name -> define form.
-(define (group-sub add z defs)
-  (cond
-    [(eq? add '+)
-     (if (and (number? z) (zero? z)) (values '- '()) (values #f '()))]
-    [(hash-ref defs add #f)
-     => (lambda (d)
-          (match d
-            [`(define (,_ ,A ,B) (vector ,cs ...))
-             #:when (and (symbol? A) (symbol? B) (not (eq? A B)) (pair? cs))
-             (match z
-               [`(vector ,zs ...)
-                #:when (= (length zs) (length cs))
-                (let loop ([cs cs] [zs zs] [i 0] [subs '()] [extra '()])
-                  (if (null? cs)
-                      (let ([name (string->symbol (format "~a-inverse" add))])
-                        (values name
-                                (cons `(define (,name ,A ,B) (vector ,@(reverse subs)))
-                                      extra)))
-                      (match (car cs)
-                        [`(,G (vector-ref ,A2 ,I) (vector-ref ,B2 ,I2))
-                         #:when (and (eq? A2 A) (eq? B2 B) (eqv? I i) (eqv? I2 i) (symbol? G))
-                         (let-values ([(gs gx) (group-sub G (car zs) defs)])
-                           (if gs
-                               (loop (cdr cs) (cdr zs) (+ i 1)
-                                     (cons `(,gs (vector-ref ,A ,i) (vector-ref ,B ,i)) subs)
-                                     (append gx extra))
-                               (values #f '())))]
-                        [_ (values #f '())])))]
-               [_ (values #f '())])]
-            [_ (values #f '())]))]
-    [else (values #f '())]))
+;; Is ADD with the zero Z the add of a group?  DEFS: name -> define form.
+(define (group? add z defs)
+  (if (eq? add '+)
+      (and (number? z) (zero? z))
+      (match* ((hash-ref defs add #f) z)
+        [(`(define (,_ ,A ,B) (vector (,Gs (vector-ref ,As ,Is) (vector-ref ,Bs ,Js)) ...)) `(vector ,zs ...))
+         (and (symbol? A) (symbol? B) (not (eq? A B)) (pair? Gs) (= (length zs) (length Gs))
+              (for/and ([G Gs] [A2 As] [I Is] [B2 Bs] [J Js] [z zs] [i (in-naturals)])
+                (and (eq? A2 A) (eq? B2 B) (eqv? I i) (eqv? J i) (symbol? G) (group? G z defs))))]
+        [(_ _) #f])))
+
+;; What LEAF makes of ARGS, values of the group of ADD.  LEAF knows numbers; of vectors it is the call of a function of the
+;; program, ADD-WHAT, which does it for each component, and JOIN makes its body of what comes of them.
+;; HELPER! takes the definition.
+(define (by-component what add args leaf join defs helper!)
+  (let go ([add add] [args args])
+    (match (hash-ref defs add #f)
+      [`(define ,_ (vector (,Gs . ,_) ...))
+       (define name (string->symbol (format "~a-~a" add what)))
+       (define ps (take '(a b c d e f g) (length args)))
+       (helper! name (lambda ()
+                       `(define (,name ,@ps)
+                          ,@(join (for/list ([G Gs] [i (in-naturals)]) (go G (map (lambda (p) `(vector-ref ,p ,i)) ps)))))))
+       `(,name ,@args)]
+      [_ (apply leaf args)])))
 
 ;; ---- the helpers written into the program ----
 
@@ -340,16 +334,43 @@
       `(do ((,(car vars) ,(car los) (+ ,(car vars) 1))) ((>= ,(car vars) ,(car his)))
          ,(loops (cdr vars) (cdr los) (cdr his) body))))
 
+;; ---- digits ----
+;;
+;; What is read from a table is a difference of sums from the origin, and has the digits that these leave it.  Behind a
+;; 1e18 they are a hundred or more apart, behind a NaN or an infinity they are no numbers: there the table does not know the
+;; sum of a box of ordinary numbers.  So each addition that forms the table is asked what it loses (the sum less one of the two
+;; is not the other), and LEAST is 2^30 times the most that is lost at a place: a box with a larger sum is read, any other
+;; is added up by its loops.  Where nothing is lost, as with integers, LEAST is -1, and a sum of 0 is read as well.  A NaN or
+;; an infinity is never read: it may be the table's alone.  Every sum behind a finite one is finite, and what it lost is known.
+;;
+;; For an array that is named in -I none of this is asked: whoever names it wants the table, and says that its elements are
+;; numbers and none of them so large that the others are lost beside it.  (A box whose sum is next to nothing may be
+;; a long one, and there may be many: changepoint.scm.)
+
+;; The names of a table: its array, and LEAST (#f: the digits are not asked for)
+(struct table (sums least))
+
+;; A - B, by components
+(define ((difference-by each) a b) (each 'inverse (list a b) (lambda (a b) `(- ,a ,b)) (lambda (es) `((vector ,@es)))))
+
+;; the sum of a box of TAB is a number, and has digits enough: () or a list of one test
+(define (digits-code tab sum each)
+  (if (table-least tab)
+      (list (each 'larger? (list sum (table-least tab)) (lambda (sum least) `(and (< ,least (abs ,sum)) (= 0 (- ,sum ,sum)))) (lambda (es) `((and ,@es)))))
+      '()))
+
 ;; The table, inline before the loop (in place, so inference types it
 ;; from V's own type -- a helper function would be typed once, by
-;; itself, its element type defaulting): TAB[i1+1]..[ik+1] the fold of V
+;; itself, its element type defaulting): SUMS[i1+1]..[ik+1] the fold of V
 ;; over [0,i1] x .. x [0,ik], Z on every face at index 0, the extents
-;; the shortest row at each depth.  INNER is the loop, in TAB's scope.
-;; FRESH makes the names, so none can capture one of the loop's.
-(define (build-code v tab k add z inner fresh guard)
+;; the shortest row at each depth.  INNER is the loop, in the table's scope.
+;; FRESH makes the names, so none can capture one of the loop's.  EACH is by-component for this add.
+(define (build-code v tab k add z inner fresh guard each)
+  (match-define (table sums least) tab)
   (define ns (for/list ([d k]) (fresh 'rangefold-n)))
-  (define on (fresh 'rangefold-on))
   (define is (for/list ([d k]) (fresh 'rangefold-i)))
+  (define-values (row x above) (values (fresh 'rangefold-row) (fresh 'rangefold-x) (fresh 'rangefold-above)))
+  (define-values (sum next most lost) (values (fresh 'rangefold-sum) (fresh 'rangefold-next) (fresh 'rangefold-most) (fresh 'rangefold-lost)))
   ;; every row fresh: (make-vector n row) shares one row in Scheme
   (define (proto d)
     (if (= d k) z `(make-vector (+ ,(list-ref ns d) 1) ,(proto (+ d 1)))))
@@ -357,24 +378,53 @@
     (for/list ([d (- k 1)])
       (let ([js (take is (+ d 1))])
         (loops js (make-list (+ d 1) 0) (map (lambda (n) `(+ ,n 1)) (take ns (+ d 1)))
-               (vset* tab js (proto (+ d 1)))))))
-  (define copy
-    (loops is (make-list k 0) ns
-           (vset* tab (map (lambda (i) `(+ ,i 1)) is) (vref* v is))))
-  (define passes
-    (for/list ([d k])
+               (vset* sums js (proto (+ d 1)))))))
+  ;; BODY with names for some sums, ADDITIONS, each (name a b) the sum of two variables; MOST grows by what they lose
+  (define (with-sums additions body)
+    (define (losses parts)
+      (match parts
+        ['() '()]
+        [(list* s a b more) (list* `(abs (- (- ,s ,a) ,b)) `(abs (- (- ,s ,b) ,a)) (losses more))]))
+    (define (ask most . parts)
+      `(let ((,lost (+ ,@(losses parts))))
+         (if (< ,most ,lost)
+             ,(match most [`(vector-ref ,m ,i) `(vector-set! ,m ,i ,lost)] [_ `(set! ,most ,lost)])
+             0)))
+    (define asked
+      (if least
+          (list (each (if (null? (cdr additions)) 'lost! 'lost-by-two!) (cons most (append* additions)) ask (lambda (es) `(,@es 0))))
+          '()))
+    (for/foldr ([inner `(begin ,@asked ,@body)]) ([a additions])
+      `(let ((,(car a) (,add ,@(cdr a)))) ,inner)))
+  ;; The sum of a row up to here, and with it what stands above, in the row before: one loop along two axes.
+  (define here (map (lambda (i) `(+ ,i 1)) is))
+  (define first-loops
+    (let ([along (last is)] [set-row `(set! ,row ,sum)])
+      (define element
+        (if (= k 1)
+            `(let ((,x ,(vref* v is)))
+               ,(with-sums `((,sum ,row ,x)) (list (vset* sums here sum) set-row)))
+            `(let ((,x ,(vref* v is)) (,above ,(vref* sums (list-set here (- k 2) (list-ref is (- k 2))))))
+               ,(with-sums `((,sum ,row ,x) (,next ,above ,sum)) (list (vset* sums here next) set-row)))))
+      (loops (drop-right is 1) (make-list (- k 1) 0) (drop-right ns 1)
+             `(let ((,row ,z)) ,(loops (list along) '(0) (take-right ns 1) element)))))
+  ;; With more than two axes those further out follow, one after the other.
+  (define further-out
+    (for/list ([d (max 0 (- k 2))])
       (loops is (make-list k 1) (map (lambda (n) `(+ ,n 1)) ns)
-             (vset* tab is `(,add ,(vref* tab (list-set is d `(- ,(list-ref is d) 1)))
-                                  ,(vref* tab is))))))
-  ;; GUARD (of the extents) false: every extent -1, a table without
-  ;; an element (nothing is allocated for it), which no box fits
+             `(let ((,x ,(vref* sums is)) (,above ,(vref* sums (list-set is d `(- ,(list-ref is d) 1)))))
+                ,(with-sums `((,sum ,above ,x)) (list (vset* sums is sum)))))))
   (define body
-    (let ([b `(let ((,tab ,(proto 0))) ,@fresh-rows ,copy ,@passes ,inner)])
-      (if guard
-          `(let ((,on ,(guard ns)))
-             ,@(for/list ([n ns]) `(set! ,n (if ,on ,n -1)))
-             ,b)
-          b)))
+    `(begin
+       ;; GUARD (of the extents) false: the first axis ends at -1, a table without an element (nothing is allocated for
+       ;; it), which no box fits
+       ,@(if guard `((set! ,(car ns) (if ,(guard ns) ,(car ns) -1))) '())
+       (let ((,sums ,(proto 0)) ,@(if least `((,most ,z)) '()))
+         ,@fresh-rows ,first-loops ,@further-out
+         ,(if least
+              `(let ((,least ,(each 'least (list most) (lambda (m) `(if (< 0 ,m) (* 1073741824 ,m) -1)) (lambda (es) `((vector ,@es))))))
+                 ,inner)
+              inner))))
   ;; n1 = (vector-length v); each deeper extent the minimum over the
   ;; rows above it, 0 when there are none
   (for/foldr ([inner body]) ([d k])
@@ -389,24 +439,18 @@
                        `(set! ,n (min ,n (vector-length ,(vref* v ois)))))
                ,inner))))))
 
-;; the box's fold, by inclusion-exclusion over its 2^k corners
-(define (query-code tab k add sub ls hs)
-  (define corners                       ; (even? . indices)
-    (for/list ([m (expt 2 k)])
-      (let ([is (for/list ([d k]) (if (bitwise-bit-set? m d) (list-ref ls d) (list-ref hs d)))])
-        (cons (even? (for/sum ([d k]) (if (bitwise-bit-set? m d) 1 0))) is))))
-  (define (fold-add es) (for/fold ([e (car es)]) ([x (cdr es)]) `(,add ,e ,x)))
-  (define pos (map (lambda (c) (vref* tab (cdr c))) (filter car corners)))
-  (define neg (map (lambda (c) (vref* tab (cdr c))) (filter (lambda (c) (not (car c))) corners)))
-  `(,sub ,(fold-add pos) ,(fold-add neg)))
+;; the box's fold: the difference of two along one axis after the other.  (The sum of some corners less that of the
+;; others is the same, but may be twice as large before the difference is taken, and lose a digit.)
+(define (query-code tab ls hs minus)
+  (let box ([ls ls] [hs hs] [at '()])
+    (if (null? ls)
+        (vref* (table-sums tab) (reverse at))
+        (minus (box (cdr ls) (cdr hs) (cons (car hs) at)) (box (cdr ls) (cdr hs) (cons (car ls) at))))))
 
-;; the box lies in the table
-(define (fits-code tab k ls hs)
-  `(and ,@(append*
-           (for/list ([d k])
-             (let ([ext `(- (vector-length ,(vref* tab (make-list d 0))) 1)])
-               `((<= 0 ,(list-ref ls d)) (<= ,(list-ref ls d) ,(list-ref hs d))
-                 (<= ,(list-ref hs d) ,ext)))))))
+;; the box lies in the table: a list of tests
+(define (fits-code tab ls hs)
+  (append* (for/list ([l ls] [h hs] [d (in-naturals)])
+             `((<= 0 ,l) (<= ,l ,h) (<= ,h (- (vector-length ,(vref* (table-sums tab) (make-list d 0))) 1))))))
 
 ;; ---- how often ----
 
@@ -544,15 +588,10 @@
                               (andmap symbol? (car m))))
       (let ([ps (car m)] [rf (cdr m)])
         (values f (list ps (index-of ps (car rf)) (cadr rf) (caddr rf) (cadddr rf))))))
-  (define helpers (make-hash))          ; key -> define form, in order
-  (define helper-order '())
-  (define (helper! key mk)
-    (hash-ref helpers key
-              (lambda ()
-                (let ([d (mk)])
-                  (hash-set! helpers key d)
-                  (set! helper-order (append helper-order (list d)))
-                  d))))
+  (define helpers '())                  ; the functions written into the program, the last one first
+  (define (helper! name mk)
+    (unless (assq name (map cadr helpers)) (let ([d (mk)]) (set! helpers (cons d helpers)))))
+  (define ((each-of add) what args leaf join) (by-component what add args leaf join defs helper!))
   (define counter 0)
   (define (fresh base) (set! counter (+ counter 1))
     (string->symbol (format "~a~a" base counter)))
@@ -565,9 +604,8 @@
   ;; site outwards, each (bind names form) or (loop form tables-box).
   (define (site->read v axes add z fallback path wrap)
     (define k (length axes))
-    (define-values (sub extra) (group-sub add z defs))
     (define target
-      (and sub (hinted? v k)
+      (and (group? add z defs) (hinted? v k)
            (let scan ([path path] [best #f])
              (match path
                ['() best]
@@ -600,10 +638,12 @@
          (let* ([box (caddr target)]
                 [key (list v k add z)]
                 [tab (cond [(assoc key (unbox box)) => cadr]
-                           [else (let ([t (fresh 'rangefold-tab)])
+                           [else (let ([t (table (fresh 'rangefold-tab) (and counted? (fresh 'rangefold-least)))])
                                    (set-box! box (append (unbox box) (list (list key t '()))))
                                    t)])]
-                [ls (map car axes)] [hs (map cadr axes)])
+                [ls (map car axes)] [hs (map cadr axes)]
+                [each (each-of add)]
+                [sum (query-code tab ls hs (difference-by each))])
            ;; the table's guards: one per fold, any of them enough; a fold
            ;; with none forms it always
            (set-box! box (for/list ([e (unbox box)])
@@ -612,10 +652,9 @@
                                e)))
            ;; a + table of integers is int64: its prefix sums outgrow
            ;; the elements (componentwise adds keep their functions' types)
-           (when (eq? add '+) (set! tables (cons tab tables)))
-           (for ([d extra]) (helper! (list 'inverse (caadr d)) (lambda () d)))
+           (when (eq? add '+) (set! tables (cons (table-sums tab) tables)))
            (set! rewritten (cons (list v k add) rewritten))
-           (wrap `(if ,(fits-code tab k ls hs) ,(query-code tab k add sub ls hs) ,fallback)))))
+           (wrap `(if (and ,@(fits-code tab ls hs) ,@(digits-code tab sum each)) ,sum ,fallback)))))
 
   (define (rewrite e path)
     (cond
@@ -653,7 +692,8 @@
                        (and (andmap values guards)
                             (lambda (ns)
                               (let ([gs (remove-duplicates (map (lambda (g) (g ns)) guards))])
-                                (if (null? (cdr gs)) (car gs) `(or ,@gs))))))))]
+                                (if (null? (cdr gs)) (car gs) `(or ,@gs)))))
+                       (each-of add))))]
       [else
        (let ([b (bound-by e)])
          (rewrite-children e (if (null? b) path (cons `(bind ,b ,e) path))))]))
@@ -680,7 +720,7 @@
               (if (equal? (strip-range-folds forms) (if (and (pair? prog) (eq? (car prog) 'begin)) (cdr prog) (list prog)))
                   prog
                   `(begin ,@(strip-range-folds forms)))
-              (strip-range-folds `(begin ,@helper-order ,@out)))
+              (strip-range-folds `(begin ,@(reverse helpers) ,@out)))
           (reverse rewritten)
           (remove-duplicates tables)))
 
@@ -689,30 +729,30 @@
   ;; the folds of (define (f PARAMS) BODY) that become table reads by default, and the guard of the first table
   (define (tables body)
     (define-values (out done tabs) (lower-range-folds `(begin (define (f v m ptr n w p q) ,body)) (lambda (v k) #t) #t))
-    (define guards (let walk ([e out]) (match e [`(let ((,_ (>= ,a ,b))) (set! ,_ (if ,_ ,_ -1)) ,_ ...) (list `(>= ,a ,b))] [(cons a b) (append (walk a) (walk b))] [_ '()])))
+    (define guards (let walk ([e out]) (match e [`(set! ,n (if (>= ,a ,b) ,n -1)) (list `(>= ,a ,b))] [(cons a b) (append (walk a) (walk b))] [_ '()])))
     (cons (map car done) (if (pair? guards) (car guards) '())))
   (define-syntax-rule (check-tables body names guard) (check-equal? (tables 'body) (cons 'names 'guard)))
   (define-syntax-rule (check-loops body ...) (begin (check-equal? (tables 'body) '(())) ...))
   ;; windows of one length, w; boxes; a clipped window, as long as it is in the middle; the sums of all beginnings
   (check-tables (do ((i 0 (+ i 1))) ((> (+ i w) n)) (display (let ((s 0.0)) (do ((k i (+ k 1))) ((>= k (+ i w))) (set! s (+ s (vector-ref v k)))) s)))
-		(v) (>= (* (max 0 (- (+ n 1) w)) w) (* 6 rangefold-n2)))
+		(v) (>= (* (max 0 (- (+ n 1) w)) w) (* 6 rangefold-n3)))
   (check-tables (do ((i 0 (+ i 1))) ((= i p))
 		  (do ((j 0 (+ j 1))) ((= j q))
 		    (display (let ((s 0.0)) (do ((r i (+ r 1))) ((>= r (+ i w))) (do ((c j (+ c 1))) ((>= c (+ j w))) (set! s (+ s (vector-ref (vector-ref m r) c))))) s))))
-		(m) (>= (* (* p q) (* w w)) (* 12 rangefold-n2 rangefold-n3)))
+		(m) (>= (* (* p q) (* w w)) (* 12 rangefold-n3 rangefold-n4)))
   (check-tables (do ((i 0 (+ i 1))) ((= i n))
 		  (let* ((lo (max 0 (- i w))) (hi (min n (+ i w))))
 		    (display (let ((s 0.0)) (do ((k lo (+ k 1))) ((>= k hi)) (set! s (+ s (vector-ref v k)))) s))))
-		(v) (>= (* n (max 0 (- (min n (+ (quotient n 2) w)) (max 0 (- (quotient n 2) w))))) (* 6 rangefold-n2)))
+		(v) (>= (* n (max 0 (- (min n (+ (quotient n 2) w)) (max 0 (- (quotient n 2) w))))) (* 6 rangefold-n3)))
   (check-tables (do ((i 0 (+ i 1))) ((= i n)) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k i)) (set! s (+ s (vector-ref v k)))) s)))
-		(v) (>= (* n (quotient n 2)) (* 6 rangefold-n2)))
+		(v) (>= (* n (quotient n 2)) (* 6 rangefold-n3)))
   ;; the rows of a matrix again and again; a table is none for them one time
   (check-tables (do ((k 0 (+ k 1))) ((= k q)) (do ((i 0 (+ i 1))) ((= i p)) (display (let ((s 0.0)) (do ((j 0 (+ j 1))) ((= j w)) (set! s (+ s (vector-ref v (+ (* i w) j))))) s))))
-		(v) (>= (* (* q p) w) (* 6 rangefold-n2)))
+		(v) (>= (* (* q p) w) (* 6 rangefold-n3)))
   ;; a name for the element, which may be that of the array; each name of a row stands for what it was where it was given
   (check-tables (do ((i 0 (+ i 1))) ((> (+ i w) n))
 		  (display (let ((s 0.0)) (do ((k i (+ k 1))) ((>= k (+ i w))) (let ((v (vector-ref v k))) (set! s (+ s v)))) s)))
-		(v) (>= (* (max 0 (- (+ n 1) w)) w) (* 6 rangefold-n2)))
+		(v) (>= (* (max 0 (- (+ n 1) w)) w) (* 6 rangefold-n3)))
   (define-syntax-rule (check-fold (sum within) ...)
     (check-equal? (list (match (raise-fold '(let ((s 0.0)) (do ((r 0 (+ r 1))) ((= r p)) within) s)) [(list v axes add z _) (list v axes add z)] [_ #f]) ...)
                   '(sum ...)))
@@ -731,4 +771,77 @@
 	       (do ((i 0 (* 2 (+ i 1)))) ((> i n)) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k i)) (set! s (+ s (vector-ref v k)))) s)))
 	       (do ((i 0 (+ i 1))) ((= i (rounds))) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k i)) (set! s (+ s (vector-ref v k)))) s)))
 	       (do ((i 0 (+ i 1))) ((= i n)) (let () (define h (+ i 3)) (display (let ((s 0.0)) (do ((k 0 (+ k 1))) ((= k h)) (set! s (+ s (vector-ref v k)))) s))))
-	       (do ((i 0 (+ i 1))) ((= i n)) (display (let ((s 0.0)) (do ((k i (+ k 1))) ((= k (+ i (quotient p q)))) (set! s (+ s (vector-ref v k)))) s)))))
+	       (do ((i 0 (+ i 1))) ((= i n)) (display (let ((s 0.0)) (do ((k i (+ k 1))) ((= k (+ i (quotient p q)))) (set! s (+ s (vector-ref v k)))) s))))
+  ;; What a table does not know.  (beside RANK ELEMENT BODY) runs the program (f v out n w) with its table beside the one without: v
+  ;; has N elements an axis, (ELEMENT number), the numbers by NUMBER from the place but for some given ones, (number place ..), and
+  ;; BODY writes the sums of boxes of it to out.  They have to be the loops'; the value is how many elements of v were looked at.
+  (define (beside rank element body)
+    (define text `(begin (define (v+ a b) (vector (+ (vector-ref a 0) (vector-ref b 0)) (+ (vector-ref a 1) (vector-ref b 1))))
+                         (define (f v out n w) ,body)))
+    (define-values (with-table done _) (lower-range-folds text (lambda (v k) #t) #t))
+    (define looks 0)
+    (define lines (make-weak-hasheq))   ; the vectors that the elements are in
+    (define (look v i) (when (hash-has-key? lines v) (set! looks (+ looks 1))) (vector-ref v i))
+    (define (runnable text)
+      (parameterize ([current-namespace (make-base-namespace)])
+        (namespace-set-variable-value! 'look look)
+        (eval (let named ([e text]) (cond [(eq? e 'vector-ref) 'look] [(pair? e) (cons (named (car e)) (named (cdr e)))] [else e])))
+        (eval 'f)))
+    (define programs (map runnable (list text with-table)))
+    (define (close? a b)
+      (if (vector? a)
+          (for/and ([a a] [b b]) (close? a b))
+          (or (eqv? a b) (<= (abs (- a b)) (* 1e-6 (abs a))))))
+    (check-equal? (length done) 1)
+    (lambda (n w number . given)
+      (define v
+        (let made ([at '()])
+          (if (= (length at) rank)
+              (element (or (for/first ([g given] #:when (equal? (cdr g) (reverse at))) (car g)) (number (apply + at))))
+              (let ([row (for/vector ([i n]) (made (cons i at)))])
+                (when (= (length at) (- rank 1)) (hash-set! lines row #t))
+                row))))
+      (define sums (for/list ([f programs]) (set! looks 0) (let ([out (make-vector (expt n rank) 0.0)]) (f v out n w) out)))
+      (check-true (close? (car sums) (cadr sums)) (format "~a elements an axis, boxes of ~a, ~a" n w given))
+      looks))
+  (define windows
+    (beside 1 values '(do ((i 0 (+ i 1))) ((> (+ i w) n)) (vector-set! out i (let ((s 0.0)) (do ((k i (+ k 1))) ((>= k (+ i w))) (set! s (+ s (vector-ref v k)))) s)))))
+  (define (tenths i) (* 0.1 (+ 1 (modulo (* 3 i) 5))))
+  (define (in-turn . numbers) (lambda (i) (list-ref numbers (modulo i (length numbers)))))
+  ;; Every window from the table; of the 31, those that end before the NaN at 25, before the infinity;
+  ;; those that the 1e18 is in, and no other; sums of 0, where they are exact; and those that are 0 but for the last digit by the loops
+  (check-equal? (windows 40 10 tenths) 40)
+  (check-equal? (windows 40 10 tenths '(+nan.0 25)) (+ 40 (* 10 (- 31 16))))
+  (check-equal? (windows 40 10 tenths '(-inf.0 25)) (+ 40 (* 10 (- 31 16))))
+  (check-equal? (windows 40 10 tenths '(1e18 25)) (+ 40 (* 10 (- 31 10))))
+  (check-equal? (windows 40 10 (in-turn 1.0 -1.0)) 40)
+  (check-equal? (windows 40 12 (in-turn 0.1 0.2 -0.3)) (+ 40 (* 12 29)))
+  ;; two large numbers that take each other away, and the 1 before them, of which the table has lost all
+  (check-equal? (windows 40 10 (in-turn 0.0) '(1.0 20) '(1e18 21) '(-1e18 22) '(1.0 23)) (+ 40 (* 10 (- 31 2))))
+  (define boxes
+    (beside 2 values '(do ((i 0 (+ i 1))) ((> (+ i w) n))
+                        (do ((j 0 (+ j 1))) ((> (+ j w) n))
+                          (vector-set! out (+ (* i n) j)
+                                       (let ((s 0.0)) (do ((r i (+ r 1))) ((>= r (+ i w))) (do ((c j (+ c 1))) ((>= c (+ j w))) (set! s (+ s (vector-ref (vector-ref v r) c))))) s))))))
+  (define cubes
+    (beside 3 values '(do ((i 0 (+ i 1))) ((> (+ i w) n))
+                        (do ((j 0 (+ j 1))) ((> (+ j w) n))
+                          (do ((k 0 (+ k 1))) ((> (+ k w) n))
+                            (vector-set! out (+ (* (+ (* i n) j) n) k)
+                                         (let ((s 0.0))
+                                           (do ((p i (+ p 1))) ((>= p (+ i w)))
+                                             (do ((r j (+ r 1))) ((>= r (+ j w)))
+                                               (do ((c k (+ c 1))) ((>= c (+ k w))) (set! s (+ s (vector-ref (vector-ref (vector-ref v p) r) c))))))
+                                           s)))))))
+  (define pairs
+    (beside 1 (lambda (x) (vector x 0.1)) '(do ((i 0 (+ i 1))) ((> (+ i w) n)) (vector-set! out i (let ((s (vector 0.0 0.0))) (do ((k i (+ k 1))) ((>= k (+ i w))) (set! s (v+ s (vector-ref v k)))) s)))))
+  (check-equal? (list (boxes 12 6 tenths) (cubes 10 5 tenths) (pairs 40 10 tenths)) '(144 1000 40))
+  (random-seed 1)
+  (for ([round 60])
+    (define (some rank n)
+      (for/list ([g (+ 1 (random 4))]) (cons (list-ref '(+nan.0 +inf.0 -inf.0 1e18 -1e18 1e308 1e308 -1e308 1.0 3e-9 0.0) (random 11)) (for/list ([d rank]) (random n)))))
+    (define number (if (even? round) tenths (in-turn 1.0 0.0 -1.0)))
+    (apply windows 40 10 number (some 1 40))
+    (apply boxes 12 6 number (some 2 12))
+    (apply cubes 10 5 number (some 3 10))
+    (apply pairs 40 10 number (some 1 40))))

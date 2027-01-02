@@ -46,7 +46,7 @@
 
 (provide derive-fixpoint/log
          try-differencing try-merge try-precompute try-entry try-prefix try-lower try-dead-fill
-         speculation-ok? counts)
+         speculation-ok? memory-objective? counts)
 
 (define (walk-sites e)
   (let loop ([e e] [acc '()])
@@ -79,7 +79,8 @@
 ;; rule output against re-application: the let itself is no loop,
 ;; and its statements each lack one half of the shape (the fills read
 ;; the scratch but do not update it, the restoration updates it but
-;; does not read it, the sweep no longer mentions it).
+;; does not read it, the sweep no longer mentions it).  A sweep that restores it in between and makes the tables
+;; anew has both, and is known by the marker of that, (%anew V STATEMENT ..).
 ;; Sweeps that stand one after the other along the same directions are one: they have the kernel, and the
 ;; memo, in common.  A block that outgrows the sweep is none: that of a
 ;; single round, say, in which nothing is asked for twice.
@@ -87,13 +88,15 @@
   ;; one that binds V is the loop around it, and has another V in every round
   (define (read-in? v es) (for/or ([e es]) (and (not (set-member? (binders e) v)) (positive? (mentions v e)))))
   (define (sweep? s) (match s [`(,(or 'range-for 'do) . ,_) #t] [`(let ,(? symbol?) . ,_) #t] [_ #f]))
+  (define (done? v ss) (pair? (walk-collect (lambda (e) (match e [`(%anew ,of . ,_) (positive? (mentions v of))] [_ #f])) ss)))
   ;; the statements SS differenced together, as (BLOCK TESTS PAYS), or #f
   (define (block ss v after firsts)
     (define tests '()) (define pays '())
     (define new
-      (incrementalize (match ss [(list s) s] [_ `(begin ,@ss)]) v shapes #:changing changing #:firsts firsts
-                      #:restore? (match (restore? v) ['auto (read-in? v after)] [r r])
-                      #:only-if (lambda (ts) (set! tests ts)) #:pays-if (lambda (ts) (set! pays ts))))
+      (and (not (done? v ss))
+           (incrementalize (match ss [(list s) s] [_ `(begin ,@ss)]) v shapes #:changing changing #:firsts firsts
+                           #:restore? (match (restore? v) ['auto (read-in? v after)] [r r])
+                           #:only-if (lambda (ts) (set! tests ts)) #:pays-if (lambda (ts) (set! pays ts)))))
     (define (cost ss) (program-cost ss shapes '() #:loops #t))
     (and new (set-empty? (set-intersect (free-symbols pays) changing)) (not (outgrows? (cost (list new)) (cost ss)))
          (list new tests pays)))

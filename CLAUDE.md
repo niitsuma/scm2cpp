@@ -14,7 +14,7 @@ what inference cannot pin down becomes a C++ template parameter.
 
 ```console
 $ raco link --user vendor/rkanren     # once per machine (or: export PLTCOLLECTS=$PWD/vendor:)
-$ ./run-tests.sh                      # full regression suite; expect PASS=531 FAIL=0 (451 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
+$ ./run-tests.sh                      # full regression suite; expect PASS=545 FAIL=0 (461 on CI: no CUDA device or toolkit, no cblas.h, no numpy)
 ```
 
 `./run-tests.sh --quick` runs the unit checks and the small programs
@@ -377,7 +377,7 @@ before `git commit`, and again if anything changes in between. This
 holds for documentation-only and comment-only commits too (a stale
 `CASES=` line, a doc-unit example, or a Scribble snippet is text, and
 the suite reads text); "the files I touched are not read by the tests"
-is not a reason to skip it. Expect PASS=531 FAIL=0 (451 on CI, without a CUDA
+is not a reason to skip it. Expect PASS=545 FAIL=0 (461 on CI, without a CUDA
 device, `cblas.h` and numpy: the `*-cublas` / `*-blas` rounds, their
 binding checks and the loader checks are skipped).
 A run that has not finished is not a passed run: wait for the
@@ -545,7 +545,10 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    are vectors: with the vector of ones, `%1`, which is no array, the sums of the
    rows; a direction may be a product, a row times the weights of its elements
    (`probe/derive-weights.scm`); where all of the scratch is multiplied by a number, in a step or
-   between two sweeps, whatever is linear in it is, too (`probe/derive-scaled.scm`); and what an expression is the product of is
+   between two sweeps, whatever is linear in it is, too (`probe/derive-scaled.scm`), and with it what rounding has
+   made wrong in the tables, so these are made anew from the scratch when such an error may have become 1024 times as
+   large beside what is right, by the factors or because a sum of squares gets small (`growth-limit`; the statements stand
+   in `(%anew V ..)` until `tidy`, which tells the driver and the cost what they are; `probe/derive-digits.scm`); and what an expression is the product of is
    `array-terms.scm`'s to say: a rule never asks for one order or grouping of the
    factors; `derived-in` derives each
    `with-arrays` by itself, in an arm or a loop, too, and `derive-region`
@@ -616,14 +619,21 @@ is the pipeline, in order (all inside `scm2cpp-file.scm` ->
    `tools/random-programs.rkt --kind kernels --mode derive` looks for the one
    that does not.
    The loop nests the differencing hoists are folded to contractions
-   (`fold-matmul` in `rewrite-derive.scm`, one rule: a nest of
+   (`fold-matmul` in `rewrite-products.scm`, one rule: a nest of
    `range-for`s around a dot product of two views, or around a fiber
    update by a scaled view, becomes `(contract (k ..) (i ..) (a la ..)
    (b lb ..))` -- numpy's einsum, every index named on the axis it
    runs over, with one more operand for each vector of weights; `(row a j ..)` puts the summed index last, `(col a j ..)`
    first). The Gram, the memo build and the restore of every kernel,
    at any rank and with the operands cut either way, are the same
-   rule. `array-macros.scm` expands a contraction to its nest (the
+   rule.  A contraction has places for arrays only.  So a number that all terms
+   of a sum have goes behind it, but not in an array of the program's own under
+   `--derive` alone, whose elements are those of the loops to the last digit
+   (`digits?`); and an operand that is made of a row, a row without its mean
+   say, is written down in a matrix first (`operand-table`, `operand` in the
+   log; `probe/derive-operands.scm`): in front of the loops as long as nothing
+   there changes what it is made of (`still-good?`), not under `--cost memory`,
+   and only where a product loops over more than the operand itself. `array-macros.scm` expands a contraction to its nest (the
    Gram to the upper triangle plus mirror); `matmul` is its two-index
    sugar for hand-written kernels. `--blas` / `--cublas`
    (`rewrite-blas.scm`, run when `SCM2CPP_BLAS` is set on the source with
@@ -939,6 +949,12 @@ inside `scm2cpp-match.scm`:
   calls, as a row of an array or an entry of a table, or give the name
   another array?  A new rewrite that keeps something asks it too;
   `stmt-writes?` alone knows the names in one function.
+- **.. and it has the digits that it was made with.**  A sum that is read
+  as the difference of two from a table has none of its own behind a NaN,
+  an infinity or a number that is far larger: `rewrite-rangefold.scm` has
+  the additions that form its table say what they lose (`least`), and a box
+  whose sum is not well above that is added up by its loops, unless the
+  array is named in `-I`.  A new rewrite that subtracts asks that, too.
 - **Custom bindings** (`custom-binding.scm`, `--binding`): user-declared
   C++ template types and operations, verified two ways (declared model
   against the rule in Racket; model against the real C++ by
@@ -978,7 +994,9 @@ loops -- over vectors, over the rows of a flat matrix, over vectors of
 rows, and in whole programs whose vectors go by several names -- and runs
 each one it accepts in several orders.  The suite runs a
 few seeds of each, to keep the tools working.  Run them on many after a
-change to the translator, and make a case of what they find.
+change to the translator, and make a case of what they find; after one of
+`scm2cpp.hpp` with `--mode cuda` as well, since only that shows what a
+kernel does with it.
 
 ## The subset, when writing Scheme meant for translation
 

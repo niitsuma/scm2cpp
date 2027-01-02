@@ -49,7 +49,6 @@
 (require (only-in (file "rewrite-driver.scm") derive-fixpoint/log counts)
          (only-in (file "rewrite-lagsum.scm") never-negative?)
          (only-in (file "rewrite-incremental.scm") free-symbols first-round directions-in)
-         (only-in (file "array-terms.scm") factors quotient-of extent-of)
          (only-in (file "rewrite-raise.scm") raise-loops range-fors)
          (only-in (file "out-of-sight.scm")
                   mentions binders names-apart? names-written in-function changed-out-of-sight? used-out-of-sight?
@@ -57,6 +56,7 @@
          (only-in (file "sexp-walk.scm") walk-collect)
          (only-in (file "array-macros.scm") layer-macros)
          (only-in (file "rewrite-invariant.scm") hoist-invariant-products memo-invariant-calls)
+         (only-in (file "rewrite-products.scm") fold-matmul distribute-fills)
          (only-in (file "one-spelling.scm") in-one-spelling)
          (only-in (file "rewrite-cost.scm") program-cost poly<? outlays less-than expr->poly)
          (only-in (file "rewrite-blas.scm") blas-mode))
@@ -186,250 +186,14 @@
   (for/list ([x (names-written wbody)] #:when (or (callers? x) (positive? (mentions x after)))) x))
 
 ;; (* p) for a rank-one table's cell count is what the driver writes;
-;; the emitter wants the plain operand.
+;; the emitter wants the plain operand.  And (%anew V STATEMENT ..), which
+;; has told the rules what these are for, is a block (rewrite-incremental.scm).
 (define (tidy e)
   (match e
     [`(* ,x) (tidy x)]
+    [`(%anew ,_ . ,ss) `(begin ,@(map tidy ss))]
     [(? pair?) (map tidy e)]
     [_ e]))
-
-;; ---- the contractions ----
-;;
-;; The differencing writes its products cell by cell, in the algebra
-;; one rank below the one they have:
-;;   (range-for (k1 P) (range-for (k2 P)
-;;     (array-set! G k1 k2 (array-sum (* (row X k1) (row X k2))))))
-;;   (range-for (k P) (array-set! C k (array-sum (* (row X k) V))))
-;;   (range-for (j P) (array-dec! R (scale E(j) (row X j))))
-;; and the matrix and tensor shapes of the same, with more loops and
-;; more fixed indices.  Each is one contraction -- numpy's einsum --
-;; once every loop index, and the index the dot product sums over, is
-;; named on the axis it runs over: the memo above is
-;;   (array-set! C (contract (i) (k) (X k i) (V i)))
-;; and folding it so is what lets --blas hand it to one BLAS call; the
-;; algebra is unchanged, only spelled at its rank.  A view says which
-;; axis the dot product runs over -- (row a j ..) is a along its last
-;; axis with the others fixed, (col a j ..) along its first -- and
-;; the two operands may be cut either way; a tensor scratch's fibers
-;; are no different from a matrix's rows.  The contraction carries the
-;; labels, and the lowering reads off where the summed ones sit which
-;; call it is.  The coefficient D of the restore is E with the loop
-;; indices taken out -- (vector-ref V j) is V -- so it may name a
-;; vector the scope did not declare (the saved coefficients, say);
-;; those get a declaration on the nested with-arrays whose body they
-;; stand in.  What is in the product and has no index of the loops,
-;; weights say, is one operand: (contract (i) (j k) (X j i) (W i) (X k i)).
-;;
-;; A contraction is about whole arrays, all of them read before any is
-;; written: a loop over a part of an axis is none, nor is one whose
-;; target stands among what it reads.
-;; Returns the folded body and whether anything folded.
-(define (fold-matmul e outer-decls)
-  (define fired #f)
-  (define outer-names (map car outer-decls))
-  ;; E with the indices KS removed, as a vector (one index) or matrix
-  ;; (two) expression, or #f; the arrays it indexed are collected in
-  ;; USED.  A matrix that is read by one index is none of them.
-  (define (deindex e ks used dims)
-    (match e
-      [`(,(or 'vector-ref 'array-ref) ,(? symbol? v) ,is ...)
-       #:when (and (equal? is ks) (memv (rank-of v dims) (list #f (length ks))))
-       (set-box! used (cons v (unbox used))) v]
-      [(? number?) e]
-      [(? symbol?) (and (not (memq e ks)) e)]
-      [`(,(and op (or '+ '- '* '/)) ,args ...)
-       (let ([ds (map (lambda (a) (deindex a ks used dims)) args)])
-         (and (andmap values ds) `(,op ,@ds)))]
-      [_ #f]))
-  ;; a nest of single-statement range-fors: its indices, their
-  ;; extents, and the statement inside
-  (define (peel e)
-    (let loop ([e e] [ks '()] [es '()])
-      (match e
-        [`(range-for (,(? symbol? k) ,n) ,body) (loop body (cons k ks) (cons n es))]
-        [_ (values (reverse ks) (reverse es) e)])))
-  (define (rank-of a dims) (let ([d (assq a dims)]) (and d (length (cadr d)))))
-  ;; an operand of a dot product as the contraction names it, (a l ..):
-  ;; a view of a declared array with K on the axis it runs along, or a
-  ;; bare vector, which is (a K); a name that is no declared one is a number
-  (define (labels o k dims)
-    (match o
-      [`(row ,(? symbol? a) ,(? symbol? js) ...)
-       #:when (equal? (rank-of a dims) (+ 1 (length js)))
-       `(,a ,@js ,k)]
-      [`(col ,(? symbol? a) ,(? symbol? js) ...)
-       #:when (equal? (rank-of a dims) (+ 1 (length js)))
-       `(,a ,k ,@js)]
-      [(? symbol? a) (and (equal? (rank-of a dims) 1) `(,a ,k))]
-      [_ #f]))
-  (define (same-set? a b)
-    (and (= (length a) (length b))
-         (equal? (sort a symbol<?) (sort b symbol<?))))
-  ;; do the loops KS, of the extents ES, go over whole axes of these
-  ;; operands, and is an index K that no loop has one extent long?
-  (define (whole-axes? operands ks es k dims)
-    (define (shape a) (match (assq a dims) [(list _ ns) ns] [_ (cond [(extent-of a dims) => list] [else #f])]))
-    (define axes (append* (for/list ([o operands]) (let ([ns (shape (car o))]) (if ns (map cons (cdr o) ns) '())))))
-    (define (extents l) (remove-duplicates (for/list ([a axes] #:when (eq? (car a) l)) (cdr a))))
-    (and (for/and ([i ks] [n es]) (equal? (extents i) (list n))) (<= (length (extents k)) 1)))
-  ;; g[ks..] = sum over the dot product's index of a product: the memo
-  ;; build and the Gram, at any rank
-  (define (memo-fold ks es stmt dims)
-    (match stmt
-      [`(array-set! ,(? symbol? g) ,gks ... (array-sum ,product))
-       #:when (and (equal? gks ks) (equal? (rank-of g dims) (length ks)) (zero? (mentions g product)))
-       (let* ([k (gensym 'k)] [operands (operands-of product ks k dims)])
-         (and operands
-              (same-set? (remq* (list k) (append-map cdr operands)) ks)
-              (whole-axes? (cons (cons g ks) operands) ks es k dims)
-              `(array-set! ,g (contract (,k) ,ks ,@operands))))]
-      [_ #f]))
-  ;; The PRODUCT of vectors as the operands of a contraction, or #f: each factor with an index of the loops KS, and
-  ;; the rest as one vector, first if its first factor is, else second: between two matrices, as the ops take weights.
-  (define (operands-of product ks k dims)
-    (match-define (cons over under) (factors product))
-    (define (rest? e) (andmap (lambda (i) (zero? (mentions i e))) ks))
-    (define-values (others views) (partition rest? over))
-    (define rest (quotient-of others under))
-    (define weights (if (and (null? others) (null? under)) '() (list (and (andmap rest? under) (extent-of rest dims) (list rest k)))))
-    (define matrices (for/list ([e views]) (labels e k dims)))
-    (define-values (before after) (split-at matrices (if (or (null? matrices) (rest? (car over))) 0 1)))
-    (define operands (append before weights after))
-    (and (pair? operands) (pair? (cdr operands)) (andmap values operands) operands))
-  ;; the restore: the fibers of r at kts.. -= d[ks..] * (view x js..)
-  ;; over the loops ks.., js.. being the summed indices; a d that is one
-  ;; number for all of them is no operand
-  (define (restore-fold ks es stmt dims extra)
-    (match stmt
-      [`(,(and op (or 'array-dec! 'array-inc! 'row-dec! 'row-inc! 'col-dec! 'col-inc!))
-         ,(? symbol? r) ,kts ... (scale ,ex ,xv))
-       #:when (and (andmap (lambda (t) (memq t ks)) kts)
-                   (= (length kts) (length (remove-duplicates kts))))
-       (let* ([i (gensym 'i)]
-              [lx (labels xv i dims)]
-              [summed (filter (lambda (l) (not (memq l kts))) ks)]
-              [js (and lx (filter (lambda (l) (not (eq? l i))) (cdr lx)))]
-              [used (box '())]
-              [d (deindex ex ks used dims)]
-              [lr (match op
-                    [(or 'array-dec! 'array-inc!) `(,r ,i)]
-                    [(or 'row-dec! 'row-inc!) `(,r ,@kts ,i)]
-                    [_ `(,r ,i ,@kts)])])
-         (and lx d (pair? (unbox used)) (pair? summed) (same-set? js summed)
-              (equal? (rank-of r dims)
-                      (+ 1 (length kts)))
-              (not (memq r (cons (car lx) (unbox used))))
-              (whole-axes? (list* lr lx (for/list ([v (unbox used)]) (cons v ks))) ks es i dims)
-              (let ([op2 (if (memq op '(array-dec! row-dec! col-dec!)) 'array-dec! 'array-inc!)])
-                (set-box! extra (append (for/list ([v (unbox used)]) (list v es))
-                                        (unbox extra)))
-                `(,op2 ,r (contract ,summed ,(cdr lr) (,d ,@ks) ,lx)))))]
-      [_ #f]))
-  (define (walk e dims extra)
-    (match e
-      [`(with-arrays ,decls ,body ...)
-       (let* ([inner (append (for/list ([d decls]) (list (car d) (cadr d))) dims)]
-              [ext (box '())]
-              [body2 (map (lambda (b) (walk b inner ext)) body)]
-              [declared (append (map car decls) (map car dims) outer-names)]
-              [new (for/list ([d (reverse (unbox ext))]
-                              #:unless (memq (car d) declared))
-                     d)])
-         `(with-arrays ,(append decls (remove-duplicates new)) ,@body2))]
-      [`(range-for (,(? symbol? _) ,_) ,_)
-       (let-values ([(ks es stmt) (peel e)])
-         (let ([r (or (memo-fold ks es stmt dims) (restore-fold ks es stmt dims extra))])
-           (cond [r (set! fired #t) r]
-                 [else (map (lambda (s) (walk s dims extra)) e)])))]
-      [(? pair?) (map (lambda (s) (walk s dims extra)) e)]
-      [_ e]))
-  (define out (walk e (for/list ([d outer-decls]) (list (car d) (cadr d))) (box '())))
-  (values out fired))
-
-;; ---- a residual fill distributed through the memo ----
-;;
-;; A kernel that forms its scratch by whole-array assignments and then
-;; sweeps it -- NMF's half step:
-;;   (array-set! r x) (array-dec! r (matmul w (transpose ht)))
-;; -- reaches the derivation's memo as a contraction over r,
-;;   (array-set! c (contract (s) (i t) (r i s) (v s t))),
-;; and r is read nowhere else in the derived body.  The contraction is
-;; linear in r, so it distributes over the fill:
-;;   c = contract(x, v) - contract(w ht', v),
-;; and the second term is w times (contract (s) (u t) (ht s u) (v s t)),
-;; a table the derivation has already built when v is ht -- the Gram.
-;; So the memo becomes x v - w g, two products that never touch r, and
-;; the fill is dead: scikit-learn's XHt - W HHt.  The rule fires only
-;; when the table is there before the memo (same operands, labels
-;; renamed) and nothing that runs from the fill to the memo writes r, x,
-;; w or ht, or, once it is made, what the table is made of.  R has to
-;; have X's shape: a whole-array assignment copies element by element.
-;; Returns the body and the names no longer read.
-(define (contract-key c)
-  ;; a contraction's operands, labels renamed by role: free labels by
-  ;; their position in the result, summed ones by first appearance
-  (match c
-    [`(contract ,ks ,ys ,oa ,ob)
-     (define (ren l)
-       (cond [(index-of ys l) => (lambda (i) (string->symbol (format "Y~a" i)))]
-             [(index-of ks l) => (lambda (i) (string->symbol (format "K~a" i)))]
-             [else l]))
-     (sort (list (map ren oa) (map ren ob))
-           (lambda (a b) (string<? (format "~s" a) (format "~s" b))))]
-    [_ #f]))
-
-;; STMT with its memo over R rewritten for the fill r = x - w b', or #f.  DONE
-;; is what runs before STMT, from the fill on, the last form first.
-(define (memo-of-fill stmt r x w b [done '()])
-  (define (untouched? names es) (not (for*/or ([e es] [v names]) (written-in? e v))))
-  (match stmt
-    [`(,(and head (or 'let 'with-arrays)) ,bs ,ss ...)
-     (define new (memo-of-fill `(begin ,@ss) r x w b (cons bs done)))
-     (and new `(,head ,bs ,@(cdr new)))]
-    [`(begin ,ss ...)
-     (let loop ([ss ss] [before '()])
-       (match ss
-         ['() #f]
-         [(cons s more)
-          (define new (memo-of-fill s r x w b (append before done)))
-          (if new `(begin ,@(reverse before) ,new ,@more) (loop more (cons s before)))]))]
-    [`(array-set! ,(? symbol? c) (contract (,s) (,i ,t) (,(== r) ,i ,s) (,(? symbol? v) ,s ,t)))
-     (define u (gensym 'u))
-     (define key (contract-key `(contract (,s) (,u ,t) (,b ,s ,u) (,v ,s ,t))))
-     ;; the table, and what runs after it
-     (define-values (after from) (splitf-at done (lambda (e) (match e [`(array-set! ,(? symbol?) ,e2) (not (equal? (contract-key e2) key))] [_ #t]))))
-     (match from
-       [(cons `(array-set! ,g ,_) _)
-        #:when (and (not (memq c (list x w b v g))) (untouched? (list r x w b) done) (untouched? (list g b v) after))
-        `(begin (array-set! ,c (contract (,s) (,i ,t) (,x ,i ,s) (,v ,s ,t)))
-                (array-dec! ,c (contract (,u) (,i ,t) (,w ,i ,u) (,g ,u ,t))))]
-       [_ #f])]
-    [_ #f]))
-
-(define (distribute-fills body decls)
-  (define freed '())
-  (define (shape a) (match (assq a decls) [(list _ ns) ns] [_ #f]))
-  (define (walk e)
-    (match e
-      [(list-rest (? (lambda (h) (memq h '(begin let with-arrays range-for)))) _)
-       (let loop ([pre '()] [rest (map walk e)])
-         (match rest
-           [(list* `(array-set! ,(? symbol? r) ,(? symbol? x))
-                   `(array-dec! ,(? symbol? r2) (matmul ,(? symbol? w) (transpose ,(? symbol? b))))
-                   next more)
-            #:when (and (eq? r r2) (shape r) (equal? (shape r) (shape x)))
-            (let ([new (memo-of-fill next r x w b)])
-              (if (and new (zero? (mentions r new)) (zero? (mentions r more)))
-                  (begin (set! freed (cons r freed))
-                         (append (reverse pre) (cons new more)))
-                  (loop (cons (car rest) pre) (cdr rest))))]
-           [(cons a d) (loop (cons a pre) d)]
-           ['() (reverse pre)]))]
-      [(? pair?) (map walk e)]
-      [_ e]))
-  ;; the body is a statement list itself, walked as a begin's
-  (define out (cdr (walk `(begin ,@body))))
-  (values out freed))
 
 ;; After the guard: a let-bound scratch the derived branch no longer
 ;; reads is allocated in the original branch only.
@@ -619,17 +383,18 @@
          (define-values (faster tests) (partition (lambda (t) (eq? (car t) 'pays)) asked))
          (define swept? (memq 'differencing log))
          (and (pair? (remove 'raise log))
-              (let*-values ([(body mm?) (fold-matmul (tidy derived) decls)]
+              (let*-values ([(body folds terms?) (fold-matmul (tidy derived) decls (lambda (g) (zero? (mentions g raised))))]
                             [(body freed) (distribute-fills body decls)])
                 (define sizes (size-tests body raised dims exts))
                 (define pays (if swept? (map cadr faster) (cost-tests body raised dims exts vars)))
                 (define rounds (if swept? (rounds-tests derived body raised (map cadr faster) dims exts vars) '()))
                 ;; the rules go by names: each must still be where one can see it
                 (and sizes pays (names-apart? body)
-                     (let ([all (append first sizes tests pays rounds)])
+                     (let* ([all (append first sizes tests pays rounds)]
+                            [all (append all (filter (lambda (t) (not (follows? t all (counts body exts dims)))) terms?))])
                        (and (not (memq 'no (map answer all)))
                             (cons (result (list `(with-arrays ,decls ,@(choice (filter (lambda (t) (not (answer t))) all) body ss)))
-                                          (append log (if mm? '(matmul) '())
+                                          (append log folds
                                                   (if (pair? freed) '(distribute) '())
                                                   (cond [swept? '(guard)] [(pair? pays) '(cost-guard)] [else '()]))
                                           freed)
@@ -663,6 +428,10 @@
             (remove-duplicates (append tables (remove* (ends raised) (ends derived))))))
   (and (andmap (lambda (n) (set-empty? (set-intersect (free-symbols n) changing))) doubtful)
        (for/list ([n doubtful]) `(<= 0 ,n))))
+
+;; A sum over N terms has some, (< 0 N), where a test says already that N is more than what is never negative
+(define (follows? t tests counted)
+  (for/or ([s tests]) (match s [`(< ,m ,n) (and (equal? n (caddr t)) (never-negative? m counted))] [_ #f])))
 
 ;; A body with no sweep to difference (tables built, a Gram say) was
 ;; derived by rules some of which are kept on an undecided comparison

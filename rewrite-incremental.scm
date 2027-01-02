@@ -62,7 +62,7 @@
                   factors quotient-of same-value? amount-and-direction multiples one-number? extent-of))
 (provide incrementalize degree linear-part rest-part
          ;; analysis helpers, shared with rewrite-precompute.scm
-         coordinates free-symbols pure? pure-heads may-not-run? first-round bound-to unchanged parts-in tests-for-early axis-length
+         coordinates free-symbols pure? pure-heads may-not-run? first-round bound-to unchanged parts-in tests-for-early read-inside? axis-length
          directions-in)
 
 ;; ---------------- facts about the sweep ----------------
@@ -344,6 +344,19 @@
 (define (scaling-of e v shapes part)
   (match (change-in e)
     [(and c (change (or 'array (== part)) (or 'mul 'div) (== v eq?) (list (? symbol?) ...) by)) (and (one-number? by shapes) c)]
+    [_ #f]))
+;; What rounding makes wrong in a table stays in it, and no digit of V knows of it.  That is as good as nothing while V is as
+;; large as it was.  But where a vector loses some of its length in every step, and is given that back by a factor, which
+;; its tables are multiplied by as well, the error in these grows without end; and the sum of the squares of a residual that
+;; goes to 0 is nothing but error in the end, and may be less than 0.  So the tables are made anew from V when an error in them may
+;; be so many times as large, beside what is right, as it was: when the factors, those since one of them was less than 1, come
+;; to that, or a sum of squares is less than that part of the most it has been.
+(define growth-limit 1024.0)
+;; Is the factor of the change C a number that makes nothing larger?
+(define (no-growth? c)
+  (match c
+    [(change _ 'mul _ _ (? real? s)) (<= (abs s) 1)]
+    [(change _ 'div _ _ (? real? s)) (>= (abs s) 1)]
     [_ #f]))
 ;; A statement may do both, or go along several directions, (array-set! V (- (scale S V) (scale D U))).  SWEEP with each of these
 ;; written as one statement for each, which ask for their numbers before the first of them changes V.  A direction is as
@@ -731,11 +744,16 @@
      ;; B0 accumulates the update coefficients per direction -- the scratch's
      ;; total movement -- and the restore replays that sum once.  A matrix
      ;; scratch needs it COUNT by FIXED.
-     (define moved (if restore? (for/list ([d designs]) (cons d (gensym 'b0))) '()))
-     (define (restoring d) (for/first ([u updates] #:when (equal? (car (place (update-direction u) designs)) d)) u))
      (define sqs (for/list ([s (remove-duplicates squares same-square?)]) (cons s (gensym 'sq))))
+     (define (length-of-v? s) (and (eq? (square-r s) v) (not (square-w s))))
+     (define grows? (not (or (andmap no-growth? scalings) (ormap (compose length-of-v? car) sqs))))
+     (define recorded? (or restore? grows? (pair? sqs)))
+     (define moved (if recorded? (for/list ([d designs]) (cons d (gensym 'b0))) '()))
+     (define (restoring d) (for/first ([u updates] #:when (equal? (car (place (update-direction u) designs)) d)) u))
      ;; where V is scaled: what all the factors come to, for each row of V; and what a memo is where V is 0, which a factor leaves as it is
-     (define grown (and restore? (pair? scalings) (gensym 's0)))
+     (define grown (and recorded? (pair? scalings) (gensym 's0)))
+     ;; .. and what they may have made of an error in the tables since those were made, if no sum of the squares of V tells how large that is
+     (define errors (and grows? (gensym 'e0)))
      (define rests
        (for*/list ([f (if (null? scalings) '() families)] [r (in-value (rest-part (family-term f) '%V))] #:when r)
          (list f (lambda (k) (subst '%K k r)) (gensym 'z))))
@@ -743,6 +761,44 @@
      (define k1 (gensym 'k))
      (define k2 (gensym 'k))
      (define ts (for/list ([_ fixed]) (gensym 'k)))
+     ;; PLACE, in LOOPS, ((INDEX . EXTENT) ..), is given what NEW makes of it
+     (define (each loops place new)
+       (define assign (match place [`(array-ref . ,at-i) `(array-set! ,@at-i ,(new place))] [`(vector-ref . ,at-i) `(vector-set! ,@at-i ,(new place))]))
+       (range-fors (map car loops) (map cdr loops) assign))
+     (define rows-of-v (map cons ts fixed))
+     (define (along ns) (map (lambda (n) (cons k2 n)) ns))
+     ;; what has been recorded for the direction D of M, in all rows AT
+     (define (recorded m loops at) (if matrix? `(array-ref ,(cdr m) ,@(map car loops) ,@at) `(vector-ref ,(cdr m) ,@(cell (map car loops)))))
+     ;; a sum of squares has a second number, the least that it may be and have its digits; where there are weights, it may be less than 0
+     (define (size-of s) (if (square-w (car s)) `(abs (vector-ref ,(cdr s) 0)) `(vector-ref ,(cdr s) 0)))
+     (define (least-of s) `(* ,(/ growth-limit) ,(size-of s)))
+     ;; the memos c_f[t.., k] = C_f,k [V, or its row t..], one loop per axis, and the squares
+     (define from-v
+       (append
+        (for/list ([m memos])
+          (define f (car m))
+          (define ks (map (lambda (_) k1) (axes f)))
+          (range-fors (append ts ks) (append fixed (axes f))
+                      `(array-set! ,(cdr m) ,@(cell (append ts ks)) ,(value-of (family-term f) k1 (if matrix? `(,part ,v ,@ts) v)))))
+        (append* (for/list ([s sqs]) `((vector-set! ,(cdr s) 0 ,(square-e (car s))) (vector-set! ,(cdr s) 1 ,(least-of s)))))))
+     ;; V as it is now, from what it was when the tables were made
+     (define restoration
+       (append
+        (if grown (list (range-fors ts fixed `(let ((,jj (array-ref ,grown ,@(cell ts)))) ,(change->form (change part 'mul v ts jj))))) '())
+        (for/list ([m moved])
+          (define d (car m))
+          (define js (at-direction d jj))
+          (define total (if matrix? `(array-ref ,(cdr m) ,@js ,@ts) `(vector-ref ,(cdr m) ,@(cell js))))
+          (define u (direction d jj))
+          (range-fors (append js ts) (append (directions d) fixed)
+                      (change->form (change part (if (adds? (restoring d)) 'inc 'dec) v ts (if (eq? u '%1) total `(scale ,total ,u))))))))
+     ;; the same in the middle of the sweep, and the tables from there on
+     (define anew
+       `(,@restoration
+         ,@(if grown (list (each rows-of-v `(array-ref ,grown ,@(cell ts)) (lambda (_) 1.0))) '())
+         ,@(for/list ([m moved]) (let ([loops (along (directions (car m)))]) (each (append loops rows-of-v) (recorded m loops ts) (lambda (_) 0.0))))
+         ,@(if errors (list (each rows-of-v `(array-ref ,errors ,@(cell ts)) (lambda (_) 1.0))) '())
+         ,@from-v))
      ;; the sweep with its reads from the memos, and its updates made to every family's
      (define (rewritten e)
        (cond [(findf (lambda (c) (equal? (context-e c) e)) ctxs)
@@ -757,24 +813,26 @@
        (match-define (change _ how _ at by0) c)
        (define by (rewritten by0))
        (define s (if (or (symbol? by) (number? by)) by (gensym 's)))
-       (define (times e) `(,(if (eq? how 'mul) '* '/) ,e ,s))
-       ;; PLACE, in LOOPS, ((INDEX . EXTENT) ..), is given what NEW makes of it
-       (define (each loops place new)
-         (define assign (match place [`(array-ref . ,at-i) `(array-set! ,@at-i ,(new place))] [`(vector-ref . ,at-i) `(vector-set! ,@at-i ,(new place))]))
-         (range-fors (map car loops) (map cdr loops) assign))
-       (define-values (rows over-rows) (if (null? at) (values ts (map cons ts fixed)) (values at '())))
-       (define (along ns) (map (lambda (n) (cons k2 n)) ns))
+       (define ((by-factor s) e) `(,(if (eq? how 'mul) '* '/) ,e ,s))
+       (define times (by-factor s))
+       (define-values (rows over-rows) (if (null? at) (values ts rows-of-v) (values at '())))
        (define steps
          `(,@(if grown (list (each over-rows `(array-ref ,grown ,@(cell rows)) times)) '())
            ,@(for/list ([m moved])
                (define loops (along (directions (car m))))
-               (each (append loops over-rows) (if matrix? `(array-ref ,(cdr m) ,@(map car loops) ,@rows) `(vector-ref ,(cdr m) ,@(cell (map car loops)))) times))
-           ,@(for/list ([q sqs]) (each '() `(vector-ref ,(cdr q) 0) (compose times times))) ; (not S*S: S may be an integer, and that too large for one)
+               (each (append loops over-rows) (recorded m loops rows) times))
+           ,@(for*/list ([q sqs] [i 2]) (each '() `(vector-ref ,(cdr q) ,i) (compose times times))) ; (not S*S: S may be an integer, and that too large for one)
            ,@(for/list ([f families])
                (define loops (along (axes f)))
                (define stays (match (assoc f rests same?) [(list _ _ z) `(array-ref ,z ,@(cell (map car loops)))] [_ #f]))
                (each (append over-rows loops) `(array-ref ,(memo f) ,@(cell (append rows (map car loops))))
-                     (if stays (lambda (e) `(+ ,stays ,(times `(- ,e ,stays)))) times)))))
+                     (if stays (lambda (e) `(+ ,stays ,(times `(- ,e ,stays)))) times)))
+           ,@(if (or (not errors) (no-growth? c))
+                 '()
+                 `(,(each over-rows `(array-ref ,errors ,@(cell rows)) (lambda (e) `(max 1.0 ,((by-factor `(abs ,s)) e))))
+                   (if (> ,(if (and matrix? (null? at)) `(array-reduce max 1.0 ,errors) `(array-ref ,errors ,@(cell at))) ,growth-limit)
+                       (%anew ,v ,@anew)
+                       0)))))
        (if (eq? s by) `(begin ,@steps) `(let ((,s ,by)) ,@steps)))
      (define (maintained u)
        (match-define (update (change _ _ _ at _) amount0 along) u)
@@ -791,17 +849,23 @@
                    `(array-set! ,(cdr m) ,@js ,@at (,with (array-ref ,(cdr m) ,@js ,@at) ,d))
                    `(vector-set! ,(cdr m) ,@(cell js) (,with (vector-ref ,(cdr m) ,@(cell js)) ,d))))
            ;; the quadratic memos first: each reads its dot memo BEFORE that one's own update
-           ,@(for/list ([s sqs])
-               (define f (dots (car s) D))
-               `(vector-set! ,(cdr s) 0
-                  (+ (vector-ref ,(cdr s) 0)
-                     (+ (* (* ,(if (with-v? (square-sign (car s))) 2.0 -2.0) ,d) (array-ref ,(memo f) ,@(cell js)))
-                        (* (* ,d ,d) (array-ref ,(kernel D f) ,@(cell (append js js))))))))
+           ,@(append*
+              (for/list ([s sqs])
+                (define f (dots (car s) D))
+                `((vector-set! ,(cdr s) 0
+                    (+ (vector-ref ,(cdr s) 0)
+                       (+ (* (* ,(if (with-v? (square-sign (car s))) 2.0 -2.0) ,d) (array-ref ,(memo f) ,@(cell js)))
+                          (* (* ,d ,d) (array-ref ,(kernel D f) ,@(cell (append js js)))))))
+                  (vector-set! ,(cdr s) 1 (max (vector-ref ,(cdr s) 1) ,(least-of s))))))
            ;; an update of one row changes that row of the memo, for every coordinate
            ,@(for/list ([f families])
                (define ks (map (lambda (_) k2) (axes f)))
                (range-fors ks (axes f) `(,(if (with-v? (car (moves f))) 'array-inc! 'array-dec!) ,(memo f) ,@(cell (append at ks))
-                                         (* (array-ref ,(kernel D f) ,@(cell (append js ks))) ,d))))))
+                                         (* (array-ref ,(kernel D f) ,@(cell (append js ks))) ,d))))
+           ,@(match (for/list ([s sqs]) `(< ,(size-of s) (vector-ref ,(cdr s) 1)))
+               ['() '()]
+               [(list lost) `((if ,lost (%anew ,v ,@anew) 0))]
+               [losts `((if (or ,@losts) (%anew ,v ,@anew) 0))])))
        (if (eq? d amount) `(begin ,@steps) `(let ((,d ,amount)) ,@steps)))
      (define maintained-sweep (rewritten sweep))
      ;; The kernel G[j, k] is the value at k of the family for the direction j: it has no V in it, and hoists
@@ -817,17 +881,8 @@
                                 ,(cond [(transposed? (list d f g)) (entry d f k2 k1)]
                                        [(findf transposed? before) => (lambda (other) `(array-ref ,(caddr other) ,k2 ,k1))]
                                        [else (entry d f k1 k2)]))))
-     ;; restoration: emitted only when someone can see V afterwards
-     (define restoration
-       (append
-        (if grown (list (range-fors ts fixed `(let ((,jj (array-ref ,grown ,@(cell ts)))) ,(change->form (change part 'mul v ts jj))))) '())
-        (for/list ([m moved])
-          (define d (car m))
-          (define js (at-direction d jj))
-          (define total (if matrix? `(array-ref ,(cdr m) ,@js ,@ts) `(vector-ref ,(cdr m) ,@(cell js))))
-          (define u (direction d jj))
-          (range-fors (append js ts) (append (directions d) fixed)
-                      (change->form (change part (if (adds? (restoring d)) 'inc 'dec) v ts (if (eq? u '%1) total `(scale ,total ,u))))))))
+     ;; the restoration behind the sweep: only where someone can see V afterwards
+     (define at-the-end (if restore? restoration '()))
      ;; the value of the sweep is that of the block
      (define value (gensym 'value))
      (define own (remove-duplicates kernels #:key caddr))
@@ -835,33 +890,27 @@
      ;; the ones, where a kernel is made of them after all
      (define ones (if (null? (walk-collect (lambda (x) (eq? x '%1)) fills)) '() (list (gensym 'ones))))
      `(let (,@(for/list ([x ones]) `(,x (make-vector ,(design-length (car designs)) 1.0)))
-            ,@(for/list ([s sqs]) `(,(cdr s) (make-vector 1 0.0)))
-            ,@(if grown `((,grown (make-vector (* ,@(cells fixed)) 1.0))) '())
+            ,@(for/list ([s sqs]) `(,(cdr s) (make-vector 2 0.0)))
+            ,@(for/list ([x (filter values (list grown errors))]) `(,x (make-vector (* ,@(cells fixed)) 1.0)))
             ,@(for/list ([r rests]) `(,(caddr r) (make-vector (* ,@(cells (axes (car r)))) 0.0)))
             ,@(for/list ([m moved]) `(,(cdr m) (make-vector (* ,@(cells (append (directions (car m)) fixed))) 0.0)))
             ,@(for/list ([k own]) `(,(caddr k) (make-vector (* ,@(cells (kernel-shape (car k) (cadr k)))) 0.0)))
             ,@(for/list ([m memos]) `(,(cdr m) (make-vector (* ,@(memo-shape (car m))) 0.0))))
         (with-arrays (,@(for/list ([x ones]) `(,x (,(design-length (car designs)))))
-                      ,@(if grown `((,grown ,(cells fixed))) '())
+                      ,@(for/list ([x (filter values (list grown errors))]) `(,x ,(cells fixed)))
                       ,@(for/list ([r rests]) `(,(caddr r) ,(cells (axes (car r)))))
                       ,@(for/list ([k own]) `(,(caddr k) ,(cells (kernel-shape (car k) (cadr k)))))
                       ,@(for/list ([m memos]) `(,(cdr m) ,(memo-shape (car m))))
                       ,@(if matrix? (for/list ([m moved]) `(,(cdr m) (,@(directions (car m)) ,@fixed))) '()))
           ,@(if (null? ones) fills (subst '%1 (car ones) fills))
-          ;; memos: c_f[t.., k] = C_f,k [V, or its row t..], one loop per axis
-          ,@(for/list ([m memos])
-              (define f (car m))
-              (define ks (map (lambda (_) k1) (axes f)))
-              (range-fors (append ts ks) (append fixed (axes f))
-                          `(array-set! ,(cdr m) ,@(cell (append ts ks)) ,(value-of (family-term f) k1 (if matrix? `(,part ,v ,@ts) v)))))
+          ,@from-v
           ,@(for/list ([r rests])
               (match-define (list f at-k z) r)
               (define ks (map (lambda (_) k1) (axes f)))
               (range-fors ks (axes f) `(array-set! ,z ,@(cell ks) ,(at-k k1))))
-          ,@(for/list ([s sqs]) `(vector-set! ,(cdr s) 0 ,(square-e (car s))))
-          ,@(cond [(not (has-value? sweep)) `(,maintained-sweep ,@restoration 0)]
-                  [(null? restoration) (list maintained-sweep)]
-                  [else `((let ((,value ,maintained-sweep)) ,@restoration ,value))])))]
+          ,@(cond [(not (has-value? sweep)) `(,maintained-sweep ,@at-the-end 0)]
+                  [(null? at-the-end) (list maintained-sweep)]
+                  [else `((let ((,value ,maintained-sweep)) ,@at-the-end ,value))])))]
     [else #f]))
 
 ;; May AMOUNT be written several times?  Arithmetic may; a call of a function
