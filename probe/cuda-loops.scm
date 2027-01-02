@@ -118,6 +118,12 @@
     (hash-set! h 1 (make-vector n 1.5))
     (twice! (hash-ref h 1) n) (put! (hash-ref h 1) 0 9.0) (twice! (hash-ref h 1) n)
     (+ (vector-ref (hash-ref h 1) 0) (vector-ref (hash-ref h 1) 1))))
+;; max and min on the device, of numbers and of constants, which come first or last; of a NaN, a NaN
+(define (clipped! y x n)
+  (do ((i 0 (+ i 1))) ((= i n))
+    (vector-set! y i (+ (* 100.0 (max 1.0 (vector-ref x i))) (* 10.0 (min (vector-ref x i) 2.0)) (max (vector-ref x i) (vector-ref y i))))))
+(define (largest x n)
+  (let ((m 0.5)) (do ((i 0 (+ i 1))) ((= i n) m) (set! m (max m (vector-ref x i))))))
 ;; modulo by a constant on the device; a let inside a kernel's
 ;; expression; an array of 64-bit elements
 (define (wrap! k n) (do ((i 0 (+ i 1))) ((= i n)) (vector-set! k i (modulo (- 0 i) 7))))
@@ -143,6 +149,11 @@
     (wrap! k n) (squares! w bank n) (steps! far n)
     (display (vector-ref k 1)) (display " ") (display (vector-ref k 7)) (display " ") (display (vector-ref w 5)) (display " ")
     (display (vector-ref far 500)) (display " ") (display opened) (display " ") (display opening) (newline)
+    (do ((i 0 (+ i 1))) ((= i n)) (vector-set! v i (* 0.25 (remainder i 13))) (vector-set! w i (* 0.125 (remainder i 19))))
+    (vector-set! v 40 +nan.0)
+    (clipped! w v n)
+    (do ((i 30 (+ i 1))) ((= i 46)) (display (vector-ref w i)) (display " "))
+    (vector-set! v 40 9.75) (display (largest v n)) (newline)
     0))
 
 (define (main)

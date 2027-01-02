@@ -612,6 +612,10 @@ kernel_round() {   # one round of kernel_rounds, whose variables it reads; $why 
     else
         g++ $CXXFLAGS $ccflags -o "$f.exe" "$f.cpp" $libs
     fi >"$f.cc.log" 2>&1 || { why=$(grep -m1 error "$f.cc.log"); return 1; }
+    # nvcc only warns of this, and the kernel leaves out what it was to do.  (The members of a struct that C++ makes
+    # itself, and a function that is marked for both sides and called on one, may do that.)
+    need "a kernel calls what the host alone has" \
+         none -E 'calling a .*__host__ function.* from a .*(__global__ function|function\("scm2cpp::[a-z0-9_]*(<[^:]*>)? *"\))' "$f.cc.log" || return
     SCM2CPP_CUDA_MIN=1 OMP_NUM_THREADS=4 $device timeout 120 "$f.exe" >"$f.out" 2>&1 \
         || { why="the program failed: $(tail -1 "$f.out")"; return 1; }
     if [ $probe = lars ]; then

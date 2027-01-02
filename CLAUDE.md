@@ -988,7 +988,9 @@ loops -- over vectors, over the rows of a flat matrix, over vectors of
 rows, and in whole programs whose vectors go by several names -- and runs
 each one it accepts in several orders.  The suite runs a
 few seeds of each, to keep the tools working.  Run them on many after a
-change to the translator, and make a case of what they find.
+change to the translator, and make a case of what they find; after one of
+`scm2cpp.hpp` with `--mode cuda` as well, since only that shows what a
+kernel does with it.
 
 ## The subset, when writing Scheme meant for translation
 

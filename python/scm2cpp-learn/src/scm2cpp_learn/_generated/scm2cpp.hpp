@@ -109,7 +109,9 @@ template <class T, class U> inline T wider_number(const U& x)
 // hardly ever one: with a plain test, a loop that goes on with the result,
 // a time warping's say, takes nearly twice as long.  Where Y is a constant
 // there is nothing to ask: y <= x ? y : x gives X if that is a NaN.
-#ifdef __GNUC__
+// Device code knows none of that: with __builtin_constant_p, which nvcc has
+// for the host alone, a kernel did not store what it had computed.
+#if defined(__GNUC__) && !defined(__CUDA_ARCH__)
 #define SCM2CPP_NO_NAN(X) __builtin_expect((X) == (X), 1)
 #define SCM2CPP_CONSTANT(X) __builtin_constant_p(X)
 #else
